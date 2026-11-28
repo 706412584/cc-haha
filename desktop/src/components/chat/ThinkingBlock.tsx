@@ -1,6 +1,6 @@
 import { memo, useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
-import { Brain, ChevronRight } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
@@ -14,13 +14,22 @@ import {
 // bail out on identical props the way its siblings (AssistantMessage,
 // ToolCallBlock, ...) do. The settings it reads are subscribed to internally,
 // which is unaffected by the shallow prop comparison.
+/**
+ * Quiet Codex-style reasoning row: a low-contrast muted label (`Thinking` with
+ * subtle horizontal shimmer while streaming → `Thought` when settled) that
+ * brightens on hover, with a borderless flush scroll container (`max-h-[8.75rem]`
+ * + 1rem top edge-fade) on demand.
+ */
 export const ThinkingBlock = memo(function ThinkingBlock({
   content,
   isActive = false,
+  durationLabel,
   disclosureKey,
 }: {
   content: string
   isActive?: boolean
+  /** Optional formatted elapsed duration shown beside the settled label. */
+  durationLabel?: string
   /** Stable key that survives virtualized row unmount/remount. */
   disclosureKey?: string
 }) {
@@ -35,10 +44,6 @@ export const ThinkingBlock = memo(function ThinkingBlock({
   const contentRef = useRef<HTMLDivElement>(null)
   const displayContent = useMemo(() => content.replace(/\r\n?/g, '\n').trimEnd(), [content])
   const hasDisplayContent = displayContent.trim().length > 0
-  const preview = useMemo(
-    () => thinkingPreview(displayContent, { streaming: isActive }),
-    [displayContent, isActive],
-  )
 
   // Auto-collapse when thinking finishes (isActive transitions from true to
   // false), but only if the block wasn't explicitly expanded (by user click
@@ -89,61 +94,53 @@ export const ThinkingBlock = memo(function ThinkingBlock({
     return () => cancelAnimationFrame(frame)
   }, [displayContent, expanded, isActive])
 
-  const label = (
-    <>
-      {isActive ? t('thinking.label') : t('thinking.labelDone')}
-      {isActive && <span className="thinking-dots" />}
-    </>
-  )
+  const label = isActive
+    ? t('thinking.label')
+    : durationLabel
+      ? `${t('thinking.labelDone')} · ${durationLabel}`
+      : t('thinking.labelDone')
 
   return (
-    <div className="mb-1">
-      <style>{thinkingStyles}</style>
+    <div>
       <button
         type="button"
         data-chat-disclosure="true"
         data-thinking-row="true"
-        onClick={() => { userExpandedRef.current = true; setExpanded(!expanded) }}
-        aria-expanded={expanded}
-        className={[
-          '-mx-1.5 flex min-h-6 w-[calc(100%+0.75rem)] min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left text-[13px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]',
-          isActive ? 'border-b border-[var(--color-info-container)]' : '',
-        ].filter(Boolean).join(' ')}
+        onClick={() => {
+          if (!hasDisplayContent) return
+          // Only an explicit click marks the block as user-opened; otherwise
+          // auto-collapse on settle would fold a block the user just expanded.
+          userExpandedRef.current = true
+          const next = !expanded
+          setLocalExpanded(next)
+          if (disclosureKey) setDisclosure(disclosureKey, next)
+        }}
+        aria-expanded={hasDisplayContent ? expanded : undefined}
+        className="codex-work-row group/thinking inline-flex min-h-6 max-w-full items-center gap-1 rounded-[var(--radius-sm)] py-0.5 text-left text-[13px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
       >
-        <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center">
-          <Brain
-            size={14}
-            strokeWidth={1.75}
-            className={isActive ? 'text-[var(--color-info)]' : 'text-[var(--color-text-tertiary)]'}
-          />
-        </span>
-        <span className={`shrink-0 font-medium text-[var(--color-text-secondary)] ${isActive ? 'animate-stepped-pulse' : ''}`}>
+        <span className={isActive ? 'codex-shimmer-text font-medium' : 'font-normal'}>
           {label}
         </span>
-        {preview ? (
-          // Hidden, not removed, once open: the body below says the same thing
-          // in full, and keeping the box holds the row's chevron in place.
-          <span className={`min-w-0 flex-1 truncate ${expanded ? 'invisible' : ''}`}>
-            {preview}
-          </span>
-        ) : (
-          <span className="flex-1" />
-        )}
-        <ChevronRight
-          size={14}
-          strokeWidth={1.75}
-          aria-hidden="true"
-          className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`}
-        />
+        {hasDisplayContent ? (
+          <ChevronRight
+            size={14}
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className={`shrink-0 opacity-60 transition-transform duration-150 motion-reduce:transition-none group-hover/thinking:opacity-100 ${expanded ? 'rotate-90' : ''}`}
+          />
+        ) : null}
       </button>
       {expanded && hasDisplayContent && (
         <div
           ref={contentRef}
           data-thinking-content="expanded"
-          className="scrollbar-autohide scroll-edge-fade relative mb-1.5 ml-3 mt-1 max-h-[300px] overflow-y-auto border-l border-[var(--color-border)] py-0.5 pl-4 text-[var(--color-text-secondary)]"
+          className="scrollbar-autohide codex-edge-fade relative mb-1.5 mt-1 max-h-[8.75rem] overflow-y-auto py-0.5 pl-1 text-[13px] text-[var(--color-text-secondary)]"
         >
           {isActive ? (
-            <StreamingThinkingMarkdown content={displayContent} />
+            <>
+              <StreamingThinkingMarkdown content={displayContent} />
+              <span className="thinking-cursor" aria-hidden="true" />
+            </>
           ) : (
             <MarkdownRenderer
               content={displayContent}
@@ -151,7 +148,6 @@ export const ThinkingBlock = memo(function ThinkingBlock({
               className="thinking-markdown chat-reading-markdown text-[var(--color-text-secondary)]"
             />
           )}
-          {isActive && <span className="thinking-cursor" />}
         </div>
       )}
     </div>
@@ -220,18 +216,6 @@ function cleanThinkingLines(content: string): string[] {
   return lines
 }
 
-/**
- * One line of reasoning for the collapsed row, stripped of the markdown that
- * would otherwise show as literal `##` / `-` noise. Always a hint — the full
- * block is one click away, so truncating here loses nothing.
- *
- * While the block is still streaming this follows the tail, because the useful
- * question then is "what is it thinking about *now*"; a first line pinned for
- * the thirty seconds a long deliberation takes answers nothing. Once it settles
- * the opening line becomes the summary again — except when that opening is a
- * bare heading like `Diagnosis complete:`, which is the one line in the block
- * that says least, so the substance under it is shown instead.
- */
 export function thinkingPreview(content: string, options: { streaming?: boolean } = {}): string {
   const lines = cleanThinkingLines(content)
   if (lines.length === 0) return ''
@@ -250,45 +234,3 @@ function pickSettledPreviewLine(lines: string[]): string {
   const isBareHeading = first.length <= THINKING_OPENER_MAX_CHARS && /[:：]$/.test(first)
   return isBareHeading ? lines[1] ?? first : first
 }
-
-const thinkingStyles = `
-@keyframes thinking-cursor-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-@keyframes thinking-dots {
-  0%, 20% { content: ''; }
-  40% { content: '.'; }
-  60% { content: '..'; }
-  80%, 100% { content: '...'; }
-}
-.thinking-cursor {
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  background: var(--color-text-tertiary);
-  vertical-align: middle;
-  margin-left: 1px;
-  animation: thinking-cursor-blink 1s step-end infinite;
-}
-.thinking-dots::after {
-  content: '';
-  animation: thinking-dots 1.4s steps(1, end) infinite;
-}
-.thinking-markdown:not(.thinking-markdown-segment) > :first-child,
-.thinking-markdown:not(.thinking-markdown-segment) > :first-child > :first-child {
-  margin-top: 0;
-}
-.thinking-markdown:not(.thinking-markdown-segment) > :last-child,
-.thinking-markdown:not(.thinking-markdown-segment) > :last-child > :last-child {
-  margin-bottom: 0;
-}
-.thinking-markdown-live > :first-child > :first-child,
-.thinking-markdown-live > :first-child > :first-child > :first-child {
-  margin-top: 0;
-}
-.thinking-markdown-live > :last-child > :last-child,
-.thinking-markdown-live > :last-child > :last-child > :last-child {
-  margin-bottom: 0;
-}
-`

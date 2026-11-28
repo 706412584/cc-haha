@@ -2,6 +2,7 @@ import type { ScheduledTaskTrigger } from './task'
 import type { PermissionMode } from './settings'
 import type { RuntimeSelection } from './runtime'
 import type { TeamMemberActivity, TeamMemberAutoRetry } from './team'
+import type { BrowserTakeoverState, BrowserUseActivityEvent } from '../api/browserUse'
 
 // Source: src/server/ws/events.ts
 
@@ -156,6 +157,9 @@ export type ServerMessage =
       input: unknown
       description?: string
       displayName?: string
+      antigravityToolName?: string
+      subagentName?: string
+      supportsAllowAlways?: boolean
     }
   | {
       type: 'computer_use_permission_request'
@@ -247,6 +251,8 @@ export type ServerMessage =
     }
   /** Predicted next user prompt for the composer; sent after a turn ends. */
   | { type: 'prompt_suggestion'; suggestion: string }
+  | { type: 'browser_use_activity'; activity: BrowserUseActivityEvent }
+  | { type: 'browser_use_takeover'; takeover: BrowserTakeoverState }
 
 export type CompactProgress = {
   /** Cumulative summary characters for the current compaction attempt; restarts from 0 on a CLI retry. */
@@ -510,6 +516,9 @@ export type UIMessage =
       input: unknown
       description?: string
       displayName?: string
+      antigravityToolName?: string
+      subagentName?: string
+      supportsAllowAlways?: boolean
       timestamp: number
     }
   | { id: string; type: 'error'; message: string; code: string; businessErrorCode?: string; transcriptMessageId?: string; timestamp: number }

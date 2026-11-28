@@ -114,6 +114,8 @@ type ServerRuntimeOptions = {
   fetchFn?: typeof fetch
   setTimeoutFn?: typeof setTimeout
   clearTimeoutFn?: typeof clearTimeout
+  /** Resolves the authenticated loopback Browser Use bridge URL for the server sidecar only. */
+  resolveBrowserBridgeUrl?: () => Promise<string | null>
 }
 
 type ServerRuntimeDeps = {
@@ -288,10 +290,14 @@ export class ElectronServerRuntime {
   private readonly fetchFn: typeof fetch
   private readonly setTimeoutFn: typeof setTimeout
   private readonly clearTimeoutFn: typeof clearTimeout
+  private readonly resolveBrowserBridgeUrl?: () => Promise<string | null>
   private readonly localAccessToken = randomBytes(32).toString('base64url')
   private readonly petAccessToken = randomBytes(32).toString('base64url')
+  private readonly usageWidgetAccessToken = randomBytes(32).toString('base64url')
   /** Authorizes only the hidden P2P host window's loopback endpoint, never the local API. */
   private readonly p2pEndpointToken = randomBytes(32).toString('base64url')
+  /** Authorizes only the local server sidecar's loopback Browser Use bridge, never adapters/CLI/renderer. */
+  private readonly browserBridgeToken = randomBytes(32).toString('base64url')
   private sidecarEnvPromise: Promise<NodeJS.ProcessEnv> | null = null
   private systemProxyBridge: SystemProxyBridgeLike | null = null
   /** Bridge URL cached for the public health probe; cleared with the bridge. */
@@ -356,6 +362,7 @@ export class ElectronServerRuntime {
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init))
     this.setTimeoutFn = options.setTimeoutFn ?? setTimeout
     this.clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout
+    this.resolveBrowserBridgeUrl = options.resolveBrowserBridgeUrl
   }
 
   async startServer(): Promise<string> {
@@ -406,12 +413,24 @@ export class ElectronServerRuntime {
     return this.petAccessToken
   }
 
+  getUsageWidgetAccessToken(): string {
+    return this.usageWidgetAccessToken
+  }
+
   getP2PEndpointToken(): string {
     return this.p2pEndpointToken
   }
 
+  getBrowserBridgeToken(): string {
+    return this.browserBridgeToken
+  }
+
   getActiveServerUrl(): string | null {
     return this.server?.url ?? null
+  }
+
+  getSystemProxyBridgeUrl(): string | null {
+    return this.systemProxyBridgeUrl
   }
 
   getOwnedProcessIds(): number[] {
@@ -1219,7 +1238,14 @@ export class ElectronServerRuntime {
     )
     const url = `http://${SERVER_CONTROL_HOST}:${port}`
     const logs: string[] = []
-    const env = this.withServerAccessTokens(await this.resolveSidecarBaseEnv())
+    const browserBridgeUrl = this.resolveBrowserBridgeUrl
+      ? await this.resolveBrowserBridgeUrl().catch(error => {
+          const message = error instanceof Error ? error.message : String(error)
+          console.error(`[desktop] failed to start browser use bridge for server sidecar: ${sanitizeHostDiagnostic(message)}`)
+          return null
+        })
+      : null
+    const env = this.withServerAccessTokens(await this.resolveSidecarBaseEnv(), browserBridgeUrl)
     this.assertCurrentGeneration(generation)
     const plan = createServerPlan({
       desktopRoot: this.desktopRoot,
@@ -1435,12 +1461,21 @@ export class ElectronServerRuntime {
     }
   }
 
-  private withServerAccessTokens(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    return {
+  private withServerAccessTokens(
+    env: NodeJS.ProcessEnv,
+    browserBridgeUrl?: string | null,
+  ): NodeJS.ProcessEnv {
+    const next: NodeJS.ProcessEnv = {
       ...this.withLocalAccessToken(env),
       CC_HAHA_PET_ACCESS_TOKEN: this.petAccessToken,
+      CC_HAHA_USAGE_WIDGET_ACCESS_TOKEN: this.usageWidgetAccessToken,
       CC_HAHA_P2P_ENDPOINT_TOKEN: this.p2pEndpointToken,
     }
+    if (browserBridgeUrl) {
+      next.CC_HAHA_BROWSER_BRIDGE_URL = browserBridgeUrl
+      next.CC_HAHA_BROWSER_BRIDGE_TOKEN = this.browserBridgeToken
+    }
+    return next
   }
 
   private localServerHeaders(): Record<string, string> {
@@ -1636,7 +1671,10 @@ export class ElectronServerRuntime {
   private async resolveSidecarBaseEnvOnce(): Promise<NodeJS.ProcessEnv> {
     const applyRuntimeEnv = (env: NodeJS.ProcessEnv) =>
       this.applyDesktopRuntimeEnv(this.applyPowerShellOverride(env))
-    const baseEnv = clearProxyEnv(this.baseEnv)
+    const baseEnv = { ...clearProxyEnv(this.baseEnv) }
+    // Never let adapters or other non-server sidecars inherit bridge credentials.
+    delete baseEnv.CC_HAHA_BROWSER_BRIDGE_URL
+    delete baseEnv.CC_HAHA_BROWSER_BRIDGE_TOKEN
     if (!this.resolveSystemProxy) return applyRuntimeEnv(baseEnv)
 
     const bridge = this.deps.createSystemProxyBridge(this.resolveSystemProxy,

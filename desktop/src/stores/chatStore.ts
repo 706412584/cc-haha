@@ -22,9 +22,11 @@ import { useProviderStore } from './providerStore'
 import { reconcileRuntimeSelection, resolveActiveProviderRuntimeSelection } from '../lib/runtimeSelection'
 import { useSettingsStore } from './settingsStore'
 import { useUIStore } from './uiStore'
+import { useBrowserUseStore } from './browserUseStore'
 import { ASK_USER_QUESTION_CLARIFY_MESSAGE } from '../../../src/constants/messages'
 import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
 import { OPENAI_OFFICIAL_PROVIDER_ID } from '../constants/openaiOfficialProvider'
+import { ANTIGRAVITY_ACP_DEFAULT_MODEL_ID, ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
 import { useTabStore } from './tabStore'
 import { useProviderCompatStore } from './providerCompatStore'
 import { randomSpinnerVerb } from '../config/spinnerVerbs'
@@ -47,6 +49,7 @@ import type { ComposerAttachment } from '../lib/composerAttachments'
 import type { ComposerMention } from '../lib/composerMentions'
 import type { MessageEntry } from '../types/session'
 import { stripAgentTeamRequest } from '../lib/agentTeamRequest'
+import { stripBrowserUseRequest } from '../lib/browserUseRequest'
 import type { PermissionMode } from '../types/settings'
 import type { RuntimeSelection } from '../types/runtime'
 import type {
@@ -167,6 +170,9 @@ export type PendingPermission = {
   input: unknown
   description?: string
   displayName?: string
+  antigravityToolName?: string
+  subagentName?: string
+  supportsAllowAlways?: boolean
   planRuntimeSubmission?: {
     previousSelection?: RuntimeSelection
     stagedSelection?: RuntimeSelection
@@ -238,6 +244,14 @@ export type PerSessionState = {
   /** Currently displayed Computer Use request; remaining requests stay queued. */
   pendingComputerUsePermission: PendingComputerUsePermission | null
   pendingComputerUsePermissions?: PendingComputerUsePermissions
+  /**
+   * True when `permission_pending` was entered from `idle` solely for
+   * delegated team-worker permission prompt(s) (carrying `displayName`) while
+   * this lead session had no active foreground turn. Resolving or cancelling
+   * the last prompt restores `'idle'` instead of sticking in `'tool_executing'`
+   * or `'thinking'`.
+   */
+  restoreIdleAfterPermissions?: boolean
   tokenUsage: TokenUsage
   /**
    * Bumped each time a compact boundary arrives. The context usage indicator
@@ -336,6 +350,7 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   pendingPermissions: {},
   pendingComputerUsePermission: null,
   pendingComputerUsePermissions: {},
+  restoreIdleAfterPermissions: false,
   tokenUsage: { input_tokens: 0, output_tokens: 0 },
   compactCount: 0,
   runtimeConfigReadyCount: 0,
@@ -420,12 +435,56 @@ function hasPendingPermissionRequests(session: PerSessionState): boolean {
     Object.keys(getPendingComputerUsePermissionRecord(session)).length > 0
 }
 
+function isDelegatedPermissionRequest(
+  permission: Pick<PendingPermission, 'displayName' | 'antigravityToolName' | 'subagentName'>,
+): boolean {
+  if (permission.subagentName?.trim()) return true
+  const displayName = permission.displayName?.trim()
+  if (!displayName) return false
+  if (displayName === 'Antigravity') return false
+  return true
+}
+
+function hasOnlyDelegatedPendingPermissions(
+  session: Pick<
+    PerSessionState,
+    'pendingPermission' | 'pendingPermissions' | 'pendingComputerUsePermission' | 'pendingComputerUsePermissions'
+  >,
+): boolean {
+  const pendingPermissions = Object.values(getPendingPermissionRecord(session))
+  const pendingComputerUsePermissions = Object.values(getPendingComputerUsePermissionRecord(session))
+  return pendingPermissions.length > 0 &&
+    pendingComputerUsePermissions.length === 0 &&
+    pendingPermissions.every(isDelegatedPermissionRequest)
+}
+
+function isDelegatedIdlePending(session: PerSessionState): boolean {
+  return session.chatState === 'permission_pending' &&
+    session.restoreIdleAfterPermissions === true &&
+    hasOnlyDelegatedPendingPermissions(session)
+}
+
+function syncIdleTabStatus(
+  sessionId: string,
+  backgroundAgentTasks: PerSessionState['backgroundAgentTasks'],
+): void {
+  const tabStore = useTabStore.getState()
+  if (hasRunningBackgroundTasks(backgroundAgentTasks)) {
+    tabStore.updateTabStatus(sessionId, 'running')
+    return
+  }
+  const currentTab = tabStore.tabs.find((tab) => tab.sessionId === sessionId)
+  if (currentTab?.status === 'error') return
+  tabStore.updateTabStatus(sessionId, 'idle')
+}
+
 function getChatStateAfterPermissionResolution(
   session: PerSessionState,
   hasRemainingPermissions: boolean,
   allowed: boolean | undefined,
 ): ChatState {
   if (hasRemainingPermissions) return 'permission_pending'
+  if (session.restoreIdleAfterPermissions) return 'idle'
   if (allowed === true) return 'tool_executing'
   if (allowed === false) return 'idle'
   return session.chatState === 'permission_pending' ? 'thinking' : session.chatState
@@ -490,7 +549,17 @@ export type AskUserQuestionDraft = {
 // Rollback stash for in-flight permission responses carrying attachments. If
 // server-side image materialization fails, the pending permission is restored
 // so the user can retry without losing their AskUserQuestion draft.
-const pendingAttachmentPermissionStash = new Map<string, PendingPermission>()
+const pendingAttachmentPermissionStash = new Map<
+  string,
+  { permission: PendingPermission; restoreIdleAfterPermissions: boolean }
+>()
+
+// Rollback stash for optimistically appended mid-turn guided messages so a
+// non-fatal busy/unsupported rejection does not orphan bubbles or kill the turn.
+const pendingGuidedMessageStash = new Map<
+  string,
+  Array<{ messageId: string; queued: QueuedUserMessage }>
+>()
 
 type ChatStore = {
   applyBoundedUpdate: (update: (state: ChatStore) => Partial<ChatStore>) => void
@@ -1222,6 +1291,8 @@ export function __resetHistoryLoadStateForTesting(): void {
   for (const controller of historyAllControllers.values()) controller.abort()
   historyAllControllers.clear()
   historyReloadGenerations.clear()
+  // 使上一条用例安排的重试失效，避免它在复用相同会话 ID 时再次读取历史。
+  for (const sessionId of historyLoadAbortRetries.keys()) advanceHistoryLifecycle(sessionId)
   historyLoadAbortRetries.clear()
   // Cross-test contamination: a `stop_generation` from a prior test latches the
   // session id here, and the next test's stream_retry path then short-circuits
@@ -1373,13 +1444,12 @@ function markPendingToolUseMessagesStopped(messages: UIMessage[]): UIMessage[] {
   return changed ? stoppedMessages : messages
 }
 
-// Streaming throttle for content_delta. Buffers must be per-session because
-// multiple desktop tabs can stream at the same time.
+// Streaming throttle for content_delta and thinking deltas. Buffers must be
+// per-session because multiple desktop tabs can stream at the same time.
 const pendingDeltaBySession = new Map<string, string>()
 const flushTimerBySession = new Map<string, ReturnType<typeof setTimeout>>()
 const pendingToolInputDeltaBySession = new Map<string, string>()
 const toolInputFlushTimerBySession = new Map<string, ReturnType<typeof setTimeout>>()
-
 // When the user clicks Stop, pause queue auto-draining until the user sends
 // their next message. Stop can produce multiple idle-like events (result +
 // status), so a one-shot skip is not enough — we stay paused and only clear it
@@ -4268,9 +4338,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const pendingAssistantText = `${session.streamingText}${bufferedDelta}`
       const now = Date.now()
 
+      const baseMessages = session.messages
       const newMessages = pendingAssistantText.trim()
-        ? appendAssistantTextMessage(session.messages, pendingAssistantText, now)
-        : [...session.messages]
+        ? appendAssistantTextMessage(baseMessages, pendingAssistantText, now)
+        : [...baseMessages]
       if (!isDirectAgentSession && allTasksDone) {
         newMessages.push({
           id: nextId(),
@@ -4308,6 +4379,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyPageLoading: false,
             chatState: 'thinking',
             awaitingStopIdle: false,
+            restoreIdleAfterPermissions: false,
             pendingBackgroundContinue: [],
             backgroundContinueNoticeId: undefined,
             isPreparingTurn: false,
@@ -4398,17 +4470,38 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const reconciled = reconcileProviderRuntimeSelection(sessionId, selection)
       if (reconciled !== selection) get().setSessionRuntime(sessionId, selection)
     } else {
-      const providers = useProviderStore.getState()
-      const settings = useSettingsStore.getState()
-      const configuredDefault = resolveActiveProviderRuntimeSelection(
-        providers.activeId, settings.activeProviderName, providers.providers, settings.currentModel?.id,
-      )
-      if (configuredDefault) {
-        const defaultSelection = reconcileProviderRuntimeSelection(sessionId, {
-          ...configuredDefault, effortLevel: settings.effortLevel,
+      const knownSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
+      if (knownSession?.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID) {
+        const antigravity = useProviderStore.getState().antigravity
+        const modelId = knownSession.runtimeModelId
+          ?? antigravity?.currentModelId
+          ?? antigravity?.models[0]?.id
+          ?? ANTIGRAVITY_ACP_DEFAULT_MODEL_ID
+        const matchedModel = antigravity?.models.find((model) => model.id === modelId)
+        const supportedEfforts = matchedModel?.supportedReasoningEfforts
+        const rawEffort = knownSession.effortLevel ?? antigravity?.currentEffortLevel
+        const effortLevel = Array.isArray(supportedEfforts)
+          ? (rawEffort && supportedEfforts.includes(rawEffort) ? rawEffort : matchedModel?.defaultReasoningEffort)
+          : rawEffort
+        const antigravitySelection = reconcileProviderRuntimeSelection(sessionId, {
+          providerId: ANTIGRAVITY_ACP_PROVIDER_ID,
+          modelId,
+          ...(effortLevel ? { effortLevel } : {}),
         })
-        useSessionRuntimeStore.getState().setSelection(sessionId, defaultSelection)
-        get().setSessionRuntime(sessionId, defaultSelection)
+        useSessionRuntimeStore.getState().setSelection(sessionId, antigravitySelection)
+      } else {
+        const providers = useProviderStore.getState()
+        const settings = useSettingsStore.getState()
+        const configuredDefault = resolveActiveProviderRuntimeSelection(
+          providers.activeId, settings.activeProviderName, providers.providers, settings.currentModel?.id,
+        )
+        if (configuredDefault) {
+          const defaultSelection = reconcileProviderRuntimeSelection(sessionId, {
+            ...configuredDefault, effortLevel: settings.effortLevel,
+          })
+          useSessionRuntimeStore.getState().setSelection(sessionId, defaultSelection)
+          get().setSessionRuntime(sessionId, defaultSelection)
+        }
       }
     }
     // 每次真实用户回合前都把服务端运行模式对齐一次。
@@ -4432,7 +4525,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   respondToPermission: (sessionId, requestId, allowed, options) => {
-    const pending = getPendingPermission(get().sessions[sessionId], requestId)
+    const initialSession = get().sessions[sessionId]
+    const pending = getPendingPermission(initialSession, requestId)
     if (pending?.planRuntimeSubmission) return false
     const payload: ClientMessage = {
       type: 'permission_response',
@@ -4447,7 +4541,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
     if (options?.attachments?.length && rejectOversizedMessage(sessionId, payload)) return false
     if (options?.attachments?.length && pending) {
-      pendingAttachmentPermissionStash.set(`${sessionId}:${requestId}`, pending)
+      pendingAttachmentPermissionStash.set(`${sessionId}:${requestId}`, {
+        permission: pending,
+        restoreIdleAfterPermissions: initialSession?.restoreIdleAfterPermissions === true,
+      })
     }
     const submittingPlanRuntime = pending?.toolName === 'ExitPlanMode' && options?.runtimeOverride
     if (submittingPlanRuntime) {
@@ -4465,23 +4562,40 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
     wsManager.send(sessionId, payload)
     if (submittingPlanRuntime) return true
+    let shouldSyncIdleTabStatus = false
+    let clearedElapsedTimer: ReturnType<typeof setInterval> | null = null
     set((s) => ({
       sessions: updateSessionIn(s.sessions, sessionId, (session) => {
         const pendingPermissions = getPendingPermissionRecord(session)
         delete pendingPermissions[requestId]
         const remainingPermissions = Object.values(pendingPermissions)
+        const hasRemainingPermissions = remainingPermissions.length > 0 ||
+          Object.keys(getPendingComputerUsePermissionRecord(session)).length > 0
+        const returningDelegatedIdle = !hasRemainingPermissions && session.restoreIdleAfterPermissions === true
+        if (returningDelegatedIdle) {
+          shouldSyncIdleTabStatus = true
+          if (session.elapsedTimer) clearedElapsedTimer = session.elapsedTimer
+        }
 
         return {
           pendingPermissions,
           pendingPermission: remainingPermissions[remainingPermissions.length - 1] ?? null,
           awaitingStopIdle: false,
-          chatState: remainingPermissions.length > 0 ||
-            Object.keys(getPendingComputerUsePermissionRecord(session)).length > 0
+          chatState: hasRemainingPermissions
             ? 'permission_pending'
-            : allowed ? 'tool_executing' : 'idle',
+            : returningDelegatedIdle
+              ? 'idle'
+              : allowed ? 'tool_executing' : 'idle',
+          ...(!hasRemainingPermissions ? { restoreIdleAfterPermissions: false } : {}),
+          ...(clearedElapsedTimer ? { elapsedTimer: null } : {}),
         }
       }),
     }))
+    if (clearedElapsedTimer) clearInterval(clearedElapsedTimer)
+    if (shouldSyncIdleTabStatus) {
+      const currentSession = get().sessions[sessionId]
+      syncIdleTabStatus(sessionId, currentSession?.backgroundAgentTasks)
+    }
     return true
   },
 
@@ -4500,6 +4614,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const pendingComputerUsePermissions = getPendingComputerUsePermissionRecord(session)
         delete pendingComputerUsePermissions[requestId]
         const remainingPermissions = Object.values(pendingComputerUsePermissions)
+        const hasRemainingPermissions = Object.keys(getPendingPermissionRecord(session)).length > 0 ||
+          remainingPermissions.length > 0
 
         return {
           pendingComputerUsePermissions,
@@ -4508,10 +4624,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             session.pendingComputerUsePermission,
           ),
           awaitingStopIdle: false,
-          chatState: Object.keys(getPendingPermissionRecord(session)).length > 0 ||
-            remainingPermissions.length > 0
+          chatState: hasRemainingPermissions
             ? 'permission_pending'
             : response.userConsented === false ? 'idle' : 'tool_executing',
+          ...(!hasRemainingPermissions ? { restoreIdleAfterPermissions: false } : {}),
         }
       }),
     }))
@@ -4709,6 +4825,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             pendingPermissions: {},
             pendingComputerUsePermission: null,
             pendingComputerUsePermissions: {},
+            restoreIdleAfterPermissions: false,
             apiRetry: null,
             streamingFallback: null,
             stoppingBackgroundTaskIds,
@@ -5382,9 +5499,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
       if (guard) {
         const current = get().sessions[sessionId]
+        const isIdleOrDelegatedIdle = Boolean(
+          current && (current.chatState === 'idle' || isDelegatedIdlePending(current)),
+        )
         if (
           !current ||
-          current.chatState !== 'idle' ||
+          !isIdleOrDelegatedIdle ||
           (current.historyMutationEpoch ?? 0) !== requestedMutationEpoch
         ) {
           return skipReload()
@@ -5452,6 +5572,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             agentTaskNotifications,
           },
         )
+        const preserveDelegatedPermissions =
+          session.restoreIdleAfterPermissions === true &&
+          hasOnlyDelegatedPendingPermissions(session)
         historyApplied = true
         return {
           sessions: updateSessionIn(state.sessions, sessionId, () => ({
@@ -5467,16 +5590,21 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             agentTaskNotifications,
             backgroundAgentTasks,
             tokenUsage: nextTokenUsage,
-            chatState: 'idle',
+            chatState: preserveDelegatedPermissions ? 'permission_pending' : 'idle',
             activeThinkingId: null,
             activeToolUseId: null,
             activeToolName: null,
             streamingText: '',
             streamingToolInput: '',
-            pendingPermission: null,
-            pendingPermissions: {},
-            pendingComputerUsePermission: null,
-            pendingComputerUsePermissions: {},
+            ...(preserveDelegatedPermissions
+              ? { restoreIdleAfterPermissions: true }
+              : {
+                  pendingPermission: null,
+                  pendingPermissions: {},
+                  pendingComputerUsePermission: null,
+                  pendingComputerUsePermissions: {},
+                  restoreIdleAfterPermissions: false,
+                }),
             elapsedTimer: null,
             statusVerb: '',
             apiRetry: null,
@@ -5527,12 +5655,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }
       const reloadedSession = get().sessions[sessionId]
       if (reloadedSession) {
-        const isRunning = reloadedSession.chatState !== 'idle' ||
-          hasRunningBackgroundTasks(reloadedSession.backgroundAgentTasks)
-        useTabStore.getState().updateTabStatus(
-          sessionId,
-          isRunning ? 'running' : 'idle',
-        )
+        const isForegroundRunning = reloadedSession.chatState !== 'idle' &&
+          !isDelegatedIdlePending(reloadedSession)
+        if (isForegroundRunning) {
+          useTabStore.getState().updateTabStatus(sessionId, 'running')
+        } else {
+          syncIdleTabStatus(sessionId, reloadedSession.backgroundAgentTasks)
+        }
       }
 
       const currentTaskStore = useCLITaskStore.getState()
@@ -5893,14 +6022,23 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const now = Date.now()
     // 队列消息把当前回合切成两段，缓冲的思考必须先落进第一段，不能跟着新回合走。
     flushPendingThinkingDelta(sessionId)
+    const optimisticMessageId = nextId()
+    let appendedOptimistic = false
     set((state) => ({
       sessions: updateSessionIn(state.sessions, sessionId, (currentSession) => {
         const pendingText = `${currentSession.streamingText}${consumePendingDelta(sessionId)}`
         const baseMessages = pendingText.trim()
           ? appendAssistantTextMessage(currentSession.messages, pendingText, now)
           : currentSession.messages
+        const nextMessages = appendOptimisticQueuedUserMessage(
+          baseMessages,
+          queuedMessage,
+          now,
+          optimisticMessageId,
+        )
+        appendedOptimistic = nextMessages.length > baseMessages.length
         return {
-          messages: appendOptimisticQueuedUserMessage(baseMessages, queuedMessage, now),
+          messages: nextMessages,
           queuedUserMessages: (currentSession.queuedUserMessages ?? [])
             .filter((message) => message.id !== messageId),
           ...(pendingText.trim() ? { streamingText: '' } : {}),
@@ -5909,6 +6047,11 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         }
       }),
     }))
+    if (appendedOptimistic) {
+      const stash = pendingGuidedMessageStash.get(sessionId) ?? []
+      stash.push({ messageId: optimisticMessageId, queued: queuedMessage })
+      pendingGuidedMessageStash.set(sessionId, stash)
+    }
 
     wsManager.send(sessionId, outgoing)
   },
@@ -5926,6 +6069,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     pendingAgentRunEvents.delete(sessionId)
     activeAgentStreamIdBySession.delete(sessionId)
     retiredAgentStreamIdsBySession.delete(sessionId)
+    pendingGuidedMessageStash.delete(sessionId)
     set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({
       messages: [],
       scheduledTaskTurn: undefined,
@@ -5933,6 +6077,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       streamingText: '',
       chatState: 'idle',
       awaitingStopIdle: false,
+      restoreIdleAfterPermissions: false,
       historyStatus: 'ready',
       historyHydrated: true,
       historyError: null,
@@ -6158,6 +6303,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               ],
               chatState: 'thinking',
               awaitingStopIdle: false,
+              restoreIdleAfterPermissions: false,
               streamingText: '',
               streamingToolInput: '',
               activeThinkingId: null,
@@ -6194,16 +6340,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           session = get().sessions[sessionId] ?? session
         }
 
-        if (session.chatState === 'idle') {
-          if (session.awaitingStopIdle) {
-            update(() => ({ awaitingStopIdle: false }))
+        const preserveDelegatedPermissions = hasOnlyDelegatedPendingPermissions(session)
+
+        if (session.chatState === 'idle' && !preserveDelegatedPermissions) {
+          if (session.awaitingStopIdle || session.restoreIdleAfterPermissions) {
+            update(() => ({
+              ...(session.awaitingStopIdle ? { awaitingStopIdle: false } : {}),
+              ...(session.restoreIdleAfterPermissions ? { restoreIdleAfterPermissions: false } : {}),
+            }))
           }
-          if (reconciledBackgroundTaskSnapshot) {
-            useTabStore.getState().updateTabStatus(
-              sessionId,
-              hasRunningBackgroundTasks(session.backgroundAgentTasks) ? 'running' : 'idle',
-            )
-          }
+          clearElapsedTimer()
+          syncIdleTabStatus(sessionId, session.backgroundAgentTasks)
           if (automaticReconnectSnapshot) {
             // An idle reconnect snapshot is authoritative for everything that
             // predates it. Preserve only rows that arrive after the REST
@@ -6236,23 +6383,30 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           break
         }
 
-        const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
+        flushPendingThinkingDelta(sessionId)
+        const latestSession = get().sessions[sessionId] ?? session
+        const text = `${latestSession.streamingText}${consumePendingDelta(sessionId)}`
         clearPendingToolInputDelta(sessionId)
         clearPendingTaskToolUseIds(sessionId)
         clearPendingToolParentUseIds(sessionId)
-        if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        if (latestSession.elapsedTimer) clearInterval(latestSession.elapsedTimer)
         const messagesWithText = text.trim()
-          ? appendAssistantTextMessage(session.messages, text, Date.now())
-          : session.messages
+          ? appendAssistantTextMessage(latestSession.messages, text, Date.now())
+          : latestSession.messages
         update(() => ({
           messages: markPendingToolUseMessagesStopped(messagesWithText),
-          chatState: 'idle',
+          chatState: preserveDelegatedPermissions ? 'permission_pending' : 'idle',
           awaitingStopIdle: false,
           activeThinkingId: null,
           activeToolUseId: null,
           activeToolName: null,
-          pendingPermission: null,
-          pendingComputerUsePermission: null,
+          ...(preserveDelegatedPermissions
+            ? { restoreIdleAfterPermissions: true }
+            : {
+                pendingPermission: null,
+                pendingComputerUsePermission: null,
+                restoreIdleAfterPermissions: false,
+              }),
           elapsedTimer: null,
           statusVerb: '',
           apiRetry: null,
@@ -6261,13 +6415,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           streamingToolInput: '',
         }))
         const reconciledSession = get().sessions[sessionId]
-        const hasRunningBackgroundAgents = hasRunningBackgroundTasks(
-          reconciledSession?.backgroundAgentTasks,
-        )
-        useTabStore.getState().updateTabStatus(
-          sessionId,
-          hasRunningBackgroundAgents ? 'running' : 'idle',
-        )
+        syncIdleTabStatus(sessionId, reconciledSession?.backgroundAgentTasks)
         // The terminal event may have arrived while this renderer was offline.
         // Drop the stale baseline for the completed foreground turn, then merge
         // durable history with only rows that arrive after this request starts.
@@ -6300,6 +6448,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         // A new attempt only starts once the previous one committed or was
         // retried, so its task bar change is no longer undoable.
         if (msg.attemptStart) taskBarBeforeAttemptBySession.delete(sessionId)
+        if (msg.state === 'idle' || msg.state === 'compacting') flushPendingThinkingDelta(sessionId)
         update((session) => {
           const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
           const hasPendingStreamText =
@@ -6330,10 +6479,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ? buildBackgroundContinueMessage(continueTasks, Date.now())
             : null
           if (notice) nextMessages = [...nextMessages, notice]
+          const preserveDelegatedPermissions = msg.state === 'idle' &&
+            hasOnlyDelegatedPendingPermissions(session)
           return {
             ...(continueTasks.length > 0 ? { pendingBackgroundContinue: [] } : {}),
             ...(notice ? { backgroundContinueNoticeId: notice.id } : {}),
-            chatState: preserveStreamingTurn ? 'streaming' : msg.state,
+            chatState: preserveStreamingTurn
+              ? 'streaming'
+              : preserveDelegatedPermissions
+                ? 'permission_pending'
+                : msg.state,
+            restoreIdleAfterPermissions: preserveDelegatedPermissions,
             statusVerb: msg.state === 'idle'
               ? ''
               : msg.verb && msg.verb !== 'Thinking'
@@ -6353,18 +6509,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             } : pendingText !== session.streamingText ? { streamingText: pendingText } : {}),
           }
         })
-        if (msg.state !== 'idle') ensureElapsedTimer()
-        if (msg.state === 'idle') {
+        if (msg.state !== 'idle') {
+          ensureElapsedTimer()
+          useTabStore.getState().updateTabStatus(sessionId, 'running')
+        } else {
           clearElapsedTimer()
+          syncIdleTabStatus(sessionId, get().sessions[sessionId]?.backgroundAgentTasks)
           get().drainMessageQueue(sessionId)
         }
-        // Sync tab status
-        useTabStore.getState().updateTabStatus(
-          sessionId,
-          msg.state === 'idle' && !hasRunningBackgroundTasks(get().sessions[sessionId]?.backgroundAgentTasks)
-            ? 'idle'
-            : 'running',
-        )
         break
 
       case 'runtime_config_applied': {
@@ -6423,17 +6575,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         if (session.stopAllSubagentsRequested) {
           update(() => ({ stopAllSubagentsRequested: false }))
         }
-        const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
-        if (msg.blockType !== 'text' && pendingText.trim()) {
+        const flushedThinking = flushPendingThinkingDelta(sessionId)
+        const latestSession = get().sessions[sessionId] ?? session
+        const pendingText = `${latestSession.streamingText}${consumePendingDelta(sessionId)}`
+        if (flushedThinking || (msg.blockType !== 'text' && pendingText.trim())) {
           update((s) => ({
-            messages: appendAssistantTextMessage(s.messages, pendingText, Date.now()),
-            streamingText: '',
+            messages: msg.blockType !== 'text' && pendingText.trim()
+              ? appendAssistantTextMessage(s.messages, pendingText, Date.now())
+              : s.messages,
+            ...(msg.blockType !== 'text' && pendingText.trim() ? { streamingText: '' } : {}),
           }))
         }
         if (msg.blockType === 'text') {
           update((s) => ({
             ...(pendingText !== s.streamingText ? { streamingText: pendingText } : {}),
             chatState: 'streaming',
+            restoreIdleAfterPermissions: false,
             activeThinkingId: null,
             apiRetry: null,
             streamingFallback: null,
@@ -6464,6 +6621,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             activeToolName: toolName,
             streamingToolInput: '',
             chatState: 'tool_executing',
+            restoreIdleAfterPermissions: false,
             activeThinkingId: null,
             apiRetry: null,
             streamingFallback: null,
@@ -6490,6 +6648,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             receivedAt: Date.now(),
           },
           chatState: session.chatState === 'idle' ? 'thinking' : session.chatState,
+          restoreIdleAfterPermissions: false,
           activeThinkingId: null,
           statusVerb: '',
         }))
@@ -6560,6 +6719,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 receivedAt: Date.now(),
               },
               chatState: 'thinking',
+              restoreIdleAfterPermissions: false,
               statusVerb: '',
             }
           })
@@ -6584,6 +6744,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           },
           apiRetry: null,
           chatState: session.chatState === 'idle' ? 'thinking' : session.chatState,
+          restoreIdleAfterPermissions: false,
           activeThinkingId: null,
           statusVerb: '',
         }))
@@ -6674,6 +6835,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const toolUseId = msg.toolUseId || session?.activeToolUseId || ''
         const parentToolUseId = msg.parentToolUseId ?? getPendingToolParentUseId(sessionId, toolUseId)
         rememberPendingToolParentUseId(sessionId, toolUseId, parentToolUseId)
+        flushPendingThinkingDelta(sessionId)
         update((s) => {
           // 流式路径上，工具块的 content_start 已经把待定正文冲刷成一条消息了
           // （见 case 'content_start' 里 blockType !== 'text' 的分支）。但整块兜底
@@ -6800,6 +6962,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             input: msg.input,
             description: msg.description,
             ...(msg.displayName ? { displayName: msg.displayName } : {}),
+            ...(msg.antigravityToolName ? { antigravityToolName: msg.antigravityToolName } : {}),
+            ...(msg.subagentName ? { subagentName: msg.subagentName } : {}),
+            ...(msg.supportsAllowAlways !== undefined ? { supportsAllowAlways: msg.supportsAllowAlways } : {}),
           }
           const pendingPermissions = {
             ...getPendingPermissionRecord(s),
@@ -6808,11 +6973,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const hasPermissionMessage = s.messages.some((message) =>
             message.type === 'permission_request' && message.requestId === msg.requestId)
           const isAskUserQuestion = msg.toolName === 'AskUserQuestion'
+          const allDelegated = hasOnlyDelegatedPendingPermissions({
+            pendingPermission,
+            pendingPermissions,
+            pendingComputerUsePermission: s.pendingComputerUsePermission,
+            pendingComputerUsePermissions: s.pendingComputerUsePermissions,
+          })
+          const restoreIdleAfterPermissions = allDelegated && (
+            s.chatState === 'idle' ||
+            (s.chatState === 'permission_pending' && s.restoreIdleAfterPermissions === true)
+          )
 
           return {
             pendingPermission,
             pendingPermissions,
             chatState: 'permission_pending',
+            restoreIdleAfterPermissions,
             activeThinkingId: null,
             apiRetry: null,
             streamingFallback: null,
@@ -6841,6 +7017,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                     input: msg.input,
                     description: msg.description,
                     ...(msg.displayName ? { displayName: msg.displayName } : {}),
+                    ...(msg.antigravityToolName ? { antigravityToolName: msg.antigravityToolName } : {}),
+                    ...(msg.subagentName ? { subagentName: msg.subagentName } : {}),
+                    ...(msg.supportsAllowAlways !== undefined ? { supportsAllowAlways: msg.supportsAllowAlways } : {}),
                     timestamp: Date.now(),
                   }],
           }
@@ -6854,7 +7033,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           cooldownScope: 'permission-prompt',
           requestAttention: true,
           title: 'Claude Code Haha 需要你的确认',
-          body: msg.request.reason || 'Computer Use 正在等待允许。',
+          body: msg.request.reason || '操作电脑正在等待允许。',
           target: { type: 'session', sessionId },
         })
         update((session) => {
@@ -6873,6 +7052,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ),
             pendingComputerUsePermissions,
             chatState: 'permission_pending',
+            restoreIdleAfterPermissions: false,
             activeThinkingId: null,
             apiRetry: null,
             streamingFallback: null,
@@ -6881,14 +7061,20 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         break
       }
 
-      case 'permission_resolved':
+      case 'permission_resolved': {
         pendingAttachmentPermissionStash.delete(`${sessionId}:${msg.requestId}`)
+        let shouldSyncIdleTabStatus = false
         update((session) => {
           if (msg.permissionType === 'computer_use') {
             const pendingComputerUsePermissions = getPendingComputerUsePermissionRecord(session)
             if (!pendingComputerUsePermissions[msg.requestId]) return {}
             delete pendingComputerUsePermissions[msg.requestId]
             const remainingPermissions = Object.values(pendingComputerUsePermissions)
+            const hasRemainingPermissions = Object.keys(getPendingPermissionRecord(session)).length > 0 ||
+              remainingPermissions.length > 0
+            if (!hasRemainingPermissions && session.restoreIdleAfterPermissions) {
+              shouldSyncIdleTabStatus = true
+            }
 
             return {
               pendingComputerUsePermissions,
@@ -6898,10 +7084,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               ),
               chatState: getChatStateAfterPermissionResolution(
                 session,
-                Object.keys(getPendingPermissionRecord(session)).length > 0 ||
-                  remainingPermissions.length > 0,
+                hasRemainingPermissions,
                 msg.allowed,
               ),
+              ...(!hasRemainingPermissions ? { restoreIdleAfterPermissions: false } : {}),
             }
           }
 
@@ -6909,22 +7095,37 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           if (!pendingPermissions[msg.requestId]) return {}
           delete pendingPermissions[msg.requestId]
           const remainingPermissions = Object.values(pendingPermissions)
+          const hasRemainingPermissions = remainingPermissions.length > 0 ||
+            Object.keys(getPendingComputerUsePermissionRecord(session)).length > 0
+          if (!hasRemainingPermissions && session.restoreIdleAfterPermissions) {
+            shouldSyncIdleTabStatus = true
+          }
           return {
             pendingPermissions,
             pendingPermission: remainingPermissions[remainingPermissions.length - 1] ?? null,
             chatState: getChatStateAfterPermissionResolution(
               session,
-              remainingPermissions.length > 0 ||
-                Object.keys(getPendingComputerUsePermissionRecord(session)).length > 0,
+              hasRemainingPermissions,
               msg.allowed,
             ),
+            ...(!hasRemainingPermissions ? { restoreIdleAfterPermissions: false } : {}),
           }
         })
+        if (shouldSyncIdleTabStatus) {
+          clearElapsedTimer()
+          const currentSession = get().sessions[sessionId]
+          syncIdleTabStatus(sessionId, currentSession?.backgroundAgentTasks)
+        }
         break
+      }
 
-      case 'permission_requests_snapshot':
+      case 'permission_requests_snapshot': {
+        let shouldSyncIdleTabStatus = false
         update((session) => {
           if (session.awaitingStopIdle) {
+            if (!msg.turnActive) {
+              shouldSyncIdleTabStatus = true
+            }
             return {
               connectionSnapshotReady: true,
               pendingPermissions: {},
@@ -6932,6 +7133,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               pendingComputerUsePermissions: {},
               pendingComputerUsePermission: null,
               chatState: 'idle',
+              restoreIdleAfterPermissions: false,
               ...(!msg.turnActive ? { awaitingStopIdle: false } : {}),
             }
           }
@@ -6949,6 +7151,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const remainingComputerUsePermissions = Object.values(pendingComputerUsePermissions)
           const hasRemainingPermissions = remainingPermissions.length > 0 ||
             remainingComputerUsePermissions.length > 0
+          const allRemainingAreDelegated = remainingPermissions.length > 0 &&
+            remainingComputerUsePermissions.length === 0 &&
+            remainingPermissions.every(isDelegatedPermissionRequest)
+          if ((!hasRemainingPermissions && !msg.turnActive) || (allRemainingAreDelegated && !msg.turnActive)) {
+            shouldSyncIdleTabStatus = true
+          }
 
           return {
             connectionSnapshotReady: true,
@@ -6966,9 +7174,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 : session.chatState === 'idle' || session.chatState === 'permission_pending'
                   ? 'thinking'
                   : session.chatState,
+            restoreIdleAfterPermissions: hasRemainingPermissions
+              ? (msg.turnActive ? false : Boolean(session.restoreIdleAfterPermissions || allRemainingAreDelegated))
+              : false,
           }
         })
+        if (shouldSyncIdleTabStatus) {
+          clearElapsedTimer()
+          const currentSession = get().sessions[sessionId]
+          syncIdleTabStatus(sessionId, currentSession?.backgroundAgentTasks)
+        }
         break
+      }
 
       case 'message_complete': {
         const session = get().sessions[sessionId]
@@ -6982,18 +7199,23 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const completedAt = Date.now()
         const wasAgentRunning = session.chatState !== 'idle'
         const wasScheduledTaskTurn = validScheduledTaskTrigger(msg.scheduledTask) || isScheduledTaskTurn(session)
-        const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
-        let completionMessages = session.messages
+        flushPendingThinkingDelta(sessionId)
+        const latestSession = get().sessions[sessionId] ?? session
+        const text = `${latestSession.streamingText}${consumePendingDelta(sessionId)}`
+        let completionMessages = latestSession.messages
         if (text.trim()) {
-          completionMessages = appendAssistantTextMessage(session.messages, text, completedAt)
+          completionMessages = appendAssistantTextMessage(completionMessages, text, completedAt)
           update(() => ({
             messages: completionMessages,
             streamingText: '',
           }))
-        } else if (text !== session.streamingText) {
-          update(() => ({ streamingText: text }))
+        } else if (completionMessages !== latestSession.messages || text !== latestSession.streamingText) {
+          update(() => ({
+            ...(completionMessages !== latestSession.messages ? { messages: completionMessages } : {}),
+            streamingText: text,
+          }))
         }
-        const appendedCompletionMessage = completionMessages !== session.messages
+        const appendedCompletionMessage = completionMessages !== latestSession.messages
         const stoppedMessages = markPendingToolUseMessagesStopped(completionMessages)
         // If an AskUserQuestion prompt was still pending (e.g. a malformed
         // question call that errored out), surface a visible notice before the
@@ -7012,6 +7234,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           : null
         const hasRunningBackgroundAgents = hasRunningBackgroundTasks(session.backgroundAgentTasks)
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        pendingGuidedMessageStash.delete(sessionId)
         set(state => ({
           unreadCompletions: marker ? new Map(state.unreadCompletions).set(sessionId, marker) : state.unreadCompletions,
           sessions: updateSessionIn(state.sessions, sessionId, current => ({
@@ -7025,6 +7248,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             pendingPermissions: {},
             pendingComputerUsePermission: null,
             pendingComputerUsePermissions: {},
+            restoreIdleAfterPermissions: false,
             elapsedTimer: null,
             apiRetry: null,
             streamingFallback: null,
@@ -7063,6 +7287,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           sourceSessionId: msg.collaboration?.sourceSessionId,
           text: msg.content.replace(/\s+/g, ' ').slice(0, 60),
         })
+        flushPendingThinkingDelta(sessionId)
         update((session) => {
           const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
           // Another client's prompt reaches this one only as the CLI's attempt
@@ -7073,10 +7298,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const baseMessages = pendingText.trim()
             ? appendAssistantTextMessage(withoutNotice, pendingText, Date.now())
             : withoutNotice
+          const nextMessages = appendReplayedUserMessage(baseMessages, msg.content, Date.now(), msg.sessionReferences, msg.collaboration, msg.scheduledTask)
+          const stash = pendingGuidedMessageStash.get(sessionId)
+          if (stash?.length) {
+            const stillOptimisticIds = new Set(
+              nextMessages
+                .filter((message) => message.type === 'user_text' && message.optimisticQueued)
+                .map((message) => message.id),
+            )
+            const remaining = stash.filter((entry) => stillOptimisticIds.has(entry.messageId))
+            if (remaining.length > 0) pendingGuidedMessageStash.set(sessionId, remaining)
+            else pendingGuidedMessageStash.delete(sessionId)
+          }
           return {
             pendingBackgroundContinue: [],
             backgroundContinueNoticeId: undefined,
-            messages: appendReplayedUserMessage(baseMessages, msg.content, Date.now(), msg.sessionReferences, msg.collaboration, msg.scheduledTask),
+            messages: nextMessages,
             // A consumed human guide belongs to the existing scheduled turn;
             // only a new ordinary turn restores ordinary reply notifications.
             scheduledTaskTurn: validScheduledTaskTrigger(msg.scheduledTask) ||
@@ -7129,14 +7366,31 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           }
           if (msg.code === 'ATTACHMENT_PROCESSING_FAILED' && msg.permissionRequestId) {
             const stashKey = `${sessionId}:${msg.permissionRequestId}`
-            const stashed = pendingAttachmentPermissionStash.get(stashKey)
+            const stashedEntry = pendingAttachmentPermissionStash.get(stashKey)
             pendingAttachmentPermissionStash.delete(stashKey)
-            if (stashed) {
-              update((current) => ({
-                pendingPermissions: { ...getPendingPermissionRecord(current), [stashed.requestId]: stashed },
-                pendingPermission: stashed,
-                chatState: 'permission_pending',
-              }))
+            if (stashedEntry) {
+              const { permission: stashed, restoreIdleAfterPermissions: stashedRestoreIdle } = stashedEntry
+              update((current) => {
+                const pendingPermissions = { ...getPendingPermissionRecord(current), [stashed.requestId]: stashed }
+                const allDelegated = hasOnlyDelegatedPendingPermissions({
+                  pendingPermission: stashed,
+                  pendingPermissions,
+                  pendingComputerUsePermission: current.pendingComputerUsePermission,
+                  pendingComputerUsePermissions: current.pendingComputerUsePermissions,
+                })
+                const restoreIdleAfterPermissions = allDelegated && (
+                  current.chatState === 'idle' ||
+                  (current.chatState === 'permission_pending' && (
+                    current.restoreIdleAfterPermissions === true || stashedRestoreIdle
+                  ))
+                )
+                return {
+                  pendingPermissions,
+                  pendingPermission: stashed,
+                  chatState: 'permission_pending',
+                  restoreIdleAfterPermissions,
+                }
+              })
               if (stashed.toolUseId) {
                 const toolUseId = stashed.toolUseId
                 set((state) => {
@@ -7177,6 +7431,33 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           update((s) => ({ messages: [...s.messages, errorMessage] }))
           break
         }
+        const guidedStash = pendingGuidedMessageStash.get(sessionId)
+        const isNonFatalMidTurnGuideRejection =
+          (msg.code === 'ANTIGRAVITY_TURN_BUSY' && session && session.chatState !== 'idle') ||
+          (msg.code === 'ANTIGRAVITY_UNSUPPORTED' && Boolean(guidedStash?.length) && session && session.chatState !== 'idle')
+        if (isNonFatalMidTurnGuideRejection) {
+          const rejectedGuide = guidedStash?.shift()
+          if (guidedStash && guidedStash.length === 0) {
+            pendingGuidedMessageStash.delete(sessionId)
+          }
+          if (rejectedGuide) {
+            update((s) => {
+              const filteredMessages = s.messages.filter((message) => message.id !== rejectedGuide.messageId)
+              const existingQueue = s.queuedUserMessages ?? []
+              const shouldRequeue =
+                msg.code === 'ANTIGRAVITY_TURN_BUSY' &&
+                !existingQueue.some((entry) => entry.id === rejectedGuide.queued.id)
+              return {
+                messages: filteredMessages,
+                ...(shouldRequeue ? { queuedUserMessages: [rejectedGuide.queued, ...existingQueue] } : {}),
+              }
+            })
+            useUIStore?.getState().addToast({ type: 'error', message: msg.message })
+          } else {
+            update((s) => ({ messages: [...s.messages, errorMessage] }))
+          }
+          break
+        }
         update((s) => {
           const pendingText = preserveActiveTurn
             ? ''
@@ -7206,6 +7487,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             pendingPermissions: {},
             pendingComputerUsePermission: null,
             pendingComputerUsePermissions: {},
+            restoreIdleAfterPermissions: false,
             apiRetry: null,
             streamingFallback: null,
             historyMutationEpoch: (s.historyMutationEpoch ?? 0) + 1,
@@ -7330,6 +7612,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         update(() => ({ promptSuggestion: msg.suggestion }))
         break
       }
+      case 'browser_use_activity':
+        useBrowserUseStore.getState().applyActivityEvent(sessionId, msg.activity)
+        break
+      case 'browser_use_takeover':
+        useBrowserUseStore.getState().applyTakeoverEvent(sessionId, msg.takeover)
+        break
       case 'session_title_updated':
         useSessionStore.getState().updateSessionTitle(msg.sessionId, msg.title)
         useTabStore.getState().updateTabTitle(msg.sessionId, msg.title)
@@ -7436,6 +7724,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             pendingPermissions: {},
             pendingComputerUsePermission: null,
             pendingComputerUsePermissions: {},
+            restoreIdleAfterPermissions: false,
             chatState: 'idle',
             elapsedTimer: null,
             elapsedSeconds: 0,
@@ -7552,8 +7841,15 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               activeGoalRevision: (session.activeGoalRevision ?? 0) +
                 (goalEvent.action === 'message' ? 0 : 1),
               historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
-              stopAllSubagentsRequested: false,
-              awaitingStopIdle: false,
+              // A Goal cleared event can arrive inside an active Stop boundary
+              // (from CLI interrupt). Keep stop fences intact until status:idle
+              // or a new authoritative turn clears them.
+              ...(goalEvent.action === 'cleared'
+                ? {}
+                : {
+                    stopAllSubagentsRequested: false,
+                    awaitingStopIdle: false,
+                  }),
               messages: [
                 ...session.messages,
                 {
@@ -9345,10 +9641,14 @@ type RestoredUserDisplay = {
 }
 
 export function extractRestoredUserDisplay(text: string): RestoredUserDisplay {
-  // The Agent Team switch prefixes an instruction block the user never typed.
+  // The Agent Team and Browser Use switches prefix instruction blocks the user never typed.
   const teamRequest = stripAgentTeamRequest(text)
   if (teamRequest.requested) {
     return { ...extractRestoredUserDisplay(teamRequest.content), modelContent: text }
+  }
+  const browserRequest = stripBrowserUseRequest(text)
+  if (browserRequest.requested) {
+    return { ...extractRestoredUserDisplay(browserRequest.content), modelContent: text }
   }
   const referenceContext = splitSessionReferenceContext(text)
   if (referenceContext.sessionReferences.length) {
@@ -9572,6 +9872,7 @@ function appendOptimisticQueuedUserMessage(
   messages: UIMessage[],
   message: QueuedUserMessage,
   timestamp: number,
+  id = nextId(),
 ): UIMessage[] {
   const displayContent = message.displayContent.trim()
   const modelContent = message.content.trim()
@@ -9581,7 +9882,7 @@ function appendOptimisticQueuedUserMessage(
   return [
     ...messages,
     {
-      id: nextId(),
+      id,
       type: 'user_text',
       content: displayContent,
       ...(message.sessionReferences?.length ? { sessionReferences: message.sessionReferences } : {}),

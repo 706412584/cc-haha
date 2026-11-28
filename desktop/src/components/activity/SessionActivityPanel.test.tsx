@@ -1128,7 +1128,7 @@ describe('SessionActivityPanel', () => {
       />,
     )
 
-    expect(screen.queryByRole('button', { name: /open run local agent/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /open full run for local agent/i })).not.toBeInTheDocument()
     expect(screen.getByText('Local agent')).toBeInTheDocument()
     expect(onOpenSubagent).not.toHaveBeenCalled()
   })
@@ -1188,14 +1188,14 @@ describe('SessionActivityPanel', () => {
 
     // Its agent opens the ordinary subagent page, addressed by agent id
     // because a workflow agent has no parent Agent tool call.
-    fireEvent.click(screen.getByRole('button', { name: /open run survey response\.js/i }))
+    fireEvent.click(screen.getByRole('button', { name: /open full run for survey response\.js/i }))
     expect(onOpenSubagent).toHaveBeenCalledWith(
       expect.objectContaining({ toolUseId: 'agent:a11', title: 'survey response.js' }),
     )
 
     // A queued agent has no transcript yet, so it must not offer to open one.
     expect(
-      screen.queryByRole('button', { name: /open run check response #2/i }),
+      screen.queryByRole('button', { name: /open full run for check response #2/i }),
     ).not.toBeInTheDocument()
     expect(screen.getByText('check response #2')).toBeInTheDocument()
   })
@@ -1231,12 +1231,83 @@ describe('SessionActivityPanel', () => {
     )
 
     expect(screen.getByText('Cached')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /open run a · cached/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /open full run for a · cached/i })).toBeInTheDocument()
   })
 
   it('does not render when closed', () => {
     render(<SessionActivityPanel model={model()} open={false} onClose={vi.fn()} onOpenSubagent={vi.fn()} />)
 
     expect(screen.queryByRole('dialog', { name: /activity/i })).not.toBeInTheDocument()
+  })
+
+  it('renders activity sections flat without nested card boxes and uses circular status tiles', () => {
+    render(
+      <SessionActivityPanel
+        model={model({
+          sections: {
+            ...model().sections,
+            backgroundTasks: {
+              id: 'backgroundTasks',
+              title: 'Background Tasks',
+              emptyLabel: 'No background tasks',
+              rows: [
+                { id: 'bg-run', section: 'backgroundTasks', label: 'Dev server', status: 'running', taskId: 'bg-1', description: 'Running', openable: false },
+              ],
+            },
+          },
+        })}
+        open
+        onClose={vi.fn()}
+        onOpenSubagent={vi.fn()}
+      />,
+    )
+
+    const tasksSection = document.querySelector('section[aria-label="Tasks"]')
+    expect(tasksSection?.className ?? '').not.toContain('v6c-glass-card')
+
+    const bgRow = screen.getByRole('button', { name: /dev server/i })
+    expect(bgRow).toHaveClass('rounded-[var(--radius-card-inner)]')
+
+    const runningTile = screen.getByTestId('activity-row-icon')
+    expect(runningTile).toHaveClass('rounded-full', 'v6c-ring-running')
+  })
+
+  it('opens a shell background task directly in the workspace when onOpenBackgroundTaskOutput is provided', () => {
+    const onOpenBackgroundTaskOutput = vi.fn()
+    render(
+      <SessionActivityPanel
+        model={model({
+          sections: {
+            ...model().sections,
+            backgroundTasks: {
+              id: 'backgroundTasks',
+              title: 'Background Tasks',
+              emptyLabel: 'No background tasks',
+              rows: [
+                {
+                  id: 'bg-ci',
+                  section: 'backgroundTasks',
+                  label: 'Watch GitHub CI',
+                  status: 'running',
+                  taskId: 'ci-task',
+                  taskType: 'local_bash',
+                  toolUseId: 'tool-ci',
+                  openable: false,
+                },
+              ],
+            },
+          },
+        })}
+        open
+        onClose={vi.fn()}
+        onOpenSubagent={vi.fn()}
+        onOpenBackgroundTaskOutput={onOpenBackgroundTaskOutput}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /watch github ci/i }))
+    expect(onOpenBackgroundTaskOutput).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'ci-task', label: 'Watch GitHub CI', toolUseId: 'tool-ci' }),
+    )
   })
 })

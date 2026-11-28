@@ -97,6 +97,11 @@ export type CreateSessionRequest = {
   workDir?: string
   repository?: CreateSessionRepositoryOptions
   permissionMode?: PermissionMode
+  /** For creation-time compatibility checks and runtime engine binding. */
+  launchProviderId?: string
+  providerId?: string
+  modelId?: string
+  effortLevel?: string
 }
 export type BranchSessionRequest = {
   targetMessageId: string
@@ -244,6 +249,14 @@ export type SessionUsageSnapshot = {
   }>
 }
 
+export type SessionBackgroundTaskOutputResult = {
+  taskId: string
+  state: 'available' | 'empty' | 'missing'
+  text: string
+  totalBytes: number
+  truncated: boolean
+}
+
 export type SessionContextSnapshot = {
   /** Fast meter response; categories are collected only for an opened panel. */
   summaryOnly?: boolean
@@ -350,6 +363,8 @@ export type WorkspaceStatusResult = {
   branch: string | null
   isGitRepo: boolean
   changedFiles: WorkspaceChangedFile[]
+  truncated?: boolean
+  totalChangedFiles?: number
   error?: string
 }
 
@@ -393,6 +408,8 @@ export type WorkspaceTreeResult = {
   state: 'ok' | 'missing' | 'error'
   path: string
   entries: WorkspaceTreeEntry[]
+  truncated?: boolean
+  totalCount?: number
   error?: string
 }
 
@@ -858,6 +875,13 @@ export const sessionsApi = {
     )
   },
 
+  getWorkspaceMeta(sessionId: string, signal?: AbortSignal) {
+    return api.get<WorkspaceStatusResult>(
+      `${buildWorkspacePath(sessionId, 'status')}?includeChangedFiles=0`,
+      { signal },
+    )
+  },
+
   getWorkspaceStatus(sessionId: string, signal?: AbortSignal) {
     return api.get<WorkspaceStatusResult>(buildWorkspacePath(sessionId, 'status'), { signal })
   },
@@ -925,6 +949,13 @@ export const sessionsApi = {
 
   restartWorkspaceLsp(sessionId: string, input: ({ path?: string } & WorkspaceLspConfigInput) = {}) {
     return api.post<{ state: WorkspaceLspState }>(`/api/sessions/${sessionId}/lsp/restart`, input)
+  },
+
+  getBackgroundTaskOutput(sessionId: string, taskId: string, signal?: AbortSignal) {
+    return api.get<SessionBackgroundTaskOutputResult>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/output`,
+      { signal },
+    )
   },
 
   getTurnCheckpoints(sessionId: string, options?: ApiRequestOptions, frozen = false) {

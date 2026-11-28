@@ -1,5 +1,6 @@
 import { useActivityPanelStore } from '../../stores/activityPanelStore'
 import { useWorkspaceEditorStore } from '../../stores/workspaceEditorStore'
+import { useBrowserUseStore } from '../../stores/browserUseStore'
 import { useWorkspaceContentStore } from '../../stores/workspaceContentStore'
 import { useWorkspaceReviewStore } from '../../stores/workspaceReviewStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
@@ -20,5 +21,6 @@ export function releaseWorkspaceSession(sessionId: string): void {
   // Buffers and LSP state are keyed by `sessionId::path` too, so they would
   // otherwise outlive the task and resurface if the id were ever reused.
   useWorkspaceEditorStore.getState().clearSession(sessionId)
+  useBrowserUseStore.getState().clearSession(sessionId)
   useActivityPanelStore.getState().close(sessionId)
 }

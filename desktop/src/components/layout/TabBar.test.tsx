@@ -2290,7 +2290,7 @@ describe('TabBar', () => {
     expect(screen.getByTestId('workspace-layout-controls')).toHaveClass('tab-bar-interactive')
   })
 
-  it('renders Scheme A quiet capsule session tabs without bulky card shadows or border jumps', async () => {
+  it('renders V6C low-radius raised glass session tabs without border jumps', async () => {
     const { TabBar } = await import('./TabBar')
     const { useTabStore } = await import('../../stores/tabStore')
     const { useChatStore } = await import('../../stores/chatStore')
@@ -2314,9 +2314,9 @@ describe('TabBar', () => {
     const active = screen.getByText('Active One').closest('.tab-bar-interactive')
     const inactive = screen.getByText('Inactive One').closest('.tab-bar-interactive')
 
-    expect(active?.className).toContain('bg-[var(--color-surface-container)]')
-    expect(active?.className).toContain('0_0_0_1px_var(--color-border)')
-    expect(active?.className).not.toContain('--shadow-raised')
+    expect(active).toHaveClass('v6c-raised', 'rounded-[var(--radius-control)]')
+    expect(inactive).toHaveClass('rounded-[var(--radius-control)]')
+    expect(inactive).not.toHaveClass('v6c-raised')
     expect(inactive?.className).not.toMatch(/(?:^|\s)bg-/)
     expect(inactive?.className).toContain('hover:bg-[var(--color-surface-hover)]')
 
@@ -2348,8 +2348,8 @@ describe('TabBar', () => {
     const strip = screen.getByTestId('tab-bar')
 
     expect(strip).toHaveClass('bg-transparent', 'border-b', 'border-[var(--color-border)]')
-    expect(screen.getByText('Active One').closest('.tab-bar-interactive')?.className)
-      .toContain('bg-[var(--color-surface-container)]')
+    expect(screen.getByText('Active One').closest('.tab-bar-interactive'))
+      .toHaveClass('v6c-raised')
   })
 
   it('marks every tab with its selection state', async () => {
@@ -4238,6 +4238,107 @@ describe('TabBar', () => {
 
         expect(useTabStore.getState().activeTabId).toBe('a')
       })
+    })
+
+    it('renders a subtle 12px ModelBrandIcon badge only on Antigravity session tabs', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+      const { useSessionStore } = await import('../../stores/sessionStore')
+      const { useChatStore } = await import('../../stores/chatStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'std-1', title: 'Standard Session', type: 'session', status: 'idle' },
+          { sessionId: 'ag-1', title: 'Antigravity Session', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'ag-1',
+      })
+      useSessionStore.setState({
+        sessions: [
+          {
+            id: 'std-1',
+            title: 'Standard Session',
+            createdAt: '2026-11-26T00:00:00.000Z',
+            modifiedAt: '2026-11-26T00:00:00.000Z',
+            messageCount: 1,
+            projectPath: '/repo',
+            projectRoot: '/repo',
+            workDir: '/repo',
+            workDirExists: true,
+          },
+          {
+            id: 'ag-1',
+            title: 'Antigravity Session',
+            createdAt: '2026-11-26T00:00:00.000Z',
+            modifiedAt: '2026-11-26T00:00:00.000Z',
+            messageCount: 1,
+            projectPath: '/repo',
+            projectRoot: '/repo',
+            workDir: '/repo',
+            workDirExists: true,
+            runtimeProviderId: 'antigravity-acp',
+            runtimeModelId: 'gemini-3.8-pro',
+          },
+        ],
+      })
+      useChatStore.setState({
+        sessions: {},
+        disconnectSession: vi.fn(),
+      } as Partial<ReturnType<typeof useChatStore.getState>>)
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const standardTab = screen.getByText('Standard Session').closest('.tab-strip-item') as HTMLElement
+      const agTab = screen.getByText('Antigravity Session').closest('.tab-strip-item') as HTMLElement
+
+      expect(within(standardTab).queryByTestId('tab-antigravity-badge')).not.toBeInTheDocument()
+      const badge = within(agTab).getByTestId('tab-antigravity-badge')
+      const svg = badge.querySelector('svg')
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('width', '12')
+      expect(svg).toHaveAttribute('height', '12')
+      expect(svg).toHaveAttribute('data-brand', 'google')
+    })
+
+    it('portals the tab context menu to document.body with menu semantics and focus-visible states', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-a', title: 'Session A', type: 'session', status: 'idle' },
+          { sessionId: 'tab-b', title: 'Session B', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'tab-a',
+        closedSessionTabs: [],
+      })
+
+      let container!: HTMLElement
+      await act(async () => {
+        const rendered = render(<TabBar />)
+        container = rendered.container
+      })
+
+      fireEvent.contextMenu(screen.getByText('Session A'))
+
+      const menu = screen.getByRole('menu')
+      expect(container).not.toContainElement(menu)
+      expect(document.body).toContainElement(menu)
+
+      const items = within(menu).getAllByRole('menuitem')
+      expect(items).toHaveLength(6)
+      for (const item of items) {
+        expect(item).toHaveAttribute('type', 'button')
+        expect(item).toHaveClass(
+          'focus-visible:outline-none',
+          'focus-visible:bg-[var(--color-surface-hover)]',
+          'focus-visible:ring-2',
+          'focus-visible:ring-inset',
+          'focus-visible:ring-[var(--color-border-focus)]',
+        )
+      }
     })
   })
 })

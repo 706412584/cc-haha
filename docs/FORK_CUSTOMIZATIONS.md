@@ -22,6 +22,8 @@
 | ★ Code Council wordmark | `desktop/src/components/layout/Sidebar.tsx:1146`（`Code <span>Council</span>`；AppShell.tsx 无 Council 字样，2026-10-28 核实） | grep `Council` Sidebar.tsx |
 | ★ 全库 GitHub 链接指向 `706412584/cc-haha` | 全库 | `grep -rn "NanmiCoder/cc-haha\|anthropics/claude-code" --include="*.md" --include="*.ts"`（排除 node_modules/release-notes 历史报告）应为 0 |
 
+Android OTA 的三处仓库锚点必须一起核对：移动端 `mobile/src/core/androidUpdateModel.ts`、代下载服务 `src/server/services/mobileUpdateService.ts`、Android 原生 `UpdaterUrlPolicy.kt` 的清单地址和 APK 路径白名单。三者都必须指向 `706412584/cc-haha`，不得放宽原生仓库校验。
+
 ## B. Provider 体系
 
 | 定制 | 锚点 | 验证 |
@@ -98,6 +100,8 @@
 | fork 的 stop/disconnect 边界（与上游 #1501 进程回收共存）：stop settlement/输出栅栏、进程 `instanceId` 防误杀、上游自主前台 epoch 兼容 | `src/server/services/conversationService.ts`、`src/server/ws/handler.ts` | `websocket-handler.test.ts` 的重复停止、自主续跑、进程替换用例 |
 | 团队中断计划恢复与 runtime-control 共存：仅本次人工确认的 resume 可在身份/revision 校验后重新授权 control；普通暂停团队追加成员不得绕过门禁 | `src/server/services/teamPlanService.ts`、`teamPlanRuntime.ts` | `teamPlanService.test.ts`、`teamPlanRuntime.resumeControl.test.ts` |
 | H5 隧道：保留 named tunnel 独立域名、Token 本地格式验证、quick 新建入口隐藏及 Cloudflare/Pinggy 诊断链 | `desktop/src/pages/settings/GeneralSettings.tsx`、`desktop/electron/services/serverRuntime.ts` | `generalSettings.test.tsx`、`serverRuntime.test.ts`、`cloudflareTunnel.test.ts` |
+
+在 Antigravity ACP 上，回合中追加消息必须由原回合处理 steering，不得进入普通 CLI 的 `sendMessage` 注入分支。Stop 的 provider 守卫仅排除普通 CLI 的强杀定时器，不能排除 ACP 的 `sendInterrupt`。同时跑 `antigravity-acp.test.ts`（POSIX 夹具）和 `websocket-handler.test.ts` 验证这条边界。
 
 ## G. 保删除项（上游功能，fork 主动移除——合并时**不要复活**）
 
