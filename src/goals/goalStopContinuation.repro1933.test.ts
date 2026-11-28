@@ -24,7 +24,6 @@ import type { SessionId } from '../types/ids.js'
 import { execPromptHook } from '../utils/hooks/execPromptHook.js'
 import { enableConfigs } from '../utils/config.js'
 import { createCommandInputMessage, createUserInterruptionMessage } from '../utils/messages.js'
-import { get3PModelCapabilityOverride } from '../utils/model/modelSupportOverrides.js'
 import {
   clearThreadGoalHook,
   ensureThreadGoalHookFromTranscript,
@@ -473,7 +472,6 @@ function makeHookToolUseContext(appStateOverride?: Record<string, unknown>): Too
 afterEach(() => {
   __resetWebSocketHandlerStateForTests()
   migrationMaintenance.resetForTests()
-  get3PModelCapabilityOverride.cache.clear?.()
   if (originalMacro === undefined) delete testGlobals.MACRO
   else testGlobals.MACRO = originalMacro
   mock.restore()
@@ -1203,7 +1201,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
         delete process.env.CLAUDE_CODE_USE_FOUNDRY
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'loomy/DeepSeek-V4.1-Flash[1M]'
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES = 'thinking,effort'
-        get3PModelCapabilityOverride.cache.clear?.()
 
         const goal = setThreadGoalHook(context, evalThreadId, 'finish task Z')
 
@@ -1236,7 +1233,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
         // 2. When a 3P model requires manual thinking, prompt hooks cap budget to 1024
         // instead of maxOutputTokens - 1.
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES = 'thinking,required_thinking'
-        get3PModelCapabilityOverride.cache.clear?.()
         const okResultRequired = await execPromptHook(
           goal.hook,
           'Stop',
@@ -1255,7 +1251,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
         // and any upstream HTTP 400 is preserved as non_blocking_error (never invalid JSON / blocking).
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES = 'thinking,effort'
         process.env.CC_HAHA_SEND_DISABLED_THINKING = '1'
-        get3PModelCapabilityOverride.cache.clear?.()
         forceError400 = true
 
         const errorResult = await execPromptHook(
@@ -1289,7 +1284,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
           if (value === undefined) delete process.env[key]
           else process.env[key] = value
         }
-        get3PModelCapabilityOverride.cache.clear?.()
         await server.stop()
         sandbox.cleanup()
       }
@@ -1345,7 +1339,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
         delete process.env.CLAUDE_CODE_USE_FOUNDRY
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'loomy/DeepSeek-V4.1-Flash[1M]'
         process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES = 'thinking,effort'
-        get3PModelCapabilityOverride.cache.clear?.()
 
         setThreadGoalHook(context, threadId, 'finish task Z')
 
@@ -1395,7 +1388,6 @@ describe('Issue #1933 reproduction: /goal stop_generation, cross-process resume,
           if (value === undefined) delete process.env[key]
           else process.env[key] = value
         }
-        get3PModelCapabilityOverride.cache.clear?.()
         await server.stop()
         sandbox.cleanup()
       }

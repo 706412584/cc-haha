@@ -71,4 +71,8 @@
 - **针对性复验**：`chatStore` 与费用面板 462/462、聊天块与 Activity 84/84、Provider/ACP/文档懒加载 27/27、移动端及服务端 OTA 21/21。没有执行 Android 真机安装或 Kotlin 原生测试。
 - **三组审查**：服务端发现的 ACP 进程身份和时长单位、桌面聊天发现的权限入口、页面/构建发现的主题 token 已处理。white/dark 采用上游视觉，四个经典主题保留。跨端广播未携带 `thinkingEnabled` 的后续工作未混入本次合并。
 
+### 首轮远端 CI 回报
+
+移除 `conversationService.ts` 中 5 个无引用的图片生成环境常量导入（实际配置仍由 `providerRuntimeEnv.ts` 管理）；移动端动画测试使用真实的纯数据调色板；`/goal` 回归测试不再清空不存在的模型能力缓存（fork 每次读取当前 provider 环境）。动画与死导入检查 29/29，Linux `/goal` 10/10；未更改断言或跳过列表。CLI core 标签仍按仓库的维护者审批流程处理。
+
 > 注：本机根 `node_modules` 原本为空，桌面 tsc 因无法解析 `zod/v4`、`@modelcontextprotocol/sdk` 报错；执行 `bun install --frozen-lockfile` 后通过，属本地环境补齐，不影响仓库内容。

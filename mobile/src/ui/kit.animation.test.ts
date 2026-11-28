@@ -32,7 +32,7 @@ mock.module(root + '/mobile/node_modules/react-native', () => ({
 mock.module(root + '/mobile/node_modules/react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }))
 mock.module(root + '/mobile/node_modules/react-native-svg', () => ({ default: 'Svg', Circle: 'Circle', Path: 'Path', Rect: 'Rect' }))
 mock.module(root + '/mobile/node_modules/expo-router', () => ({ router: {} }))
-for (const [name, exports] of Object.entries({ Text: { Text: 'Text' }, KeyboardViewport: { KeyboardViewport: 'KeyboardViewport' }, icons: { Icon: 'Icon' }, theme: { useTheme: () => ({ colors: {} }) }, palette: { monoFont: 'mono', type: {} }, webChrome: { simulatedPhoneChrome: false } })) mock.module(root + '/mobile/src/ui/' + name + (name === 'palette' || name === 'webChrome' ? '.ts' : '.tsx'), () => exports)
+for (const [name, exports] of Object.entries({ Text: { Text: 'Text' }, KeyboardViewport: { KeyboardViewport: 'KeyboardViewport' }, icons: { Icon: 'Icon' }, theme: { useTheme: () => ({ colors: {} }) }, webChrome: { simulatedPhoneChrome: false } })) mock.module(root + '/mobile/src/ui/' + name + (name === 'webChrome' ? '.ts' : '.tsx'), () => exports)
 const { Spinner, HaloDot } = await import(root + '/mobile/src/ui/kit.tsx')
 for (const platform of ['web', 'ios']) {
   Platform.OS = platform
