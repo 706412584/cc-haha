@@ -123,8 +123,13 @@ vi.mock('qrcode', () => ({
 }))
 
 vi.mock('../components/settings/ClaudeOfficialLogin', () => ({
-  ClaudeOfficialLogin: ({ usageOnly }: { usageOnly?: boolean }) => (
-    <div data-testid={usageOnly ? 'claude-official-usage' : 'claude-official-login'} />
+  ClaudeOfficialLogin: () => <div data-testid="claude-official-login" />,
+}))
+
+vi.mock('../components/settings/OfficialProviderPlanUsage', () => ({
+  OfficialUsageToolbar: () => <div data-testid="official-usage-toolbar" />,
+  OfficialProviderPlanUsage: ({ providerId }: { providerId: string }) => (
+    <div data-testid={`official-plan-usage-${providerId}`} />
   ),
 }))
 
@@ -592,15 +597,23 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     const activeItem = screen.getByRole('button', { name: 'General' })
-    // Selection is a rounded ground inside the rail, not a full-bleed band:
-    // the rail is padded, so a square highlight would touch the divider.
-    expect(activeItem.className).toContain('rounded-[var(--radius-sm)]')
-    expect(activeItem.className).toContain('bg-[var(--color-surface-selected)]')
+    // Selection uses the V6C 3px terracotta leading bar and raised glass fill
+    // inside the padded rail, not a heavy full-bleed band.
+    expect(activeItem.className).toContain('rounded-[var(--radius-control)]')
+    expect(activeItem.className).toContain('v6c-active-bar')
+    expect(activeItem.className).toContain('v6c-raised')
+    expect(activeItem.className).toContain('h-[30px]')
     expect(activeItem).toHaveAttribute('aria-current', 'page')
 
-    const rail = screen.getByRole('navigation', { name: 'Settings' })
-    expect(rail).toHaveClass('w-[216px]', 'px-2.5')
-    expect(activeItem).toHaveClass('px-2.5')
+    const rail = screen.getByTestId('settings-navigation')
+    expect(rail).toContainElement(activeItem)
+    expect(rail.className).toContain('w-[216px]')
+    expect(rail.className).toContain('px-2.5')
+    // The rail opens with its own small title, and "About" sits apart below a rule.
+    expect(within(rail).getByText('Settings')).toBeInTheDocument()
+    const about = within(rail).getByRole('button', { name: 'About' })
+    const diagnostics = within(rail).getByRole('button', { name: 'Diagnostics' })
+    expect((diagnostics.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
   })
 
   it('titles each pane with its rail label', () => {
@@ -2683,11 +2696,11 @@ describe('Settings > Providers tab', () => {
     render(<Settings />)
 
     const card = screen.getByTestId('provider-provider-1')
-    // A terracotta-mixed hairline plus a soft brand halo, so the default row
-    // reads as chosen at a glance — not the focus border, which collided with
-    // the real focus ring.
+    // A crisp terracotta-tinted hairline on the V6C glass card (no outer
+    // colored glow, and not the focus border which collided with the focus ring).
+    expect(card.className).toContain('v6c-glass-card')
     expect(card.className).toContain('border-[var(--color-primary-fixed-dim)]')
-    expect(card.className).toContain('shadow-[0_0_0_3px_var(--color-brand-soft)]')
+    expect(card.className).not.toContain('shadow-[0_0_0_3px_var(--color-brand-soft)]')
     expect(card.className).not.toContain('border-[var(--color-border-focus)]')
     // Only the default card carries the accent.
     fireEvent.click(screen.getByRole('tab', { name: /Official sign-in/ }))
@@ -2726,7 +2739,7 @@ describe('Settings > Providers tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Official sign-in/ }))
 
     expect(screen.getByTestId('claude-official-login')).toBeInTheDocument()
-    expect(screen.queryByTestId('claude-official-usage')).not.toBeInTheDocument()
+    expect(screen.getByTestId('official-usage-toolbar')).toBeInTheDocument()
   })
 
   it('shows ChatGPT Official as the active built-in provider', () => {
@@ -2741,7 +2754,7 @@ describe('Settings > Providers tab', () => {
     expect(within(openAIProvider).getByText('Default')).toBeInTheDocument()
     expect(screen.getByTestId('chatgpt-official-login')).toBeInTheDocument()
     expect(screen.queryByTestId('claude-official-login')).not.toBeInTheDocument()
-    expect(within(screen.getByTestId('claude-official-provider')).getByTestId('claude-official-usage')).toBeInTheDocument()
+    expect(within(screen.getByTestId('claude-official-provider')).getByTestId('official-plan-usage-claude-official')).toBeInTheDocument()
   })
 
   it('shows Grok Official as the active built-in provider', () => {

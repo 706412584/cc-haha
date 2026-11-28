@@ -1,4 +1,8 @@
 import type { ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
+import type {
+  BrowserTakeoverState,
+  BrowserUseActivityEvent,
+} from '../../services/browserUse/types.js'
 /**
  * WebSocket event type definitions
  *
@@ -135,6 +139,9 @@ export type ServerMessage =
       input: unknown
       description?: string
       displayName?: string
+      antigravityToolName?: string
+      subagentName?: string
+      supportsAllowAlways?: boolean
       /** Server epoch milliseconds; null cancels a previously announced automatic-answer timer. */
       autoAnswerDeadline?: number | null
     }
@@ -228,6 +235,8 @@ export type ServerMessage =
     }
   /** Predicted next user prompt for the composer; sent after a turn ends. */
   | { type: 'prompt_suggestion'; suggestion: string }
+  | { type: 'browser_use_activity'; activity: BrowserUseActivityEvent }
+  | { type: 'browser_use_takeover'; takeover: BrowserTakeoverState }
 
 export type AgentRunStreamMessage =
   | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }

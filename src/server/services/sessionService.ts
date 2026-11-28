@@ -1,4 +1,5 @@
 import { DesktopUiPreferencesService } from './desktopUiPreferencesService.js'
+import { ANTIGRAVITY_PROVIDER_ID } from './antigravityAcp.js'
 import { normalizeAdditionalDirectories, validateProjectAdditionalDirectories } from './projectDirectories.js'
 import { getSideChat, isSideChatId, sideChatSummary } from './sideChatRegistry.js'
 import { splitSessionReferenceContext } from './sessionReferenceContext.js'
@@ -16,7 +17,7 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { measureEntryWithMediaRefs, projectMessageMedia } from './toolImageMedia.js'
-import { constants, createReadStream, type Stats } from 'node:fs'
+import { constants, createReadStream, createWriteStream, type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
@@ -75,6 +76,7 @@ import {
   extractGoalCreationTitle,
   extractTranscriptUserTitle,
   reduceTranscript,
+  resolveEntryMessageRole,
   resolveSessionEffortLevel,
 } from './localIndex/transcriptReducer.js'
 import type {
@@ -162,6 +164,10 @@ export type SubagentTranscriptFragment = {
 export type SubagentTranscript = {
   messages: MessageEntry[]
   taskNotifications: SessionTaskNotification[]
+  /** 0-based count of prior sibling Antigravity subagent spawns with the same (typeName, role). */
+  antigravitySpawnOrdinal?: number
+  /** Seen Antigravity subagent tool_use IDs grouped by `${typeName}\0${role}` across the scanned file. */
+  antigravitySpawnsByKey?: Record<string, string[]>
 }
 
 export type SessionWorkspaceState = 'available' | 'worktree_removed' | 'missing'
@@ -284,6 +290,7 @@ export type SessionLaunchInfo = {
   thinkingEnabled?: boolean
   providerTransition?: SessionProviderTransition
   openAIFastMode?: boolean
+  nativeSessionId?: string
 }
 
 type SessionMetadataPatch = {
@@ -297,6 +304,7 @@ type SessionMetadataPatch = {
   runtimeModelId?: string
   effortLevel?: string
   openAIFastMode?: boolean
+  nativeSessionId?: string
 }
 
 type ProviderContextWindowHint = Pick<SessionLaunchInfo, 'runtimeProviderId' | 'runtimeModelId'>
@@ -1661,17 +1669,7 @@ export class SessionService {
 
   private metadataMatchesLaunchInfo(
     launchInfo: SessionLaunchInfo | null,
-    metadata: {
-      workDir: string
-      repository?: PreparedSessionWorkspace['repository']
-      additionalDirectories?: string[]
-      permissionMode?: string
-      prePlanPermissionMode?: string | null
-      runtimeProviderId?: string | null
-      runtimeModelId?: string
-      effortLevel?: string
-      openAIFastMode?: boolean
-    },
+    metadata: SessionMetadataPatch,
   ): boolean {
     if (!launchInfo) return false
     if (metadata.additionalDirectories !== undefined && JSON.stringify(launchInfo.additionalDirectories ?? []) !== JSON.stringify(metadata.additionalDirectories)) return false
@@ -1704,6 +1702,9 @@ export class SessionService {
       return false
     }
     if (metadata.runtimeModelId && launchInfo.runtimeModelId !== metadata.runtimeModelId) {
+      return false
+    }
+    if (metadata.nativeSessionId !== undefined && launchInfo.nativeSessionId !== metadata.nativeSessionId) {
       return false
     }
     if (launchInfo.effortLevel !== resolveSessionEffortLevel(metadata, launchInfo.effortLevel)) {
@@ -2648,6 +2649,7 @@ export class SessionService {
         providerTransition: undefined as SessionProviderTransition | undefined,
         thinkingEnabled: undefined as boolean | undefined,
         openAIFastMode: undefined as boolean | undefined,
+        nativeSessionId: undefined as string | undefined,
         customTitle: null as string | null, nonemptyCustomTitle: null as string | null,
         goalTitle: null as string | null, aiTitle: null as string | null, firstUserTitle: null as string | null,
         createdAt: null as string | null, modifiedAt: null as string | null,
@@ -2658,7 +2660,7 @@ export class SessionService {
       const transcriptMetadata: TranscriptMetadataSnapshot = {}
       const apply = (state: ReturnType<typeof makeState>, entry: RawEntry) => {
         if (!state.createdAt && entry.timestamp) state.createdAt = entry.timestamp
-        if ((entry.type === 'user' || entry.type === 'assistant') && entry.message?.role) {
+        if ((entry.type === 'user' || entry.type === 'assistant') && resolveEntryMessageRole(entry)) {
           state.count++
           if (!entry.isMeta) state.modifiedAt = this.latestTimestamp(state.modifiedAt, entry.timestamp)
         }
@@ -2702,6 +2704,15 @@ export class SessionService {
           state.effortLevel = resolveSessionEffortLevel(record, state.effortLevel)
           if (typeof record.thinkingEnabled === 'boolean') state.thinkingEnabled = record.thinkingEnabled
           if (typeof record.openAIFastMode === 'boolean') state.openAIFastMode = record.openAIFastMode
+          // 兼容旧字段 antigravitySessionId 与当前 nativeSessionId，不重写旧记录。
+          const rawNativeId = typeof record.nativeSessionId === 'string'
+            ? record.nativeSessionId
+            : typeof record.antigravitySessionId === 'string'
+              ? record.antigravitySessionId
+              : undefined
+          if (rawNativeId && rawNativeId.length <= 512) {
+            state.nativeSessionId = rawNativeId
+          }
         }
         state.repository = this.resolveRepositoryFromEntries([entry]) ?? state.repository
         const worktree = this.resolveWorktreeSessionFromEntries([entry])
@@ -2712,7 +2723,7 @@ export class SessionService {
         }
         state.goalTitle ??= extractGoalCreationTitle(entry)
         if (entry.type === 'ai-title' && entry.aiTitle) state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
-        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && entry.message?.role === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message.content)
+        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && resolveEntryMessageRole(entry) === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message?.content)
         // Metadata has a separate fixed bound even when a file contains only
         // a handful of maliciously large scalar values or repository fields.
         if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
@@ -2755,6 +2766,7 @@ export class SessionService {
           customTitle: launch.customTitle,
           transcriptMessageCount: launch.launchCount,
           ...shared(launch),
+          ...(launch.nativeSessionId ? { nativeSessionId: launch.nativeSessionId } : {}),
         },
         customTitle: launch.nonemptyCustomTitle,
         transcriptMetadata: { ...transcriptMetadata, cwd: launch.cwd },
@@ -3091,7 +3103,7 @@ export class SessionService {
       if (
         !entry.isMeta &&
         (entry.type === 'user' || entry.type === 'assistant') &&
-        entry.message?.role
+        resolveEntryMessageRole(entry)
       ) {
         modifiedAt = this.latestTimestamp(modifiedAt, entry.timestamp)
       }
@@ -3239,7 +3251,7 @@ export class SessionService {
   private countTranscriptMessages(entries: RawEntry[]): number {
     return entries.filter((entry) =>
       !entry.isMeta &&
-      !!entry.message?.role &&
+      !!resolveEntryMessageRole(entry) &&
       (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
     ).length
   }
@@ -3247,10 +3259,10 @@ export class SessionService {
   /** A real conversation, including a collaboration delivery persisted as isMeta. */
   private hasConversationTranscript(entries: RawEntry[]): boolean {
     return entries.some((entry) => {
-      if (!entry.message?.role) return false
+      if (!resolveEntryMessageRole(entry)) return false
       if (entry.type !== 'user' && entry.type !== 'assistant' && entry.type !== 'system') return false
       if (!entry.isMeta) return true
-      return entry.type === 'user' && parseSessionCollaborationEnvelope(entry.message.content) !== null
+      return entry.type === 'user' && parseSessionCollaborationEnvelope(entry.message?.content) !== null
     })
   }
 
@@ -3303,12 +3315,13 @@ export class SessionService {
     parentToolUseId?: string,
   ): MessageEntry | null {
     const msg = entry.message
-    if (!msg || !msg.role) return null
+    const role = resolveEntryMessageRole(entry)
+    if (!msg || !role) return null
 
     // The CLI records an explicit interrupt as a synthetic user message.
     // Project it as a status so history retains the stop boundary without
     // displaying the model-facing sentinel as a user prompt.
-    if (msg.role === 'user' && this.isSyntheticUserInterruption(msg.content)) {
+    if (role === 'user' && this.isSyntheticUserInterruption(msg.content)) {
       return {
         id: entry.uuid || crypto.randomUUID(),
         type: 'system',
@@ -3319,7 +3332,6 @@ export class SessionService {
 
     // Determine our normalized type
     let type: MessageEntry['type']
-    const role = msg.role
 
     if (role === 'user') {
       // Check if the content is a tool_result array
@@ -3507,8 +3519,8 @@ export class SessionService {
    * that follows exists, without the model-facing XML.
    */
   private backgroundContinueEntryToMessage(entry: RawEntry): MessageEntry | null {
-    if (entry.type !== 'user' || entry.message?.role !== 'user') return null
-    const content = entry.message.content
+    if (entry.type !== 'user' || resolveEntryMessageRole(entry) !== 'user') return null
+    const content = entry.message?.content
     if (!this.isTaskNotificationContent(content)) return null
     const notifications = this.extractTextBlocks(content)
       .flatMap((text) => text.match(TASK_NOTIFICATION_BLOCKS_RE) ?? [])
@@ -3635,7 +3647,7 @@ export class SessionService {
   }
 
   private shouldHideTranscriptEntry(entry: RawEntry): boolean {
-    const role = entry.message?.role
+    const role = resolveEntryMessageRole(entry)
     const content = entry.message?.content
 
     if (role === 'user') {
@@ -3667,10 +3679,10 @@ export class SessionService {
    * history and recovery paths filter through it.
    */
   private isVisibleTranscriptMessageEntry(entry: RawEntry): boolean {
-    if (!entry.message?.role) return false
+    if (!resolveEntryMessageRole(entry)) return false
     // Collaboration deliveries are persisted as isMeta prompts; they carry a real
     // cross-session message the user must see, so they are the one exception.
-    if (entry.isMeta && !parseSessionCollaborationEnvelope(entry.message.content)) return false
+    if (entry.isMeta && !parseSessionCollaborationEnvelope(entry.message?.content)) return false
     if (
       entry.type !== 'user' &&
       entry.type !== 'assistant' &&
@@ -3848,7 +3860,7 @@ export class SessionService {
     const messages: MessageEntry[] = []
 
     for (const entry of entries) {
-      if (!entry.message?.role || entry.isMeta) continue
+      if (!entry.message || !resolveEntryMessageRole(entry) || entry.isMeta) continue
       if (this.shouldHideTranscriptEntry(entry)) continue
       if (entry.type !== 'user' && entry.type !== 'assistant' && entry.type !== 'system') {
         continue
@@ -4070,8 +4082,8 @@ export class SessionService {
 
     // 4. Look for first non-meta user message as title
     for (const e of entries) {
-      if (e.type === 'user' && !e.isMeta && e.message?.role === 'user') {
-        const title = extractTranscriptUserTitle(e.message.content)
+      if (e.type === 'user' && !e.isMeta && resolveEntryMessageRole(e) === 'user') {
+        const title = extractTranscriptUserTitle(e.message?.content)
         if (title) return title
       }
     }
@@ -4908,7 +4920,7 @@ export class SessionService {
 
       if (
         !entry.isMeta &&
-        !!entry.message?.role &&
+        !!resolveEntryMessageRole(entry) &&
         (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
       ) {
         transcriptMessageCount += 1
@@ -5086,7 +5098,7 @@ export class SessionService {
           totalTtftDuration: 0,
           totalDuration:
             firstUsageAt !== null && lastUsageAt !== null
-              ? Math.max(0, Math.round((lastUsageAt - firstUsageAt) / 1000))
+              ? Math.max(0, lastUsageAt - firstUsageAt)
               : 0,
           totalLinesAdded: 0,
           totalLinesRemoved: 0,
@@ -6238,11 +6250,46 @@ export class SessionService {
     return withHistoryReadBudget(signal, async () => {
       const entries: RawEntry[] = []
       const taskNotifications = new Map<string, SessionTaskNotification>()
+      const antigravitySpawnsByKey = new Map<string, string[]>()
+      let antigravitySpawnOrdinal: number | undefined
       let bytes = 0
       let incomplete = false
       const scan = await streamBoundedHistory(filePath, raw => {
         const entry = raw as RawEntry
         const message = raw.message as { role?: string; content?: unknown } | undefined
+        if (Array.isArray(message?.content)) {
+          for (const block of message.content as any[]) {
+            if (block?.type !== 'tool_use' || typeof block.id !== 'string') continue
+            const isAgyTool = block.name === 'invoke_subagent' || block.name === 'Antigravity: Run invoke_subagent'
+            const input = block.input && typeof block.input === 'object' && !Array.isArray(block.input)
+              ? block.input as Record<string, unknown>
+              : null
+            const inputTypeName = typeof input?.TypeName === 'string' && input.TypeName.length > 0
+              ? input.TypeName
+              : typeof input?.typeName === 'string' && input.typeName.length > 0
+                ? input.typeName
+                : ''
+            const inputRole = typeof input?.Role === 'string' && input.Role.length > 0
+              ? input.Role
+              : typeof input?.role === 'string' && input.role.length > 0
+                ? input.role
+                : ''
+            const isAgyAgent = block.name === 'Agent' && (input?.antigravityToolName === 'invoke_subagent' || Boolean(inputTypeName))
+            if (!isAgyTool && !isAgyAgent) continue
+            const spawnKey = `${inputTypeName}\u0000${inputRole}`
+            let seenIds = antigravitySpawnsByKey.get(spawnKey)
+            if (!seenIds) {
+              seenIds = []
+              antigravitySpawnsByKey.set(spawnKey, seenIds)
+            }
+            if (ids.has(block.id) && antigravitySpawnOrdinal === undefined) {
+              antigravitySpawnOrdinal = seenIds.includes(block.id) ? seenIds.indexOf(block.id) : seenIds.length
+            }
+            if (!seenIds.includes(block.id)) {
+              seenIds.push(block.id)
+            }
+          }
+        }
         const content = Array.isArray(message?.content) ? message.content.filter((block: any) =>
           block?.type === 'tool_use' ? ids.has(block.id) : block?.type === 'tool_result' && ids.has(block.tool_use_id)) : []
         const notices = this.taskNotificationsFromEntries([entry]).filter(notice => ids.has(notice.toolUseId))
@@ -6266,7 +6313,16 @@ export class SessionService {
       }, signal, { maxRecordBytes: HISTORY_SEMANTIC_RECORD_BYTES })
       // A skipped record may be unrelated to this Agent. Preserve the evidence
       // we did read without claiming that absence proves a missing run.
-      const transcript = { messages: this.entriesToMessages(entries), taskNotifications: [...taskNotifications.values()], historyComplete: !incomplete && scan.omittedRecords === 0 }
+      const serializedSpawns = antigravitySpawnsByKey.size > 0
+        ? Object.fromEntries(antigravitySpawnsByKey.entries())
+        : undefined
+      const transcript: SubagentTranscript = {
+        messages: this.entriesToMessages(entries),
+        taskNotifications: [...taskNotifications.values()],
+        historyComplete: !incomplete && scan.omittedRecords === 0,
+        ...(antigravitySpawnOrdinal !== undefined ? { antigravitySpawnOrdinal } : {}),
+        ...(serializedSpawns ? { antigravitySpawnsByKey: serializedSpawns } : {}),
+      }
       this.subagentLookupCache.delete(key)
       this.subagentLookupCache.set(key, { version, transcript })
       while (this.subagentLookupCache.size > 4) this.subagentLookupCache.delete(this.subagentLookupCache.keys().next().value!)
@@ -6548,8 +6604,23 @@ export class SessionService {
     repositoryOptions?: CreateSessionRepositoryOptions,
     permissionMode?: string,
     agentProfile: 'standard' | 'lean' = 'standard',
+    runtimeOptions?: {
+      launchProviderId?: string
+      providerId?: string
+      modelId?: string
+      effortLevel?: string
+    },
   ): Promise<{ sessionId: string; workDir: string; agentProfile: 'standard' | 'lean' }> {
     if (agentProfile === 'lean' && permissionMode === 'plan') throw new Error('Plan mode is unavailable in lean sessions. Choose another permission mode.')
+    const effectiveProviderId = runtimeOptions?.providerId ?? runtimeOptions?.launchProviderId
+    if (effectiveProviderId === ANTIGRAVITY_PROVIDER_ID) {
+      if (agentProfile === 'lean') {
+        throw new ApiError(400, 'Antigravity is unavailable in lean sessions.', 'ANTIGRAVITY_UNSUPPORTED')
+      }
+      if (repositoryOptions?.worktree) {
+        throw new ApiError(400, 'Antigravity does not support worktree sessions. Choose the current checkout or switch providers.', 'ANTIGRAVITY_UNSUPPORTED')
+      }
+    }
     // Default to user home directory when no workDir specified
     const persist = this.shouldPersistSession()
     const resolvedWorkDir = workDir || os.homedir()
@@ -6597,6 +6668,16 @@ export class SessionService {
       isSnapshotUpdate: false,
     }
 
+    const initialRuntimeMeta = runtimeOptions?.providerId === ANTIGRAVITY_PROVIDER_ID
+      ? {
+          runtimeProviderId: ANTIGRAVITY_PROVIDER_ID,
+          ...(runtimeOptions.modelId ? { runtimeModelId: runtimeOptions.modelId } : {}),
+          ...(runtimeOptions.effortLevel && VALID_SESSION_EFFORT_LEVELS.has(runtimeOptions.effortLevel)
+            ? { effortLevel: runtimeOptions.effortLevel }
+            : {}),
+        }
+      : {}
+
     // Store actual workDir for later retrieval
     const metaEntry = {
       type: 'session-meta',
@@ -6608,6 +6689,7 @@ export class SessionService {
       ...(permissionMode && VALID_SESSION_PERMISSION_MODES.has(permissionMode)
         ? { permissionMode }
         : {}),
+      ...initialRuntimeMeta,
       timestamp: now,
     }
 
@@ -6618,6 +6700,7 @@ export class SessionService {
       agentProfile,
       ...(permissionMode && VALID_SESSION_PERMISSION_MODES.has(permissionMode)
         ? { permissionMode } : {}),
+      ...initialRuntimeMeta,
     })
     if (persist && this.shouldPersistSession()) {
       await fs.writeFile(filePath, JSON.stringify(initialEntry) + '\n' + JSON.stringify(metaEntry) + '\n', 'utf-8')
@@ -6962,8 +7045,9 @@ export class SessionService {
           projectDir, workDir, transcriptMessageCount: 0, customTitle: null,
         } : null)
         if (info) {
+          const { nativeSessionId: _detachedNativeSessionId, ...restInfo } = info
           this.memoryLaunchInfo.set(this.memorySessionKey(sessionId), {
-            ...info,
+            ...restInfo,
             transcriptMessageCount: 0,
             customTitle: preservedCustomTitle?.trim() || null,
             ...(preservedPermissionMode && VALID_SESSION_PERMISSION_MODES.has(preservedPermissionMode)
@@ -6996,13 +7080,16 @@ export class SessionService {
         permissionMode: undefined as string | undefined,
         prePlanPermissionMode: undefined as string | undefined,
         runtime: {} as { runtimeProviderId?: string | null, runtimeModelId?: string, effortLevel?: string, openAIFastMode?: boolean } }
+      let detachesAntigravity = false
       await streamBoundedHistory(found.filePath, entry => {
         const record = entry as RawEntry
         if (record.type === 'session-meta') {
           // Unknown extension fields merge as patches. The runtime selection does
           // not: a complete selection without effortLevel means auto, so it is
           // reduced exactly like the launch metadata projection instead.
-          const { runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode, ...extension } = entry
+          // /clear 清空界面历史，也必须与原 Antigravity 对话解绑。
+          const { runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode, nativeSessionId, antigravitySessionId, ...extension } = entry
+          detachesAntigravity ||= typeof nativeSessionId === 'string' || typeof antigravitySessionId === 'string'
           Object.assign(preserved.extra, extension)
           if (runtimeProviderId === null || typeof runtimeProviderId === 'string') preserved.runtime.runtimeProviderId = runtimeProviderId
           if (typeof runtimeModelId === 'string') preserved.runtime.runtimeModelId = runtimeModelId
@@ -7076,13 +7163,22 @@ export class SessionService {
 
       if (!this.shouldPersistSession()) return
       this.memoryLaunchInfo.delete(this.memorySessionKey(sessionId))
-      await fs.writeFile(
-        found.filePath,
-        [initialEntry, metaEntry, ...(customTitleEntry ? [customTitleEntry] : [])]
-          .map(entry => JSON.stringify(entry))
-          .join('\n') + '\n',
-        'utf-8',
-      )
+      const replacement = [initialEntry, metaEntry, ...(customTitleEntry ? [customTitleEntry] : [])]
+        .map(entry => JSON.stringify(entry))
+        .join('\n') + '\n'
+      if (detachesAntigravity) {
+        // 替换文件而不是原地截断，确保已缓存的历史游标不会读到旧 ACP 回合。
+        const tempFilePath = `${found.filePath}.clear-${crypto.randomUUID()}.tmp`
+        try {
+          await fs.writeFile(tempFilePath, replacement, { flag: 'wx', mode: 0o600 })
+          if (!this.shouldPersistSession()) return
+          await fs.rename(tempFilePath, found.filePath)
+        } finally {
+          await fs.rm(tempFilePath, { force: true })
+        }
+      } else {
+        await fs.writeFile(found.filePath, replacement, 'utf-8')
+      }
       if (customTitleEntry) {
         this.syncIndexedSessionTitle(sessionId, customTitleEntry.customTitle)
       }
@@ -7103,6 +7199,31 @@ export class SessionService {
     } finally {
       this.clearingTaskNotificationSessions.delete(sessionId)
     }
+  }
+
+  async appendAntigravityMessages(
+    sessionId: string,
+    nativeSessionId: string,
+    messages: Record<string, unknown>[],
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    await this.withSessionMetadataMutation(sessionId, async () => {
+      const launchInfo = await this.getSessionLaunchInfo(sessionId)
+      if (!this.shouldPersistSession() || !isCurrent() || launchInfo?.nativeSessionId !== nativeSessionId) {
+        throw new Error('Antigravity session is no longer active')
+      }
+      const handle = await fs.open(launchInfo.filePath, constants.O_WRONLY | constants.O_APPEND)
+      try {
+        if (!this.shouldPersistSession() || !isCurrent()) throw new Error('Antigravity session is no longer active')
+        const fallbackTimestamp = new Date().toISOString()
+        await handle.writeFile(messages.map(message => JSON.stringify({
+          timestamp: fallbackTimestamp, ...message, sessionId, cwd: launchInfo.workDir,
+        }) + '\n').join(''), 'utf-8')
+      } finally {
+        await handle.close()
+      }
+      this.invalidateSessionListCache()
+    })
   }
 
   async appendSessionMetadata(
@@ -7264,6 +7385,7 @@ export class SessionService {
         ? { runtimeProviderId: metadata.runtimeProviderId }
         : {}),
       ...(metadata.runtimeModelId ? { runtimeModelId: metadata.runtimeModelId } : {}),
+      ...(metadata.nativeSessionId ? { nativeSessionId: metadata.nativeSessionId } : {}),
       ...(metadata.effortLevel && VALID_SESSION_EFFORT_LEVELS.has(metadata.effortLevel)
         ? { effortLevel: metadata.effortLevel }
         : {}),
@@ -7383,33 +7505,51 @@ export class SessionService {
     }
 
     const removedIds = new Set(removedMessageIds)
-    const filteredEntries = entries.filter(
-      (entry) => {
-        if (typeof entry.uuid !== 'string') return true
-        if (removedIds.has(entry.uuid)) return false
-        if (
-          entry.message?.role &&
-          (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
-        ) {
-          return remainingMessageIds.has(entry.uuid)
-        }
-        return true
-      },
-    )
-
-    const content =
-      filteredEntries.length > 0
-        ? filteredEntries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
-        : ''
+    const kept = (entry: RawEntry): boolean => {
+      if (typeof entry.uuid !== 'string') return true
+      if (removedIds.has(entry.uuid)) return false
+      if (
+        resolveEntryMessageRole(entry) &&
+        (entry.type === 'user' || entry.type === 'assistant' || entry.type === 'system')
+      ) {
+        return remainingMessageIds.has(entry.uuid)
+      }
+      return true
+    }
+    // Copy the original lines that survive. Re-serializing every retained entry
+    // would hold the whole transcript as one string on the request thread.
     const transcriptStats = await fs.stat(found.filePath)
     const tempFilePath = `${found.filePath}.rewind-${crypto.randomUUID()}.tmp`
+    const output = createWriteStream(tempFilePath, { mode: transcriptStats.mode })
+    let failed = false
+    const fail = (error: Error) => { if (!failed) { failed = true; output.destroy(error) } }
     try {
-      await fs.writeFile(tempFilePath, content, {
-        encoding: 'utf-8',
-        mode: transcriptStats.mode,
+      await new Promise<void>((resolve, reject) => {
+        output.on('error', reject)
+        output.on('finish', resolve)
+        void (async () => {
+          const input = createReadStream(found.filePath, { encoding: 'utf8' })
+          try {
+            for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+              if (line.trim()) {
+                try {
+                  if (!kept(JSON.parse(line) as RawEntry)) continue
+                } catch { /* Keep a line the transcript reader would also keep. */ }
+              }
+              if (!output.write(`${line}\n`)) await new Promise<void>(resume => output.once('drain', resume))
+            }
+            output.end()
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)))
+          } finally {
+            input.destroy()
+          }
+        })()
       })
+      if (!this.shouldPersistSession()) return { removedCount: 0, removedMessageIds: [] }
       await fs.rename(tempFilePath, found.filePath)
     } finally {
+      output.destroy()
       await fs.rm(tempFilePath, { force: true })
     }
     this.invalidateSessionListCache()
@@ -7695,8 +7835,8 @@ export class SessionService {
     for (const entry of entries) {
       const notification = entry.type === PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE
         ? this.parsePersistedTaskNotification(entry.taskNotification, entry.timestamp)
-        : entry.message?.role === 'user'
-          ? this.parseTaskNotificationContent(entry.message.content, entry.timestamp)
+        : resolveEntryMessageRole(entry) === 'user'
+          ? this.parseTaskNotificationContent(entry.message?.content, entry.timestamp)
           : this.parseQueuedTaskNotification(entry)
       if (notification) {
         notifications.set(sessionTaskNotificationIdentity(notification), notification)
@@ -7733,7 +7873,7 @@ export class SessionService {
       }
 
       // Only process transcript entries (user / assistant / system with messages)
-      if (!entry.message?.role) continue
+      if (!resolveEntryMessageRole(entry)) continue
 
       // Checked before the isMeta skip: the batch of settled agents is isMeta.
       const backgroundContinue = this.backgroundContinueEntryToMessage(entry)
@@ -7745,7 +7885,7 @@ export class SessionService {
       // Skip meta entries (CLI internal bookkeeping). Collaboration deliveries
       // are the exception: the isMeta prompt carries a real cross-session
       // message that must render as an ordinary user-position bubble.
-      if (entry.isMeta && !parseSessionCollaborationEnvelope(entry.message.content)) continue
+      if (entry.isMeta && !parseSessionCollaborationEnvelope(entry.message?.content)) continue
 
       // Anything else hidden here is system plumbing. What the assistant does in
       // response to a projected notification is ordinary conversation, so it is

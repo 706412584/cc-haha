@@ -84,6 +84,17 @@ vi.mock('../../i18n', () => ({
       'sidebar.sessionListFailed': 'Session list failed',
       'sidebar.refreshSessions': 'Refresh sessions',
       'search.global.trigger': 'Search chats',
+      'search.global.placeholder': 'Search projects and chats…',
+      'search.global.recentTitle': 'Recent chats',
+      'search.global.projectsTitle': 'Projects',
+      'search.global.chatsTitle': 'Chats',
+      'search.global.projectSessionCountOne': '1 chat',
+      'search.global.projectSessionCount': '{count} chats',
+      'search.global.projectArchivedOnly': 'Archived',
+      'search.global.noResults': 'No matches found',
+      'search.global.loading': 'Searching…',
+      'search.global.error': 'Search failed',
+      'search.global.close': 'Close',
       'sidebar.projects': 'Projects',
       'sidebar.projectMenu': 'Project menu',
       'sidebar.newProject': 'New project',
@@ -2688,15 +2699,18 @@ describe('Sidebar', () => {
 
     expect(screen.getByRole('button', { name: /First Session/ }).parentElement).toHaveClass('mb-px')
     expect(screen.getByRole('button', { name: /First Session/ })).toHaveClass('sidebar-session-row--selected')
-    // Both the batch selection and the open session use the calm flat editorial highlight.
+    // Both the batch selection and the open session use the V6C raised glass row;
+    // the active session also carries the 3px terracotta leading bar.
     for (const name of [/First Session/, /Second Session/]) {
       expect(screen.getByRole('button', { name })).toHaveClass(
-        'bg-[var(--color-sidebar-item-active)]',
+        'v6c-raised',
         'text-[var(--color-text-primary)]',
       )
-      expect(screen.getByRole('button', { name }).className).not.toContain('--shadow-raised')
     }
-    expect(screen.getByRole('button', { name: /Third Session/ })).not.toHaveClass('bg-[var(--color-sidebar-item-active)]')
+    expect(screen.getByRole('button', { name: /Second Session/ })).toHaveClass('v6c-active-bar')
+    expect(screen.getByRole('button', { name: /First Session/ })).not.toHaveClass('v6c-active-bar')
+    expect(screen.getByRole('button', { name: /Third Session/ })).not.toHaveClass('v6c-raised')
+    expect(screen.getByRole('button', { name: /Third Session/ })).not.toHaveClass('v6c-active-bar')
     expect(screen.getByRole('button', { name: /Second Session/ })).toHaveClass('sidebar-session-row--active')
     expect(screen.getByRole('button', { name: /Third Session/ })).toHaveClass('sidebar-session-row--idle')
   })
@@ -2745,7 +2759,7 @@ describe('Sidebar', () => {
     render(<Sidebar />)
 
     expect(screen.getByTestId('sidebar-search-controls-section')).toHaveStyle({ overflow: 'visible' })
-    expect(screen.getByTestId('sidebar-search-controls-section')).toHaveClass('relative', 'z-20')
+    expect(screen.getByTestId('sidebar-search-controls-section')).toHaveClass('relative', 'z-[var(--z-sticky)]')
     expect(screen.getByRole('button', { name: 'Search chats' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /All projects/i })).not.toBeInTheDocument()
     expect(screen.queryByTestId('project-filter')).not.toBeInTheDocument()
@@ -3752,6 +3766,175 @@ describe('Sidebar', () => {
           Reflect.deleteProperty(window.navigator, 'userAgent')
         }
       }
+    })
+
+    it('locates, expands, and reveals a project in the sidebar when selected from global search', async () => {
+      const scrolledElements: Element[] = []
+      const previousScrollIntoView = Element.prototype.scrollIntoView
+      Element.prototype.scrollIntoView = function scrollIntoViewStub() {
+        scrolledElements.push(this)
+      }
+      const at = new Date(Date.now() - 5 * 60_000).toISOString()
+
+      useSessionStore.setState({
+        sessions: [
+          makeSession('s-alpha', 'Alpha thread', '/workspace/alpha-repo', at),
+          makeSession('s-beta', 'Beta thread', '/workspace/beta-repo', at),
+        ],
+      })
+      useUIStore.setState({ sidebarOpen: true, activeModal: null } as Partial<ReturnType<typeof useUIStore.getState>>)
+
+      try {
+        render(<Sidebar />)
+
+        // Collapse beta-repo and switch to task view so locating must restore both.
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse beta-repo' }))
+        expect(screen.queryByText('Beta thread')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('sidebar-task-view-toggle'))
+        expect(screen.queryByTestId('sidebar-project-group-workspace-beta-repo')).not.toBeInTheDocument()
+
+        // Open global search from the sidebar trigger and search by project name.
+        fireEvent.click(screen.getByRole('button', { name: 'Search chats' }))
+        const input = screen.getByPlaceholderText('Search projects and chats…')
+        fireEvent.change(input, { target: { value: 'beta-repo' } })
+
+        const projectOption = screen.getByRole('option', { name: /beta-repo/i })
+        fireEvent.click(projectOption)
+
+        // Modal closes, project view returns, beta-repo expands and scrolls/focuses its header button.
+        expect(useUIStore.getState().activeModal).toBeNull()
+        const betaGroup = await screen.findByTestId('sidebar-project-group-workspace-beta-repo')
+        expect(within(betaGroup).getByText('Beta thread')).toBeInTheDocument()
+        const betaHeader = within(betaGroup).getByRole('button', { name: 'Collapse beta-repo' })
+        expect(scrolledElements).toContain(betaHeader)
+        expect(betaHeader).toHaveFocus()
+      } finally {
+        Element.prototype.scrollIntoView = previousScrollIntoView
+      }
+    })
+
+    it('merges task-view exit and hidden-project restore into a single sidebar preference write', async () => {
+      const at = new Date(Date.now() - 5 * 60_000).toISOString()
+      localStorage.setItem('cc-haha-sidebar-project-organization', 'time')
+      localStorage.setItem('cc-haha-sidebar-hidden-projects', JSON.stringify(['/workspace/hidden-repo']))
+      desktopUiPreferencesApiMock.updateSidebarPreferences.mockClear()
+
+      useSessionStore.setState({
+        sessions: [
+          makeSession('s-visible', 'Visible thread', '/workspace/visible-repo', at),
+          makeSession('s-hidden', 'Hidden thread', '/workspace/hidden-repo', at),
+        ],
+      })
+      useUIStore.setState({ sidebarOpen: true, activeModal: null } as Partial<ReturnType<typeof useUIStore.getState>>)
+
+      render(<Sidebar />)
+      expect(screen.queryByTestId('sidebar-project-group-workspace-hidden-repo')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Search chats' }))
+      const input = screen.getByPlaceholderText('Search projects and chats…')
+      fireEvent.change(input, { target: { value: 'hidden-repo' } })
+      fireEvent.click(screen.getByRole('option', { name: /hidden-repo/i }))
+
+      const hiddenGroup = await screen.findByTestId('sidebar-project-group-workspace-hidden-repo')
+      expect(within(hiddenGroup).getByText('Hidden thread')).toBeInTheDocument()
+
+      expect(desktopUiPreferencesApiMock.updateSidebarPreferences).toHaveBeenCalledTimes(1)
+      expect(desktopUiPreferencesApiMock.updateSidebarPreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectOrganization: 'recentProject',
+          hiddenProjects: [],
+        }),
+      )
+      expect(localStorage.getItem('cc-haha-sidebar-project-organization')).toBe('recentProject')
+      expect(localStorage.getItem('cc-haha-sidebar-hidden-projects')).toBe('[]')
+    })
+
+    it('expands a collapsed sidebar when a project is selected from global search', async () => {
+      const at = new Date(Date.now() - 5 * 60_000).toISOString()
+      useSessionStore.setState({
+        sessions: [makeSession('s-rail', 'Rail thread', '/workspace/rail-repo', at)],
+      })
+      useUIStore.setState({ sidebarOpen: false, activeModal: 'globalSearch' } as Partial<ReturnType<typeof useUIStore.getState>>)
+
+      render(<Sidebar />)
+      const input = screen.getByPlaceholderText('Search projects and chats…')
+      fireEvent.change(input, { target: { value: 'rail-repo' } })
+      fireEvent.click(screen.getByRole('option', { name: /rail-repo/i }))
+
+      expect(useUIStore.getState().sidebarOpen).toBe(true)
+      const railGroup = await screen.findByTestId('sidebar-project-group-workspace-rail-repo')
+      expect(within(railGroup).getByText('Rail thread')).toBeInTheDocument()
+    })
+
+    it('portals project context, header, and organize submenus to document.body outside the sidebar aside', async () => {
+      const at = new Date(Date.now() - 5 * 60_000).toISOString()
+      useSessionStore.setState({
+        sessions: [makeSession('s-portal', 'Portal thread', '/workspace/portal-repo', at)],
+      })
+      useUIStore.setState({ sidebarOpen: true } as Partial<ReturnType<typeof useUIStore.getState>>)
+
+      const { container } = render(<Sidebar />)
+      const aside = container.querySelector('aside.sidebar-panel')!
+      expect(aside).toBeInTheDocument()
+      expect(aside).not.toHaveClass('v6c-sidebar-glass')
+
+      // Project header menu + Organize submenu must render outside <aside> so
+      // .sidebar-shell overflow:hidden never clips the right-aligned submenu.
+      fireEvent.click(screen.getByRole('button', { name: 'Project menu' }))
+      const headerMenu = screen.getByRole('menu')
+      expect(aside).not.toContainElement(headerMenu)
+      expect(document.body).toContainElement(headerMenu)
+
+      fireEvent.click(within(headerMenu).getByRole('menuitem', { name: 'Organize sidebar' }))
+      const menus = screen.getAllByRole('menu')
+      expect(menus).toHaveLength(2)
+      for (const menu of menus) {
+        expect(aside).not.toContainElement(menu)
+        expect(document.body).toContainElement(menu)
+      }
+
+      // Close header menus before opening the project context menu.
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+      // Project context menu must also portal to document.body.
+      const actionsBtn = screen.getByRole('button', { name: 'Project actions for portal-repo' })
+      fireEvent.click(actionsBtn)
+      const contextMenu = screen.getByRole('menu')
+      expect(aside).not.toContainElement(contextMenu)
+      expect(document.body).toContainElement(contextMenu)
+    })
+
+    it('uses mutually exclusive padding and primary text color on a highlighted project row', async () => {
+      const at = new Date(Date.now() - 5 * 60_000).toISOString()
+      useSessionStore.setState({
+        sessions: [
+          makeSession('s-alpha', 'Alpha thread', '/workspace/alpha-repo', at),
+          makeSession('s-beta', 'Beta thread', '/workspace/beta-repo', at),
+        ],
+      })
+      useUIStore.setState({
+        sidebarOpen: true,
+        activeModal: 'globalSearch',
+      } as Partial<ReturnType<typeof useUIStore.getState>>)
+      useTabStore.setState({ tabs: [], activeTabId: null })
+
+      render(<Sidebar />)
+
+      const input = screen.getByPlaceholderText('Search projects and chats…')
+      fireEvent.change(input, { target: { value: 'alpha-repo' } })
+      fireEvent.click(screen.getByRole('option', { name: /alpha-repo/i }))
+
+      const alphaHeader = await screen.findByRole('button', { name: 'Collapse alpha-repo' })
+      expect(alphaHeader).toHaveClass('v6c-raised', 'v6c-active-bar', 'pl-3', 'pr-2', 'text-[var(--color-text-primary)]')
+      expect(alphaHeader).not.toHaveClass('px-2')
+      expect(within(alphaHeader).getByText('alpha-repo')).toHaveClass('text-[var(--color-text-primary)]')
+      expect(within(alphaHeader).getByText('alpha-repo')).not.toHaveClass('text-[var(--color-text-secondary)]')
+
+      const betaHeader = screen.getByRole('button', { name: 'Collapse beta-repo' })
+      expect(betaHeader).toHaveClass('px-2')
+      expect(betaHeader).not.toHaveClass('pl-3', 'pr-2', 'v6c-active-bar')
+      expect(within(betaHeader).getByText('beta-repo')).toHaveClass('text-[var(--color-text-secondary)]')
     })
   })
 })

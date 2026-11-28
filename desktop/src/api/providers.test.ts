@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { getDefaultBaseUrl, setBaseUrl } from './client'
+import { api, getDefaultBaseUrl, setBaseUrl } from './client'
 import { providersApi } from './providers'
 
 describe('providersApi.fetchModels', () => {
@@ -89,7 +89,8 @@ const apiGetMock = vi.hoisted(() => vi.fn())
 const apiPutMock = vi.hoisted(() => vi.fn())
 
 // Partial mock: keep the real module so the fetchModels tests above can use
-// setBaseUrl/getDefaultBaseUrl, and only intercept api.get for authStatus.
+// setBaseUrl/getDefaultBaseUrl, and only intercept api.get/api.put for
+// authStatus.
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
   return {
@@ -128,5 +129,15 @@ describe('providersApi.authStatus', () => {
   it('preserves the unconditional settings API for callers without an owner', () => {
     providersApi.updateSettings({ futureSetting: true })
     expect(apiPutMock).toHaveBeenCalledWith('/api/providers/settings', { futureSetting: true })
+  })
+
+  it('discovers local Antigravity ACP status via POST /api/providers/antigravity-acp/discover', () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({})
+    try {
+      providersApi.discoverAntigravity()
+      expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/discover')
+    } finally {
+      post.mockRestore()
+    }
   })
 })

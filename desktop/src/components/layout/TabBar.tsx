@@ -1,4 +1,5 @@
 import { forwardRef, useMemo, useRef, useState, useEffect, useLayoutEffect, useCallback, useId } from 'react'
+import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import {
   useTabStore,
@@ -22,6 +23,8 @@ import { useCLITaskStore } from '../../stores/cliTaskStore'
 import { teamTaskWindowsForSnapshot, useTeamStore } from '../../stores/teamStore'
 import { StatusDot } from '@/components/ui/Badge'
 import { IconButton } from '@/components/ui/IconButton'
+import { ModelBrandIcon } from '@/components/composite/ModelBrandIcon'
+import { ANTIGRAVITY_ACP_PROVIDER_ID } from '@/constants/antigravityAcp'
 import { useDismissable } from '@/hooks/useDismissable'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '../../lib/desktopHost'
@@ -103,11 +106,11 @@ const isDesktopRuntime = desktopHost.isDesktop
 const EMPTY_DISMISSED_BACKGROUND_TASK_KEYS: readonly string[] = []
 const EMPTY_ACTIVITY_MESSAGES: UIMessage[] = []
 
-/** Scheme A quiet capsule tab on the floating inset canvas (no bulky card lift). */
+/** V6C low-radius raised glass tab (9px corner, neutral glass rim, no border jump). */
 const SESSION_TAB_BASE =
-  'tab-bar-interactive group relative flex h-7 shrink-0 items-center rounded-[var(--radius-sm)] pl-2.5 pr-1 min-w-[112px] max-w-[200px] transition-[background-color,box-shadow,color] duration-150 ease-out'
+  'tab-bar-interactive group relative flex h-7 shrink-0 items-center rounded-[var(--radius-control)] pl-2.5 pr-1 min-w-[112px] max-w-[200px] transition-[background-color,box-shadow,color] duration-150 ease-out'
 const SESSION_TAB_ACTIVE =
-  'bg-[var(--color-surface-container)] text-[var(--color-text-primary)] shadow-[0_0_0_1px_var(--color-border)]'
+  'v6c-raised text-[var(--color-text-primary)]'
 const SESSION_TAB_IDLE =
   'text-[var(--color-text-tertiary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]'
 
@@ -125,6 +128,14 @@ export function TabBar() {
     () => tabs.filter((tab) => isSessionTab(tab)).map((tab) => tab.sessionId),
     [tabs],
   )
+  const antigravitySessionIds = useSessionStore(useShallow((state) =>
+    sessionTabIds.filter((sessionId) =>
+      state.sessions.some((session) =>
+        session.id === sessionId && session.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID,
+      ),
+    ),
+  ))
+  const antigravitySessionSet = useMemo(() => new Set(antigravitySessionIds), [antigravitySessionIds])
   const activeChatSessionIds = useChatStore(useShallow((s) =>
     sessionTabIds.filter((sessionId) => {
       const sessionState = s.sessions[sessionId]
@@ -670,6 +681,8 @@ export function TabBar() {
               closeLabel={t('tabs.closeTab', { title: displayTitle })}
               isRunning={runningSessionIds.has(tab.sessionId)}
               needsAttention={attentionSet.has(tab.sessionId)}
+              isAntigravity={antigravitySessionSet.has(tab.sessionId)}
+              antigravityLabel={t('settings.providers.antigravity.name')}
               isActive={tab.sessionId === activeTabId}
               isDragOver={dragOverIndex === index}
               isDragging={tab.sessionId === draggingSessionId}
@@ -782,52 +795,66 @@ export function TabBar() {
       <WindowControls />
       </div>
 
-      {contextMenu && (
+      {contextMenu && createPortal(
         <div
           ref={contextMenuRef}
-          className="dropdown-glass popover-motion fixed z-[var(--z-dropdown)] min-w-[180px] overflow-hidden rounded-[var(--radius-lg)] p-1 [-webkit-app-region:no-drag]"
+          role="menu"
+          className="dropdown-glass popover-motion fixed z-[var(--z-dropdown)] min-w-[180px] overflow-hidden rounded-[var(--radius-xl)] p-[5px] [-webkit-app-region:no-drag]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           <button
+            type="button"
+            role="menuitem"
             onClick={() => { handleClose(contextMenu.sessionId); setContextMenu(null) }}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
           >
             {t('tabs.close')}
           </button>
           <button
+            type="button"
+            role="menuitem"
             onClick={() => handleCloseOthers(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
           >
             {t('tabs.closeOthers')}
           </button>
           <button
+            type="button"
+            role="menuitem"
             onClick={() => handleCloseLeft(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
           >
             {t('tabs.closeLeft')}
           </button>
           <button
+            type="button"
+            role="menuitem"
             onClick={() => handleCloseRight(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
           >
             {t('tabs.closeRight')}
           </button>
           <div className="mx-1 my-1 border-t border-[var(--color-border)]" />
           <button
+            type="button"
+            role="menuitem"
             onClick={handleCloseAll}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
           >
             {t('tabs.closeAll')}
           </button>
           <div className="mx-1 my-1 border-t border-[var(--color-border)]" />
           <button
+            type="button"
+            role="menuitem"
             disabled={!canReopenClosedTab}
             onClick={() => { setContextMenu(null); void reopenClosedSessionTab() }}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] disabled:cursor-default disabled:text-[var(--color-text-tertiary)] disabled:hover:bg-transparent"
+            className="flex h-8 w-full items-center rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)] disabled:cursor-default disabled:text-[var(--color-text-tertiary)] disabled:hover:bg-transparent"
           >
             {t('tabs.reopenClosed')}
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
 
       <ActionDialog
@@ -877,6 +904,8 @@ const TabItem = forwardRef<HTMLDivElement, {
   closeLabel: string
   isRunning: boolean
   needsAttention: boolean
+  isAntigravity: boolean
+  antigravityLabel: string
   isActive: boolean
   isDragOver: boolean
   isDragging: boolean
@@ -887,7 +916,7 @@ const TabItem = forwardRef<HTMLDivElement, {
   onClose: () => void
   onContextMenu: (e: React.MouseEvent) => void
   onMouseDown: (event: React.MouseEvent) => void
-}>(({ tab, displayTitle, closeLabel, isRunning, needsAttention, isActive, isDragOver, isDragging, dragOffsetX, runningLabel, attentionLabel, onClick, onClose, onContextMenu, onMouseDown }, ref) => {
+}>(({ tab, displayTitle, closeLabel, isRunning, needsAttention, isAntigravity, antigravityLabel, isActive, isDragOver, isDragging, dragOffsetX, runningLabel, attentionLabel, onClick, onClose, onContextMenu, onMouseDown }, ref) => {
   // Chat tabs carry no glyph at all; the dot only appears when there is
   // something to say. Everything else identifies its section with one.
   //
@@ -934,9 +963,19 @@ const TabItem = forwardRef<HTMLDivElement, {
         {displayTitle}
       </span>
 
+      {isAntigravity && (
+        <span
+          data-testid="tab-antigravity-badge"
+          title={antigravityLabel}
+          className="ml-1 inline-flex shrink-0 items-center text-[var(--color-text-tertiary)]"
+        >
+          <ModelBrandIcon providerId={ANTIGRAVITY_ACP_PROVIDER_ID} size={12} />
+        </span>
+      )}
+
       <span className={`ml-1.5 flex-shrink-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${isActive ? 'opacity-100' : 'opacity-0'}`}>
         <IconButton
-          icon={<X size={12} strokeWidth={2} aria-hidden="true" />}
+          icon={<X size={12} strokeWidth={1.75} aria-hidden="true" />}
           label={closeLabel}
           onMouseDown={(e) => { e.stopPropagation() }}
           onClick={(e) => { e.stopPropagation(); onClose() }}

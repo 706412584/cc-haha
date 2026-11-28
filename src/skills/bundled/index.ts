@@ -30,6 +30,7 @@ export function initBundledSkills(): void {
   require('./pdf.js').registerPdfSkill()
   require('./screenshot.js').registerScreenshotSkill()
   require('./computerUse.js').registerComputerUseSkill()
+  require('./browserUse.js').registerBrowserUseSkill()
   if (feature('KAIROS') || feature('KAIROS_DREAM')) {
     const { registerDreamSkill } = require('./dream.js')
     registerDreamSkill()

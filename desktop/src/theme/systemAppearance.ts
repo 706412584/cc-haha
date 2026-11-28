@@ -54,7 +54,7 @@ export const THEME_BACKGROUNDS: Record<ThemeMode, string> = {
   paper: '#FBF9F4',
   'warm-classic': '#F6F0E1',
   celadon: '#F5F8F5',
-  dark: '#1B1A18',
+  dark: '#181818',
   'ink-blue': '#1A1D24',
   'neutral-dark': '#202020',
   'classic-white': '#FFFFFF',

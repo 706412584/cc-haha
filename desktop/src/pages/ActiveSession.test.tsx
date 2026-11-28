@@ -140,6 +140,10 @@ import { useSessionDelegationStore } from '../stores/sessionDelegationStore'
 import { sessionCollaborationApi, type SessionDelegationSnapshot } from '../api/sessionCollaboration'
 import { useTrajectoryViewStore } from '../stores/trajectoryViewStore'
 import {
+  captureProjectDisplayNameHydrationRevision,
+  hydrateProjectDisplayNames,
+} from '../stores/projectDisplayNameStore'
+import {
   WORKSPACE_BOTTOM_DEFAULT_HEIGHT,
   WORKSPACE_BOTTOM_MAX_HEIGHT,
   WORKSPACE_BOTTOM_MIN_HEIGHT,
@@ -148,6 +152,7 @@ import {
 } from '../stores/workspaceStore'
 
 beforeEach(() => {
+  hydrateProjectDisplayNames({}, Number.MAX_SAFE_INTEGER)
   vi.mocked(openSideChat).mockClear()
   sessionApiMocks.getGitInfo.mockReset()
   sessionApiMocks.getGitInfo.mockResolvedValue({
@@ -723,9 +728,11 @@ describe('ActiveSession task polling', () => {
     })
     render(<ActiveSession />)
 
-    expect(screen.getByText(
+    const bannerText = screen.getByText(
       'The temporary workspace was cleaned up. History is still available; start a new session in /repo to continue.',
-    )).toBeInTheDocument()
+    )
+    expect(bannerText).toBeInTheDocument()
+    expect(bannerText.parentElement).toHaveClass('rounded-[var(--radius-control)]')
 
     // Open the terminal the way a user does, through the workspace launcher,
     // so the cwd under test is the one ActiveSession actually hands down: the
@@ -2871,7 +2878,8 @@ describe('ActiveSession task polling', () => {
     expect(chatColumn).not.toHaveClass('shrink-0')
     expect(chatColumn).not.toHaveClass('border-r')
     expect(workbenchPanel).not.toHaveClass('border-l')
-    expect(resizeHandle).toHaveClass('w-px', 'bg-[var(--color-border)]')
+    expect(resizeHandle).toHaveClass('w-px', 'z-[var(--z-raised)]', 'bg-[var(--color-border)]')
+    expect(resizeHandle).not.toHaveClass('z-10')
     expect(resizeHandle.firstElementChild).toHaveClass('-inset-x-1')
     expect(contentRow.children[0]).toBe(chatColumn)
     expect(contentRow.children[1]).toBe(resizeHandle)
@@ -3203,6 +3211,7 @@ describe('ActiveSession task polling', () => {
     expect(screen.getByTestId('empty-session-hero')).toHaveClass('min-h-0')
     expect(screen.getByTestId('empty-session-hero')).toHaveClass('pb-6')
     expect(screen.getByTestId('empty-session-hero')).not.toHaveClass('pb-32')
+    expect(screen.getByTestId('empty-session-hero').querySelector('p')).toHaveClass('leading-6')
     expect(screen.getByTestId('session-terminal-panel')).toHaveStyle({ height: '420px' })
     expect(screen.getByTestId('terminal-resize-handle')).toHaveAttribute('aria-valuemax', '760')
   })
@@ -3376,12 +3385,82 @@ describe('ActiveSession header', () => {
     // The branch arrives with the git info request.
     const branch = await screen.findByTestId('session-header-branch')
     expect(branch).toHaveTextContent('main')
+    expect(branch).toHaveClass('max-w-[260px]', 'shrink')
     expect(branch.querySelector('svg.lucide-git-branch')).toHaveAttribute('aria-hidden', 'true')
 
     const metaRow = project.parentElement as HTMLElement
     const order = [...metaRow.children].map((child) => child.getAttribute('data-testid'))
     expect(order.indexOf('session-header-project')).toBe(0)
     expect(order.indexOf('session-header-branch')).toBeGreaterThan(0)
+  })
+
+  it('reactively updates the header project alias and includes the real project root in the worktree tooltip', async () => {
+    const sessionId = 'header-alias-worktree-session'
+    const worktreePath = '/repo/.claude/worktrees/desktop-main-12345678'
+    useSessionStore.setState({
+      sessions: [{
+        id: sessionId,
+        title: 'Project',
+        createdAt: '2026-05-01T00:00:00.000Z',
+        modifiedAt: '2026-05-01T00:00:00.000Z',
+        messageCount: 1,
+        projectPath: '/repo',
+        projectRoot: '/repo',
+        workDir: worktreePath,
+        workDirExists: true,
+      }],
+      activeSessionId: sessionId,
+      isLoading: false,
+      error: null,
+    })
+    useTabStore.setState({
+      tabs: [{ sessionId, title: 'Project', type: 'session', status: 'idle' }],
+      activeTabId: sessionId,
+    })
+    useChatStore.setState({
+      sessions: {
+        [sessionId]: {
+          ...createDefaultSessionState(),
+          connectionState: 'connected',
+          messages: [{ id: 'm1', type: 'assistant_text', content: 'ready', timestamp: 1 }],
+        },
+      },
+    })
+    sessionApiMocks.getGitInfo.mockResolvedValue({
+      branch: 'feat/desktop-ui-redesign-and-bg-task-output',
+      repoName: 'repo',
+      workDir: worktreePath,
+      changedFiles: 0,
+      worktree: {
+        enabled: true,
+        path: worktreePath,
+        plannedPath: null,
+        sourceWorkDir: '/repo',
+        slug: 'desktop-main-12345678',
+        branch: 'feat/desktop-ui-redesign-and-bg-task-output',
+      },
+    })
+
+    render(<ActiveSession />)
+
+    const project = screen.getByTestId('session-header-project')
+    expect(project).toHaveTextContent('repo')
+
+    const indicator = await screen.findByTestId('session-worktree-indicator')
+
+    act(() => {
+      hydrateProjectDisplayNames(
+        { '/repo': 'Personal repo' },
+        captureProjectDisplayNameHydrationRevision(),
+      )
+    })
+
+    expect(project).toHaveTextContent('Personal repo')
+
+    fireEvent.mouseEnter(indicator)
+    const tooltip = await screen.findByRole('tooltip')
+    expect(within(tooltip).getByText('/repo')).toBeInTheDocument()
+    expect(within(tooltip).getByText(worktreePath)).toBeInTheDocument()
   })
 
   it('keeps the separators between metadata items, never in front of them', () => {
@@ -3643,5 +3722,77 @@ describe('ActiveSession delegated sessions', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Change models' }))
     expect(await screen.findByRole('dialog', { name: 'Session assignments' })).toBeInTheDocument()
     expect(useActivityPanelStore.getState().isOpen(sessionId)).toBe(panelStaysOpen)
+  })
+
+  it('hides Side Chat action for Antigravity ACP sessions', () => {
+    const agId = 'ag-active-session'
+    useSettingsStore.setState({ locale: 'en' })
+    useTabStore.setState({ activeTabId: agId, tabs: [{ sessionId: agId, title: 'AG', type: 'session', status: 'idle' }] })
+    useSessionStore.setState({
+      sessions: [{
+        id: agId,
+        title: 'AG',
+        messageCount: 1,
+        createdAt: '',
+        modifiedAt: '',
+        projectPath: '/repo',
+        workDir: '/repo',
+        workDirExists: true,
+        runtimeProviderId: 'antigravity-acp',
+        runtimeModelId: 'gemini-3.8-pro',
+      }],
+    })
+    useChatStore.setState({
+      sessions: {
+        [agId]: {
+          ...createDefaultSessionState(),
+          connectionState: 'connected',
+          historyStatus: 'ready',
+          historyHydrated: true,
+          messages: [{ id: 'm1', type: 'assistant_text', content: 'hi from ag', timestamp: 1 }],
+        },
+      },
+    })
+
+    render(<ActiveSession />)
+    expect(screen.queryByRole('button', { name: /side chat/i })).not.toBeInTheDocument()
+  })
+
+  it('uses a 44px touch target for the mobile side-chat button and shows the workspace-unavailable banner on mobile', () => {
+    viewportMocks.isMobile = true
+    const id = 'mobile-removed-worktree'
+    useSettingsStore.setState({ locale: 'en' })
+    useTabStore.setState({ activeTabId: id, tabs: [{ sessionId: id, title: 'Mobile Worktree', type: 'session', status: 'idle' }] })
+    useSessionStore.setState({
+      sessions: [{
+        id,
+        title: 'Mobile Worktree',
+        messageCount: 1,
+        createdAt: '',
+        modifiedAt: '',
+        projectPath: '/repo-worktree',
+        projectRoot: '/repo',
+        workDir: '/repo/.claude/worktrees/desktop-main-12345678',
+        workDirExists: false,
+        workspaceState: 'worktree_removed',
+      }],
+    })
+    useChatStore.setState({
+      sessions: {
+        [id]: {
+          ...createDefaultSessionState(),
+          connectionState: 'connected',
+          historyStatus: 'ready',
+          historyHydrated: true,
+          messages: [{ id: 'm1', type: 'assistant_text', content: 'history', timestamp: 1 }],
+        },
+      },
+    })
+
+    render(<ActiveSession sessionId={id} />)
+    const banner = screen.getByTestId('mobile-workspace-unavailable-banner')
+    expect(banner).toHaveTextContent('The temporary workspace was cleaned up. History is still available; start a new session in /repo to continue.')
+    const sideChatBtn = screen.getByRole('button', { name: 'Side chat' })
+    expect(sideChatBtn).toHaveClass('h-11', 'w-11')
   })
 })

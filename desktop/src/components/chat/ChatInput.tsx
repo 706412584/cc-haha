@@ -43,10 +43,16 @@ import type { AttachmentRef } from '../../types/chat'
 import type { RuntimeSelection } from '../../types/runtime'
 import type { SlashCommandOption } from '../../types/slashCommand'
 import { CLAUDE_OFFICIAL_PROVIDER_ID } from '@/constants/openaiOfficialProvider'
+import {
+  ANTIGRAVITY_ACP_DEFAULT_MODEL_ID,
+  ANTIGRAVITY_ACP_PERMISSION_MODES,
+  ANTIGRAVITY_ACP_PROVIDER_ID,
+  ANTIGRAVITY_DRAFT_SLASH_COMMANDS,
+  ANTIGRAVITY_HOST_UI_SLASH_COMMANDS,
+} from '@/constants/antigravityAcp'
 import { memberHitContextLimit } from '@/components/agentTeams/agentTeamsModel'
 import { AttachmentGallery } from './AttachmentGallery'
 import { ComposerDropOverlay } from './ComposerDropOverlay'
-import { ProjectContextChip } from '@/components/chat/ProjectContextChip'
 import { RepositoryLaunchControls, type RepositoryLaunchControlsHandle } from '@/components/chat/RepositoryLaunchControls'
 import { ComposerReferenceMenu, type ComposerReferenceMenuHandle } from './ComposerReferenceMenu'
 import { ComposerReferenceDetail } from './ComposerReferenceDetail'
@@ -57,8 +63,10 @@ import { useCapabilityMenu } from './useCapabilityMenu'
 import { AgentProfileChip } from './AgentProfileChip'
 import { AgentTeamChip } from './AgentTeamChip'
 import { ComputerUseEnableDialog } from '@/components/computer-use/ComputerUseEnableDialog'
+import { BrowserUseEnableDialog, BrowserUseTargetPill } from '@/components/browser-use/BrowserUseEnableDialog'
 import { AgentTeamsCostDialog } from '@/components/agentTeams/AgentTeamsCostDialog'
-import { withAgentTeamRequest } from '@/lib/agentTeamRequest'
+import { withAgentTeamRequest, withAntigravitySwarmRequest } from '@/lib/agentTeamRequest'
+import { withBrowserUseRequest } from '@/lib/browserUseRequest'
 import { recordRecentSkills } from '@/lib/recentSkills'
 import { composerReferencesApi, mentionProviderId } from '@/api/composerReferences'
 import { useCapabilityCatalogStore } from '@/stores/capabilityCatalogStore'
@@ -318,6 +326,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const listedSession = useSessionStore((state) => activeTabId ? state.sessions.find((session) => session.id === activeTabId) ?? null : null)
   const activeSession = listedSession ?? (sideChat ? { ...sideChat, id: sideChat.sessionId, workDirExists: true, workspaceState: 'available' as const, messageCount: 1, projectRoot: sideChat.workDir } : null)
   const isLean = listedSession?.agentProfile === 'lean'
+  const isAntigravity = runtimeSelection?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID ||
+    listedSession?.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID
   const loadedMessageCount = sessionState?.messages?.length ?? 0
   const messageCount = Math.max(loadedMessageCount, activeSession?.messageCount ?? 0)
   const memberInfo = useTeamStore((s) => activeTabId ? s.getMemberBySessionId(activeTabId) : null)
@@ -454,7 +464,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const isHeroComposer = variant === 'hero' && !isMemberSession && !compact
   const resolvedWorkDir = activeSession?.workDir || gitInfo?.workDir || undefined
   const showLaunchControls = !isMemberSession && !sideChat && messageCount === 0
-  const sideChatAvailable = !isLean && (Boolean(sideChat) || messageCount > 0)
+  const sideChatAvailable = !isLean && !isAntigravity && (Boolean(sideChat) || messageCount > 0)
   // `useCompactControls` is about room, so it asks the column how wide it is —
   // never "is a side panel open". Until a measurement lands (jsdom, first
   // paint) it defers to the caller's `compact`, which keeps the
@@ -544,15 +554,19 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     setSlashMenuOpen(false)
   }, [referenceContext])
 
-  // Run location now renders in the quiet bare `.surface-glass` under-card
-  // context strip below the floating composer card so the toolbar stays
-  // uncluttered; `useCompactControls` still controls compact vs full density.
-  const hasUnderCardContext = !isMemberSession &&
-    !(isMobileComposer && messageCount > 0) &&
-    (showLaunchControls || Boolean(resolvedWorkDir || gitInfo?.repoName || activeSession?.projectRoot))
-  const pendingSlashUiAction = !isMemberSession && input.trim().startsWith('/')
+  // The under-card strip only holds interactive launch controls for an empty
+  // session; once messages exist, the sticky SessionChatHeader owns project,
+  // branch, and worktree context so the composer footer stays uncluttered.
+  const hasUnderCardContext = showLaunchControls
+  const rawPendingSlashUiAction = !isMemberSession && input.trim().startsWith('/')
     ? resolveSlashUiAction(input.trim().slice(1))
     : null
+  const pendingSlashCommandName = input.trim().startsWith('/')
+    ? input.trim().slice(1).trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+    : ''
+  const pendingSlashUiAction = isAntigravity && !ANTIGRAVITY_HOST_UI_SLASH_COMMANDS.has(pendingSlashCommandName)
+    ? null
+    : rawPendingSlashUiAction
   const canSubmit = !isWorkspaceMissing &&
     !launchTransitioning &&
     !isPreparingTurn &&
@@ -896,6 +910,28 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       return mergeSlashCommands(listed, getLocalizedFallbackCommands(t))
         .filter(command => isComposerSlashCommandVisible(command) && isTeamMemberSlashCommand(command.name))
     }
+    if (isAntigravity) {
+      // Antigravity sessions use the ACP-reported `slashCommands` authoritatively,
+      // plus host UI commands (`/model`, `/config`, `/clear`) without Claude fallbacks.
+      // Before ACP reports its command list (e.g. cold-start or reopened history
+      // sessions where `/slash-commands` returns disk-scanned AGY skills or `[]`),
+      // merge Antigravity's built-in draft commands with those AGY skills.
+      const localized = getLocalizedFallbackCommands(t)
+      const localizedByName = new Map(localized.map((cmd) => [cmd.name, cmd.description]))
+      const hostFallbacks = localized.filter((cmd) =>
+        ANTIGRAVITY_HOST_UI_SLASH_COMMANDS.has(cmd.name.toLowerCase()),
+      )
+      const hasAuthoritativeAcpCommands = slashCommands.some((cmd) => cmd.kind !== 'skill')
+      if (!hasAuthoritativeAcpCommands) {
+        const draftBuiltIns: SlashCommandOption[] = ANTIGRAVITY_DRAFT_SLASH_COMMANDS.map((cmd) => ({
+          name: cmd.name,
+          description: localizedByName.get(cmd.name) ?? cmd.description,
+          kind: 'command',
+        }))
+        return mergeSlashCommands(draftBuiltIns, slashCommands)
+      }
+      return mergeSlashCommands(slashCommands, hostFallbacks)
+    }
     const commands = appendAgentSlashCommands(mergeSlashCommands(slashCommands, getLocalizedFallbackCommands(t)), agentSlashCommands)
     const names = new Set(commands.map(command => command.name.toLowerCase()))
     for (const reference of composerReferences) {
@@ -906,11 +942,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
     // `/btw` forks the conversation so far; a blank session has none to fork.
     return commands.filter(command => isComposerSlashCommandVisible(command) && (!isLean || isLeanSlashCommand(command, listedSlashCommandNames)) && (sideChatAvailable || command.name !== 'btw'))
-  }, [agentSlashCommands, slashCommands, listedSlashCommandNames, composerReferences, sideChatAvailable, isLean, isMemberSession, memberCliSessionId, memberSlashCommands, t])
+  }, [agentSlashCommands, slashCommands, listedSlashCommandNames, composerReferences, sideChatAvailable, isLean, isAntigravity, isMemberSession, memberCliSessionId, memberSlashCommands, t])
 
   const filteredCommandGroups = useMemo(() => {
-    return groupSlashCommands(filterSlashCommands(allSlashCommands, slashFilter))
-  }, [allSlashCommands, slashFilter])
+    return groupSlashCommands(filterSlashCommands(allSlashCommands, slashFilter, { showAllWhenEmpty: isAntigravity }))
+  }, [allSlashCommands, isAntigravity, slashFilter])
 
   const filteredCommands = filteredCommandGroups.ordered
   // A member page lists only what its CLI can run, and nothing without one.
@@ -935,6 +971,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   useEffect(() => {
     setSlashSelectedIndex(0)
   }, [slashFilter])
+
+  useEffect(() => {
+    setSlashSelectedIndex((prev) =>
+      filteredCommands.length === 0 ? 0 : Math.min(prev, filteredCommands.length - 1),
+    )
+  }, [filteredCommands.length])
 
   useEffect(() => {
     const activeItem = slashMenuOpen ? slashItemRefs.current[slashSelectedIndex] : null
@@ -1014,7 +1056,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const cursorPos = composerRef.current?.getSelectionOffsets().start ?? input.length
     const option = allSlashCommands.find(item => item.name === command)
     let nextCursor: number
-    const reference = (option?.kind === 'skill' || option?.kind === 'plugin')
+    const reference = !isAntigravity && (option?.kind === 'skill' || option?.kind === 'plugin')
       ? composerReferences.find(item => item.kind === option.kind && (item.id === command || item.name === command))
       : undefined
     if (reference) {
@@ -1033,7 +1075,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       composerRef.current?.focus()
       composerRef.current?.setSelectionOffsets(nextCursor)
     })
-  }, [input, mentions, allSlashCommands, composerReferences, promptHistory.resetHistory, setComposerInput])
+  }, [input, mentions, allSlashCommands, composerReferences, isAntigravity, promptHistory.resetHistory, setComposerInput])
 
   const replaceEmptySession = useCallback(async (
     workDir: string,
@@ -1052,17 +1094,33 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       setRepositoryLaunchDraft,
     } = chatStore
     const repositoryLaunchDraft = chatStore.sessions[oldId]?.repositoryLaunchDraft
-    const permissionMode = sessionStore.sessions.find((session) => session.id === oldId)
-      ?.permissionMode as PermissionMode | undefined
-    const createOptions = repository || permissionMode
+    const oldSelection = useSessionRuntimeStore.getState().selections[oldId]
+    const oldSession = sessionStore.sessions.find((session) => session.id === oldId)
+    const permissionMode = oldSession?.permissionMode as PermissionMode | undefined
+    const antigravityModelId = isAntigravity
+      ? (oldSelection?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID ? oldSelection.modelId : undefined)
+        ?? oldSession?.runtimeModelId
+        ?? ANTIGRAVITY_ACP_DEFAULT_MODEL_ID
+      : undefined
+    const antigravityEffortLevel = isAntigravity
+      ? (oldSelection?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID ? oldSelection.effortLevel : undefined)
+        ?? oldSession?.effortLevel
+      : undefined
+    const createOptions = repository || permissionMode || isAntigravity
       ? {
-          ...(repository ? { repository } : {}),
+          ...(repository ? { repository: isAntigravity ? { ...repository, worktree: false } : repository } : {}),
           ...(permissionMode ? { permissionMode } : {}),
+          ...(isAntigravity ? {
+            launchProviderId: ANTIGRAVITY_ACP_PROVIDER_ID,
+            providerId: ANTIGRAVITY_ACP_PROVIDER_ID,
+            modelId: antigravityModelId,
+            ...(antigravityEffortLevel ? { effortLevel: antigravityEffortLevel } : {}),
+          } : {}),
         }
       : undefined
     const newId = await createSession(
       workDir || undefined,
-      isLean ? { ...createOptions, agentProfile: 'lean' } : createOptions,
+      isLean && !isAntigravity ? { ...createOptions, agentProfile: 'lean' } : createOptions,
     )
     if (inputRef.current.length > 0 || attachmentsRef.current.length > 0) {
       setComposerDraft(newId, {
@@ -1079,7 +1137,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     connectToSession(newId)
     deleteSession(oldId).catch(() => {})
     return newId
-  }, [activeTabId, isLean])
+  }, [activeTabId, isAntigravity, isLean])
 
   const handleLaunchWorkDirChange = useCallback(async (newWorkDir: string) => {
     updateRepositoryLaunchDraft(() => ({
@@ -1128,7 +1186,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     // Immediate local command: never enter the main turn, launch flow or queue.
-    const sideQuestion = !isMemberSession ? parseSideQuestionCommand(text) : null
+    const sideQuestion = !isMemberSession && !isAntigravity ? parseSideQuestionCommand(text) : null
     if (sideQuestion !== null && activeTabId) {
       promptHistory.recordSubmission({ text: input, mentions })
       void openSideChat(sideChat?.parentSessionId ?? activeTabId, { question: sideQuestion || undefined, submit: true })
@@ -1196,10 +1254,16 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const sessionReferences = getSessionReferences(input, mentions)
     const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
     const joinedContent = [workspaceReferencePrompt, serializedText].filter(Boolean).join('\n\n')
-    // Agent Team armed in the + menu: the model gets the team instruction, the
-    // bubble keeps what the user typed.
+    // Agent Team / Browser Use armed in the + menu: the model gets the
+    // instruction block, the bubble keeps what the user typed plus the chip.
+    const sendAsBrowserUse = capabilityMenu.browserUse.armed && !isMemberSession
     const sendAsTeam = capabilityMenu.agentTeamArmed && !isMemberSession
-    const contentForModel = sendAsTeam ? withAgentTeamRequest(joinedContent) : joinedContent
+    const contentWithBrowser = sendAsBrowserUse
+      ? withBrowserUseRequest(joinedContent, capabilityMenu.browserUse.preferredTarget)
+      : joinedContent
+    const contentForModel = sendAsTeam
+      ? (isAntigravity ? withAntigravitySwarmRequest(contentWithBrowser) : withAgentTeamRequest(contentWithBrowser))
+      : contentWithBrowser
     const displayContent = text || (
       workspaceReferences.length > 0
         ? t('chat.contextReferencesOnly', { count: workspaceReferences.length })
@@ -1360,6 +1424,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
     recordRecentSkills(mentions.flatMap(mention => mention.kind === 'skill' && mention.id ? [mention.id] : []))
     if (sendAsTeam) capabilityMenu.disarmAgentTeam()
+    if (sendAsBrowserUse) capabilityMenu.browserUse.disarm()
     // The send can wait for the launch branch to be read again. If the user moved
     // to another chat meanwhile, the editor holds that chat's draft now, not what
     // was just sent: leave it alone. (The sent chat's saved draft is cleared below.)
@@ -1433,10 +1498,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         return true
       }
       if (event.key === 'Enter') {
-        const selected = filteredCommands[slashSelectedIndex]
+        const selected = filteredCommands[slashSelectedIndex] ?? filteredCommands[0]
         if (
           exactSlashCommand &&
-          !composerReferences.some(item => item.kind === selected?.kind && (item.id === selected?.name || item.name === selected?.name)) &&
+          (isAntigravity || !composerReferences.some(item => item.kind === selected?.kind && (item.id === selected?.name || item.name === selected?.name))) &&
           selected?.name.toLowerCase() === exactSlashCommand.name.toLowerCase() &&
           slashFilter.trim().toLowerCase() === exactSlashCommand.name.toLowerCase() &&
           shouldSubmitOnEnter(event, chatSendBehavior)
@@ -1451,7 +1516,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       }
       if (event.key === 'Tab') {
         event.preventDefault()
-        const selected = filteredCommands[slashSelectedIndex]
+        const selected = filteredCommands[slashSelectedIndex] ?? filteredCommands[0]
         if (selected) selectSlashCommand(selected.name)
         return true
       }
@@ -1723,6 +1788,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const permissionSelector = isMemberSession ? null : (
     <PermissionModeSelector
       lean={isLean}
+      antigravity={isAntigravity}
+      allowedModes={isAntigravity ? ANTIGRAVITY_ACP_PERMISSION_MODES : undefined}
       ref={permissionSelectorRef}
       sessionId={activeTabId ?? undefined}
       workDir={resolvedWorkDir}
@@ -1769,9 +1836,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     orchestration: activeTabId
       ? { coordinator: coordinatorMode, pipeline: pipelineMode }
       : null,
+    antigravity: isAntigravity,
     // A lean conversation's mode is fixed; its row only says so. A phone's "+"
     // sheet opens its own sheet from a settings row instead.
-    agentProfile: isLean && !isMobileComposer ? { value: 'lean' } : undefined,
+    agentProfile: isLean && !isAntigravity && !isMobileComposer ? { value: 'lean' } : undefined,
     handlers: {
       onInsertMention: (reference) => {
         promptHistory.resetHistory()
@@ -1820,12 +1888,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           ? t('chat.placeholderWorktreeRemoved')
           : t('chat.placeholderMissing')
         : questionPending
-          ? t('chat.placeholderQuestionPending')
+          ? t(isAntigravity ? 'chat.placeholderQuestionPendingAntigravity' : 'chat.placeholderQuestionPending')
           : isMemberSession
             ? memberContextFull
               ? t('teams.memberContextLimitPlaceholder')
               : t('teams.memberPlaceholder')
-            : t('chat.placeholder')
+            : t(isAntigravity ? 'chat.placeholderAntigravity' : 'chat.placeholder')
 
   // On a phone a waiting request takes the composer's place (MessageList shows
   // a marker where the card was). Not for a member's page or a side chat:
@@ -1885,7 +1953,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   key={message.id}
                   data-testid="pending-user-message"
                   className={[
-                    'flex min-h-9 min-w-0 items-center gap-2.5 rounded-[var(--radius-md)] py-1 pl-3 pr-1',
+                    'flex min-h-9 min-w-0 items-center gap-2.5 rounded-[var(--radius-card-inner)] py-1 pl-3 pr-1',
                     'border border-dashed border-[var(--color-outline)] bg-[var(--color-surface-container-low)]',
                     'text-[13px] text-[var(--color-text-secondary)]',
                   ].join(' ')}
@@ -1909,7 +1977,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                           }
                         }}
                         aria-label={t('chat.pendingMessageEditInput')}
-                        className="min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-focus)]"
+                        className="v6c-field min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-focus)]"
                         autoFocus
                       />
                       <Button
@@ -1973,9 +2041,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         <div
           ref={panelRef}
           data-testid="chat-input-panel"
-          // Floating studio composer shell: hairline border, ambient shadow,
-          // `--radius-2xl` (16px) corners, and crisp `--color-brand` focus ring.
-          className={`composer-glass relative z-[var(--z-raised)] flex flex-col overflow-visible rounded-[var(--radius-2xl)] p-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--color-brand)] focus-within:ring-2 focus-within:ring-[var(--color-brand-soft)] ${isDragActive ? 'composer-drop-target-active' : ''}`}
+          // Floating V6C liquid-glass composer shell: hairline glass rim, neutral
+          // elevation, `--radius-2xl` (16px) corners, calm focus edge (no glow).
+          className={`composer-glass relative z-[var(--z-raised)] flex flex-col overflow-visible rounded-[var(--radius-2xl)] p-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--color-outline)] ${isDragActive ? 'composer-drop-target-active' : ''}`}
           onFocusCapture={handlePanelFocusCapture}
           onBlurCapture={handlePanelBlurCapture}
           {...dragHandlers}
@@ -2048,7 +2116,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               ref={slashMenuRef}
               id={slashMenuId}
               groups={filteredCommandGroups}
-              references={composerReferences}
+              references={isAntigravity ? EMPTY_COMPOSER_REFERENCES : composerReferences}
               selectedIndex={slashSelectedIndex}
               itemRefs={slashItemRefs}
               onSelect={selectSlashCommand}
@@ -2175,11 +2243,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                       aria-label={t('chat.composerTools')}
                       aria-haspopup="menu"
                       aria-expanded={plusMenuOpen}
-                      // A quiet 28px square like every other toolbar control;
-                      // the open state keeps the hover fill so the menu reads as
-                      // anchored to it.
-                      className={`inline-flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
-                        plusMenuOpen ? 'bg-[var(--color-surface-hover)] text-[var(--color-text-primary)]' : ''
+                      // V6C 10px card-inner square for the "+" launcher; the open
+                      // state lifts onto the raised glass face.
+                      className={`v6c-pressable inline-flex items-center justify-center rounded-[var(--radius-card-inner)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
+                        plusMenuOpen ? 'v6c-raised text-[var(--color-text-primary)]' : ''
                       } ${isMobileComposer ? 'h-11 w-11' : 'h-7 w-7'}`}
                     >
                       <Plus size={isMobileComposer ? 18 : 16} strokeWidth={1.75} aria-hidden="true" />
@@ -2212,11 +2279,21 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                       />
                     )}
                     <ComputerUseEnableDialog {...capabilityMenu.computerUseConsent} />
+                    <BrowserUseEnableDialog {...capabilityMenu.browserUseConsent} />
                     <AgentTeamsCostDialog allowDismiss {...capabilityMenu.agentTeamsNotice} />
                   </div>
 
                   {capabilityMenu.agentTeamArmed && !isMemberSession ? (
                     <AgentTeamChip touch={isMobileComposer} onRemove={capabilityMenu.disarmAgentTeam} />
+                  ) : null}
+
+                  {capabilityMenu.browserUse.armed && !isMemberSession ? (
+                    <BrowserUseTargetPill
+                      target={capabilityMenu.browserUse.preferredTarget}
+                      onChange={capabilityMenu.browserUse.setPreferredTarget}
+                      onRemove={capabilityMenu.browserUse.disarm}
+                      touch={isMobileComposer}
+                    />
                   ) : null}
 
                   {isLean && !isMobileComposer ? <AgentProfileChip /> : null}
@@ -2260,7 +2337,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 <ModelSelector
                   ref={modelSelectorRef}
                   runtimeKey={activeTabId}
-                  lockedProviderId={sideChat ? runtimeSelection?.providerId ?? null : undefined}
+                  lockedProviderId={isAntigravity ? ANTIGRAVITY_ACP_PROVIDER_ID : sideChat ? runtimeSelection?.providerId ?? null : undefined}
                   disabled={isActive}
                   compact={useCompactControls}
                   fluid={isMobileComposer}
@@ -2288,25 +2365,26 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               )}
               {stopOffer === 'background' || (stopOffer === 'turn' && canSubmit && !isMemberSession) ? (
                 // Stopping background work, or stopping a running turn while a
-                // follow-up message is ready to queue: crisp circular stop beside the primary CTA.
+                // follow-up message is ready to queue: 36px 11px-radius stop key beside the primary CTA.
                 <Button
                   variant="primary"
-                  size="base"
-                  shape="circle"
+                  size="md"
+                  shape="key"
                   onClick={() => stopGeneration(activeTabId!)}
                   aria-label={t('common.stop')}
                   title={t('chat.stopTitle')}
-                  className={`shrink-0 hover:bg-[var(--color-error)] hover:text-[var(--color-on-error)] motion-safe:enabled:hover:scale-[1.03] motion-safe:enabled:active:scale-[0.98] ${isMobileComposer ? 'h-11 w-11' : ''}`}
-                  icon={<Square data-icon="stop" size={isMobileComposer ? 12 : 10} strokeWidth={2} fill="currentColor" aria-hidden="true" />}
+                  className={`shrink-0 hover:bg-[var(--color-error)] hover:text-[var(--color-on-error)] ${isMobileComposer ? 'h-11 w-11' : ''}`}
+                  icon={<Square data-icon="stop" size={isMobileComposer ? 12 : 11} strokeWidth={1.75} fill="currentColor" aria-hidden="true" />}
                 />
               ) : null}
-              {/* Morphing 32px circular CTA (44px on mobile touch): switches cleanly
-                  between Send (up-arrow), Queue/Steer (when a turn is running and draft is ready),
-                  and Stop (ink circle turning destructive on hover when a turn is running with empty draft). */}
+              {/* Morphing 36px 11px-radius V6C send key (44px on mobile touch): switches cleanly
+                  between Send (up-arrow, sculptural `.v6c-send-btn`), Queue/Steer (when a turn is
+                  running and draft is ready), and Stop (ink key turning destructive on hover when
+                  a turn is running with empty draft). */}
               <Button
                 variant={stopOffer === 'turn' && (!canSubmit || isMemberSession) ? 'primary' : 'accent'}
-                size="base"
-                shape="circle"
+                size="md"
+                shape="key"
                 onClick={stopOffer === 'turn' && (!canSubmit || isMemberSession) ? () => stopGeneration(activeTabId!) : handleSubmit}
                 disabled={stopOffer === 'turn' && (!canSubmit || isMemberSession) ? false : !canSubmit}
                 aria-label={stopOffer === 'turn' && (!canSubmit || isMemberSession) ? t('common.stop') : isMemberSession ? t('common.send') : t('common.run')}
@@ -2318,15 +2396,15 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                       : t('common.run')
                 }
                 // 44px on touch is the platform minimum for a primary target;
-                // the desktop circle stays at the size's own 32px.
-                className={`shrink-0 motion-safe:enabled:hover:scale-[1.03] motion-safe:enabled:active:scale-[0.98] ${
+                // the desktop key sits at 36×36 (`size="md" shape="key"`).
+                className={`shrink-0 ${
                   stopOffer === 'turn' && (!canSubmit || isMemberSession)
                     ? 'hover:bg-[var(--color-error)] hover:text-[var(--color-on-error)]'
                     : ''
                 } ${isMobileComposer ? 'h-11 w-11' : ''}`}
                 icon={stopOffer === 'turn' && (!canSubmit || isMemberSession)
-                  ? <Square data-icon="stop" size={isMobileComposer ? 12 : 10} strokeWidth={2} fill="currentColor" aria-hidden="true" />
-                  : <ArrowUp data-icon="send" size={isMobileComposer ? 18 : 16} strokeWidth={2} aria-hidden="true" />}
+                  ? <Square data-icon="stop" size={isMobileComposer ? 12 : 11} strokeWidth={1.75} fill="currentColor" aria-hidden="true" />
+                  : <ArrowUp data-icon="send" size={isMobileComposer ? 18 : 16} strokeWidth={1.75} aria-hidden="true" />}
               />
             </div>
           </div>
@@ -2340,49 +2418,36 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           onSave={saveAnnotatedImage}
         />
 
-        {/* Bare under-card context strip sitting cleanly below the floating
-            composer card without overlapping its rounded corners. */}
+        {/* Bare under-card launch strip sitting cleanly below the floating
+            composer card on empty sessions; live sessions surface project and
+            branch in the sticky session header instead. */}
         {hasUnderCardContext && (
           <div
             data-testid="composer-context-strip"
-            className={`surface-glass relative flex min-w-0 items-center justify-between gap-2 overflow-x-clip pb-0.5 pt-2 ${
+            className={`relative flex min-w-0 items-center justify-between gap-2 overflow-x-clip pb-0.5 pt-2 ${
               useCompactControls ? 'px-2' : 'px-2.5'
             }`}
           >
-            {showLaunchControls ? (
-              <RepositoryLaunchControls
-                // One instance per chat: what it holds (which branch it chose
-                // itself, the context it read) belongs to this chat, and
-                // ChatInput is reused as the user moves between empty chats.
-                key={activeTabId}
-                ref={launchControlsRef}
-                visible={visible}
-                workDir={activeLaunchWorkDir}
-                onWorkDirChange={handleLaunchWorkDirChange}
-                branch={launchBranch}
-                onBranchChange={setLaunchBranch}
-                branchAutomatic={launchBranchAutomatic}
-                onBranchAutomaticChange={setLaunchBranchAutomatic}
-                useWorktree={launchUseWorktree}
-                onUseWorktreeChange={setLaunchUseWorktree}
-                onLaunchReadyChange={setLaunchReady}
-                disabled={isActive || launchTransitioning}
-                placement={useCompactControls ? 'outside' : 'toolbar'}
-              />
-            ) : (
-              <ProjectContextChip
-                workDir={resolvedWorkDir}
-                projectRoot={activeSession?.projectRoot}
-                repoName={gitInfo?.repoName || null}
-                branch={gitInfo?.branch || null}
-                sourceWorkDir={gitInfo?.worktree?.sourceWorkDir || null}
-                isWorktree={!!gitInfo?.worktree?.enabled}
-                worktreeSlug={gitInfo?.worktree?.slug || null}
-                worktreePath={gitInfo?.worktree?.path || gitInfo?.worktree?.plannedPath || null}
-                compact={useCompactControls}
-                variant={useCompactControls ? 'chip' : 'toolbar'}
-              />
-            )}
+            <RepositoryLaunchControls
+              // One instance per chat: what it holds (which branch it chose
+              // itself, the context it read) belongs to this chat, and
+              // ChatInput is reused as the user moves between empty chats.
+              key={activeTabId}
+              ref={launchControlsRef}
+              visible={visible}
+              workDir={activeLaunchWorkDir}
+              onWorkDirChange={handleLaunchWorkDirChange}
+              branch={launchBranch}
+              onBranchChange={setLaunchBranch}
+              branchAutomatic={launchBranchAutomatic}
+              onBranchAutomaticChange={setLaunchBranchAutomatic}
+              useWorktree={launchUseWorktree}
+              onUseWorktreeChange={setLaunchUseWorktree}
+              onLaunchReadyChange={setLaunchReady}
+              worktreeSupported={!isAntigravity}
+              disabled={isActive || launchTransitioning}
+              placement={useCompactControls ? 'outside' : 'toolbar'}
+            />
           </div>
         )}
 

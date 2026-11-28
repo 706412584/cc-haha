@@ -14,7 +14,11 @@
 import { teamPlanActionSchema, teamPlanPatchRequestSchema, teamPlanService } from '../services/teamPlanService.js'
 import { readTeamPlan, TeamPlanError } from '../../utils/swarm/teamPlanStore.js'
 import { ConversationStartupError } from '../services/conversationService.js'
-import { teamService } from '../services/teamService.js'
+import { isAntigravitySwarmTeamName, teamService } from '../services/teamService.js'
+import {
+  getAntigravitySwarmRuntimeControlView,
+  resumeAntigravitySwarm,
+} from '../services/antigravitySwarmAdapter.js'
 import { changeTeamMemberRuntime } from '../services/teamPlanRuntime.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ensureCliSessionStartedForControl } from '../ws/handler.js'
@@ -67,6 +71,9 @@ export async function handleTeamsApi(
       if (method === 'GET' && !segments[4]) {
         const parsed = teamRuntimeControlIdentitySchema.safeParse(Object.fromEntries(requestUrl.searchParams))
         if (!parsed.success) throw ApiError.badRequest('Team runtime identity is required')
+        if (isAntigravitySwarmTeamName(teamName)) {
+          return Response.json({ control: await getAntigravitySwarmRuntimeControlView(teamName, parsed.data) })
+        }
         return Response.json({ control: await getTeamRuntimeControlView(teamName, parsed.data) })
       }
       if (method === 'POST' && segments[4] === 'resume') {
@@ -74,6 +81,15 @@ export async function handleTeamsApi(
         try { raw = await req.json() } catch { throw ApiError.badRequest('Invalid JSON body') }
         const parsed = teamRuntimeControlActionSchema.safeParse(raw)
         if (!parsed.success) throw ApiError.badRequest('A current team revision and fresh human resume intent are required')
+        if (isAntigravitySwarmTeamName(teamName)) {
+          return Response.json({
+            control: await resumeAntigravitySwarm(
+              teamName,
+              parsed.data,
+              id => ensureCliSessionStartedForControl(id, requestUrl),
+            ),
+          })
+        }
         return Response.json({ control: await resumeReviewedTeam(teamName, parsed.data, id => ensureCliSessionStartedForControl(id, requestUrl)) })
       }
       throw ApiError.badRequest('Unknown team runtime action')
@@ -200,15 +216,28 @@ export async function handleTeamsApi(
       segments[5] === 'messages'
     ) {
       const agentId = decodeURIComponent(segments[4])
-      let body: { content?: string }
+      let body: { content?: string; leadSessionId?: string }
       try {
-        body = (await req.json()) as { content?: string }
+        body = (await req.json()) as { content?: string; leadSessionId?: string }
       } catch {
         throw ApiError.badRequest('Invalid JSON body')
       }
 
-      await teamService.sendMemberMessage(teamName, agentId, body.content ?? '')
-      return Response.json({ ok: true })
+      const leadSessionId = typeof body.leadSessionId === 'string' && body.leadSessionId.trim()
+        ? body.leadSessionId.trim()
+        : requestUrl.searchParams.get('leadSessionId') || undefined
+      const result = await teamService.sendMemberMessage(
+        teamName,
+        agentId,
+        body.content ?? '',
+        {
+          ...(leadSessionId ? { leadSessionId } : {}),
+          ...(isAntigravitySwarmTeamName(teamName)
+            ? { startLeader: id => ensureCliSessionStartedForControl(id, requestUrl) }
+            : {}),
+        },
+      )
+      return Response.json(result ?? { ok: true })
     }
 
     // ── PATCH /api/teams/:name/members/:id/runtime ────────────────────────
