@@ -13,7 +13,7 @@ import type {
 
 export type MediaGenModelType = 'imageGeneration' | 'imageEditing' | 'videoGeneration' | 'videoEditing' | 'videoExtension'
 export type MediaGenCredentialRef = { kind: 'saved_provider'; providerId: string }
-export type MediaGenProvider = { id: string; name: string; enabled: boolean; apiFormat: 'openai_compatible'; baseUrl: string; models: Partial<Record<MediaGenModelType, string>>; apiKeyConfigured: boolean; credentialRef?: MediaGenCredentialRef }
+export type MediaGenProvider = { id: string; name: string; enabled: boolean; apiFormat: 'openai_compatible'; baseUrl: string; models: Partial<Record<MediaGenModelType, string>>; apiKeyConfigured: boolean; credentialRef?: MediaGenCredentialRef; imageProtocol?: 'auto' | 'openai' | 'lupi'; imageResponseFormat?: 'auto' | 'b64_json' | 'url' }
 export type MediaGenConfig = { schemaVersion: 3; providers: MediaGenProvider[] }
 export type MediaGenApiKeyUpdate = { action: 'keep' } | { action: 'replace'; value: string } | { action: 'clear' } | { action: 'reference'; credentialRef: MediaGenCredentialRef }
 export type MediaGenProviderChoice = { id: string; name: string; baseUrl: string; credentialConfigured: boolean; compatible: boolean }

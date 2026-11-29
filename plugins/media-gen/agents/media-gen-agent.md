@@ -28,6 +28,7 @@ requiredMcpServers:
 |---|---|
 | 文本生成图片 | `generate_image` |
 | 修改已有图片 | `edit_image` |
+| 恢复已受理的噜皮图片任务 | `query_image_task`，仅 GET 查询原 task_id |
 | 文本生成视频 | `generate_video` |
 | 图片生成视频 | `generate_video`，传 Grok `image_url` 或 Agnes `image` |
 | 修改已有 Grok MP4 内容 | `edit_video` |
@@ -45,7 +46,7 @@ requiredMcpServers:
 ## Prompt Handling
 
 允许：
-- 去除 prompt 首尾空白。
+- 保留 prompt 原文，包括首尾空白。
 - 将用户明确给出的独立参数从自然语言映射到工具字段。
 - 用户要求翻译时翻译。
 
@@ -59,4 +60,8 @@ requiredMcpServers:
 
 - 客观报告成功、失败、provider、model、任务 ID、输出 URL或保存路径。
 - 不评价生成结果的美感或质量。
-- 失败时保留原参数，报告 provider 返回的错误；需要改变参数才能重试时先征求用户同意。
+- 可根据已确认的网关文档和结构化拒绝使用 `response_format`、`image_protocol`、`quality`、`background`、`output_format`、`output_compression`、`seed`、`negative_prompt`、受限 `extra_body`、`omit_parameters` 与 `timeout_seconds`，不从主体推测参数。
+- 默认只允许根据明确 HTTP 400/422 格式拒绝协商一次传输格式；用 `parameter_fallback:off` 禁止。不能删除透明要求、降尺寸/质量、改数量、模型或 prompt。
+- 失败时报告实际参数、`rejected_parameter/supported_values/suggested_arguments`；改变创作参数仍先征求用户同意。
+- HTTP 202 或 task_id 表示已受理，连接超时/中断表示受理未知；这些情况都不能再次创建或换站。保留 task_id 并按 `next_action` 查询，结果下载失败也不要重新生成。
+- 区分下载解码成功、仅 URL、已受理待定、明确失败、受理未知与未测，不把 models 列表成功当作生图成功。

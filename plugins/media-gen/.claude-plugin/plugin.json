@@ -1,6 +1,6 @@
 {
   "name": "media-gen",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "多 Provider 图片与视频生成插件，支持图片生成与编辑、文生视频、图生视频、视频编辑和视频扩展，并提供显式模型选择与协议适配。",
   "author": {
     "name": "cc-haha"

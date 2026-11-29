@@ -13,7 +13,7 @@ const MAX_SERIALIZED_API_KEYS_BYTES = 256 * 1024
 type ModelType = (typeof MODEL_TYPES)[number]
 type Models = Partial<Record<ModelType, string>>
 export type MediaGenCredentialRef = { kind: 'saved_provider'; providerId: string }
-type Provider = { id: string; name: string; enabled: boolean; apiFormat: 'openai_compatible'; baseUrl: string; models?: Models; credentialRef?: MediaGenCredentialRef }
+type Provider = { id: string; name: string; enabled: boolean; apiFormat: 'openai_compatible'; baseUrl: string; models?: Models; credentialRef?: MediaGenCredentialRef; imageProtocol?: 'auto' | 'openai' | 'lupi'; imageResponseFormat?: 'auto' | 'b64_json' | 'url' }
 export type MediaGenConfig = { schemaVersion: 3; providers: Array<Provider & { models: Models; apiKeyConfigured: boolean }> }
 export type MediaGenApiKeyUpdate = { action: 'keep' } | { action: 'replace'; value: string } | { action: 'clear' } | { action: 'reference'; credentialRef: MediaGenCredentialRef }
 export type MediaGenFetchModelsInput = { providerId: string; baseUrl: string; apiFormat: 'openai_compatible'; apiKey: MediaGenApiKeyUpdate }
@@ -56,7 +56,11 @@ function parseProvider(value: unknown, ids: Set<string>, defaultEnabled = false)
   if (input.models !== undefined && (!input.models || typeof input.models !== 'object' || Array.isArray(input.models))) throw ApiError.badRequest('Invalid provider models')
   const models = (input.models ?? {}) as Record<string, unknown>
   if (Object.keys(models).some(key => !MODEL_TYPES.includes(key as ModelType)) || Object.values(models).some(model => typeof model !== 'string' || !model || model.length > 256)) throw ApiError.badRequest('Invalid provider models')
-  return { id: input.id, name: input.name, enabled: input.enabled ?? true, apiFormat: 'openai_compatible', baseUrl: parseBaseUrl(input.baseUrl), models: models as Models, credentialRef: parseCredentialRef(input.credentialRef), apiKey: input.apiKey }
+  if (input.imageProtocol !== undefined && !['auto', 'openai', 'lupi'].includes(input.imageProtocol as string)) throw ApiError.badRequest('Invalid image protocol')
+  if (input.imageResponseFormat !== undefined && !['auto', 'b64_json', 'url'].includes(input.imageResponseFormat as string)) throw ApiError.badRequest('Invalid image response format')
+  return { id: input.id, name: input.name, enabled: input.enabled ?? true, apiFormat: 'openai_compatible', baseUrl: parseBaseUrl(input.baseUrl), models: models as Models, credentialRef: parseCredentialRef(input.credentialRef), apiKey: input.apiKey,
+    ...(input.imageProtocol !== undefined ? { imageProtocol: input.imageProtocol as Provider['imageProtocol'] } : {}),
+    ...(input.imageResponseFormat !== undefined ? { imageResponseFormat: input.imageResponseFormat as Provider['imageResponseFormat'] } : {}) }
 }
 
 async function resolveSavedProvider(ref: MediaGenCredentialRef, baseUrl: string) {

@@ -18,6 +18,7 @@ import { isIP } from 'net'
 import http from 'http'
 import https from 'https'
 import { Readable } from 'stream'
+import { setTimeout as delay } from 'timers/promises'
 import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
 import { pathToFileURL } from 'url'
@@ -81,7 +82,8 @@ function isPrivateHostname(hostname) {
   return false
 }
 
-async function resolvePublicAddresses(urlString, label) {
+async function resolvePublicAddresses(urlString, label, signal) {
+  signal?.throwIfAborted()
   const parsed = new URL(urlString)
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`${label}: 不允许的协议 ${parsed.protocol}。仅支持 http/https。`)
@@ -93,7 +95,7 @@ async function resolvePublicAddresses(urlString, label) {
   const literalFamily = isIP(hostname)
   const addresses = literalFamily
     ? [{ address: hostname, family: literalFamily }]
-    : await lookup(hostname, { all: true, verbatim: true })
+    : await withAbort(lookup(hostname, { all: true, verbatim: true }), signal)
   if (addresses.length === 0 || addresses.some(({ address }) => isPrivateHostname(address))) {
     throw new Error(`${label}: 域名解析到不允许的内网地址`)
   }
@@ -167,7 +169,7 @@ async function fetchWithSafeRedirects(urlString, init, timeoutMs, label, perform
 
 async function fetchSafeUrl(urlString, init, timeoutMs, label = 'provider_url') {
   return fetchWithSafeRedirects(urlString, init, timeoutMs, label, async (currentUrl, requestInit, requestTimeoutMs) => {
-    const { hostname, addresses } = await resolvePublicAddresses(currentUrl, label)
+    const { hostname, addresses } = await resolvePublicAddresses(currentUrl, label, requestInit?.signal)
     return fetchPinnedUrl(currentUrl, requestInit, requestTimeoutMs, hostname, addresses)
   })
 }
@@ -265,8 +267,11 @@ function parseRuntimeProviders() {
         if (p.models[key] !== undefined && (typeof p.models[key] !== 'string' || !p.models[key])) throw new Error('invalid')
         if (p.models[key]) models[key] = p.models[key]
       }
+      if (p.imageProtocol !== undefined && !['auto', 'openai', 'lupi'].includes(p.imageProtocol)) throw new Error('invalid imageProtocol')
+      if (p.imageResponseFormat !== undefined && !['auto', 'b64_json', 'url'].includes(p.imageResponseFormat)) throw new Error('invalid imageResponseFormat')
       return { id: p.id, name: p.name, enabled: p.enabled, baseUrl: validateProviderUrl(p.baseUrl),
-        apiKey: typeof secrets[p.id] === 'string' ? secrets[p.id] : '', models, timeoutMs: 300_000 }
+        apiKey: typeof secrets[p.id] === 'string' ? secrets[p.id] : '', models, timeoutMs: 300_000,
+        imageProtocol: p.imageProtocol, imageResponseFormat: p.imageResponseFormat }
     })
   } catch { return [] }
 }
@@ -290,11 +295,23 @@ function jsonHeaders(apiKey) {
   }
 }
 
+async function withAbort(promise, signal) {
+  if (!signal) return promise
+  signal.throwIfAborted()
+  let abort
+  const interrupted = new Promise((_, reject) => {
+    abort = () => reject(signal.reason || new Error('操作超时'))
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try { return await Promise.race([promise, interrupted]) } finally { signal.removeEventListener('abort', abort) }
+}
+
 async function fetchWithTimeout(url, init, timeoutMs) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
+    const signal = init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal
+    return await fetch(url, { ...init, signal })
   } finally {
     clearTimeout(timer)
   }
@@ -377,9 +394,9 @@ async function saveBase64Image(base64, outputDir, mimeType = 'image/png') {
   return saveImageBuffer(Buffer.from(base64, 'base64'), outputDir, mimeType)
 }
 
-async function saveUrlImage(imageUrl, outputDir) {
+async function saveUrlImage(imageUrl, outputDir, scope) {
   if (!outputDir || typeof outputDir !== 'string' || outputDir.trim() === '') return null
-  const res = await fetchSafeUrl(imageUrl, { method: 'GET' }, 30_000, 'image_url')
+  const res = await fetchSafeUrl(imageUrl, { method: 'GET', signal: scope?.signal }, scope ? scope.remaining() : 30_000, 'image_url')
   if (!res.ok) throw new Error(`下载生成图失败: HTTP ${res.status}`)
   const mimeType = res.headers.get('content-type')?.split(';')[0] || 'image/png'
   if (!mimeType.startsWith('image/')) throw new Error(`下载生成图失败: 响应不是图片 (${mimeType})`)
@@ -387,247 +404,306 @@ async function saveUrlImage(imageUrl, outputDir) {
   return saveImageBuffer(buffer, outputDir, mimeType)
 }
 
-// ─── Compatibility fallback (from spriteflow) ─────────────────────────────────
+// ─── Image parameters and evidence-based compatibility ────────────────────────
 
-function shouldRetryWithMinimalPayload(error) {
-  const msg = error instanceof Error ? error.message : String(error || '')
-  return /ECONNRESET|connection was reset|unsupported.*response_format|unsupported.*background|unknown parameter|unrecognized parameter/i.test(msg)
+const IMAGE_PROTOCOLS = ['auto', 'openai', 'lupi']
+const IMAGE_RESPONSE_FORMATS = ['auto', 'b64_json', 'url']
+const IMAGE_FIELDS = ['size', 'n', 'response_format', 'background', 'quality', 'output_format', 'output_compression', 'seed', 'negative_prompt', 'aspect_ratio', 'resolution', 'async']
+const OMITTABLE_IMAGE_FIELDS = IMAGE_FIELDS.filter(key => key !== 'async')
+const imageCompatibility = new Map()
+
+function compatibilityKey(provider, operation) {
+  return JSON.stringify([provider.id, provider.baseUrl, provider.model, operation])
 }
 
-function buildImageBody(model, prompt, size, n, transparent, minimal, aspectRatio, resolution) {
-  const isGrok = /^grok-imagine-(?:image|edit)(?:-|$)/i.test(model)
-  const body = isGrok
-    ? { model, prompt, n: n || 1 }
-    : { model, prompt, n: n || 1, size: size || '1024x1024' }
-  if (isGrok && aspectRatio !== undefined) body.aspect_ratio = aspectRatio
-  if (isGrok && resolution !== undefined) body.resolution = resolution
-  if (!minimal) {
-    body.response_format = 'b64_json'
-    if (transparent) body.background = 'transparent'
+function recordImageCompatibility(provider, operation, update) {
+  const key = compatibilityKey(provider, operation)
+  const value = { ...imageCompatibility.get(key), ...update }
+  imageCompatibility.delete(key)
+  imageCompatibility.set(key, value)
+  if (imageCompatibility.size > 128) imageCompatibility.delete(imageCompatibility.keys().next().value)
+}
+
+function imagePolicy(provider, args, operation) {
+  const observed = imageCompatibility.get(compatibilityKey(provider, operation))
+  const declaredProtocol = args.image_protocol !== 'auto' && args.image_protocol !== undefined ? args.image_protocol : provider.imageProtocol
+  const protocol = declaredProtocol && declaredProtocol !== 'auto' ? declaredProtocol
+    : observed?.protocol?.value || (new URL(provider.baseUrl).hostname === 'image.mlgb7.com' ? 'lupi' : 'openai')
+  const declaredFormat = args.response_format !== 'auto' && args.response_format !== undefined ? args.response_format : provider.imageResponseFormat
+  const responseFormat = declaredFormat && declaredFormat !== 'auto' ? declaredFormat
+    : (args.parameter_fallback === 'off' ? undefined : observed?.response_format?.value) || (protocol === 'lupi' || /^grok-imagine-/i.test(provider.model || '') ? 'url' : 'b64_json')
+  return { protocol, responseFormat,
+    protocolSource: declaredProtocol && declaredProtocol !== 'auto' ? 'declared' : observed?.protocol?.source || (protocol === 'lupi' ? 'declared' : 'heuristic'),
+    formatSource: declaredFormat && declaredFormat !== 'auto' ? 'declared' : observed?.response_format?.source || (protocol === 'lupi' ? 'declared' : 'heuristic') }
+}
+
+function validateImageArguments(args) {
+  for (const [key, values] of Object.entries({ image_protocol: IMAGE_PROTOCOLS, response_format: IMAGE_RESPONSE_FORMATS,
+    parameter_fallback: ['auto', 'off'], background: ['auto', 'transparent', 'opaque'], output_format: ['png', 'jpeg', 'webp'] })) {
+    if (args[key] !== undefined && !values.includes(args[key])) throw new Error(`${key}: 合法值为 ${values.join(', ')}`)
   }
-  return body
+  for (const key of ['size', 'quality', 'negative_prompt', 'aspect_ratio', 'resolution']) {
+    if (args[key] !== undefined && (typeof args[key] !== 'string' || !args[key].trim() || args[key].length > (key === 'negative_prompt' ? 32_768 : 256))) throw new Error(`${key}: 必须为非空字符串`)
+  }
+  for (const key of ['transparent', 'async']) {
+    if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key}: 必须为 boolean`)
+  }
+  if (args.n !== undefined && (!Number.isInteger(args.n) || args.n < 1 || args.n > 10)) throw new Error('n: 必须为 1–10 的整数；不会静默裁剪数量')
+  if (args.seed !== undefined && !Number.isSafeInteger(args.seed)) throw new Error('seed: 必须为安全整数')
+  if (args.output_compression !== undefined && (!Number.isInteger(args.output_compression) || args.output_compression < 0 || args.output_compression > 100)) throw new Error('output_compression: 必须为 0–100 的整数')
+  if (args.timeout_seconds !== undefined && (!Number.isFinite(args.timeout_seconds) || args.timeout_seconds <= 0 || args.timeout_seconds > 1800)) throw new Error('timeout_seconds: 必须大于 0 且不超过 1800')
+  if (args.output_dir !== undefined && typeof args.output_dir !== 'string') throw new Error('output_dir: 必须为字符串')
+  if (args.transparent === true && args.background !== undefined && args.background !== 'transparent') throw new Error('transparent=true 与 background 冲突')
+  if (args.transparent === false && args.background === 'transparent') throw new Error('transparent=false 与 background=transparent 冲突')
+  if (args.omit_parameters !== undefined && (!Array.isArray(args.omit_parameters) || args.omit_parameters.some(key => !OMITTABLE_IMAGE_FIELDS.includes(key)))) throw new Error(`omit_parameters: 仅允许 ${OMITTABLE_IMAGE_FIELDS.join(', ')}`)
+  for (const key of args.omit_parameters || []) {
+    if ((args[key] !== undefined && !(key === 'response_format' && args[key] === 'auto')) || (key === 'background' && args.transparent === true)) throw new Error(`omit_parameters 与显式 ${key} 冲突`)
+  }
+  if (args.extra_body !== undefined) {
+    const reserved = new Set([...IMAGE_FIELDS, 'model', 'prompt', 'image', 'images', 'mask', 'transparent', 'provider_id', 'provider_index', 'image_protocol', 'parameter_fallback', 'omit_parameters', 'timeout_seconds', 'extra_body']
+      .map(key => key.replaceAll('_', '').toLowerCase()))
+    let fields = 0
+    const visit = (value, depth) => {
+      if (depth > 5) throw new Error('extra_body: 嵌套不能超过 5 层')
+      if (value === null || typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return
+      if (Array.isArray(value)) {
+        fields += value.length
+        if (fields > 128) throw new Error('extra_body: 字段过多')
+        for (const item of value) visit(item, depth + 1)
+        return
+      }
+      if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('extra_body: 必须为普通 JSON')
+      for (const [key, item] of Object.entries(value)) {
+        if (++fields > 128 || key.length > 128) throw new Error('extra_body: 字段过多或过长')
+        const normalized = key.replace(/[^a-z0-9]/gi, '').toLowerCase()
+        if (['proto', 'prototype', 'constructor'].includes(normalized) || /authorization|credential|secret|token|apikey|password|cookie|header|endpoint|url|uri|path|directory|filename|outputdir/i.test(normalized) || reserved.has(normalized)) throw new Error(`extra_body: 禁止字段 ${key}`)
+        visit(item, depth + 1)
+      }
+    }
+    if (!args.extra_body || Array.isArray(args.extra_body) || typeof args.extra_body !== 'object') throw new Error('extra_body: 必须为普通 JSON 对象')
+    visit(args.extra_body, 0)
+    if (Buffer.byteLength(JSON.stringify(args.extra_body)) > 16_384) throw new Error('extra_body: 不能超过 16 KiB')
+  }
 }
 
-async function resolveImageResult(data) {
-  const first = data?.data?.[0]
-  if (!first) throw new Error('图像接口没有返回数据')
-  if (first.b64_json) return { type: 'base64', data: first.b64_json }
-  if (first.url) return { type: 'url', data: first.url }
-  throw new Error('图像响应缺少 b64_json 或 url')
+function buildImageParameters(provider, args, operation, policy) {
+  const grok = /^grok-imagine-(?:image|edit)(?:-|$)/i.test(provider.model)
+  if (grok && args.size !== undefined) throw new Error('Grok 图片使用 aspect_ratio/resolution，不接受 size；不会静默删除显式尺寸')
+  if (args.async === true && policy.protocol !== 'lupi') throw new Error('async=true 需要 image_protocol=lupi；不能猜测未知异步查询协议')
+  const body = { model: provider.model, prompt: args.prompt, n: args.n ?? 1, response_format: policy.responseFormat }
+  if (!grok) body.size = args.size ?? '1024x1024'
+  for (const key of IMAGE_FIELDS) if (args[key] !== undefined && key !== 'response_format') body[key] = args[key]
+  if (args.transparent === true) body.background = 'transparent'
+  if (policy.protocol === 'lupi' && operation === 'generate' && args.async === undefined) body.async = true
+  for (const key of args.omit_parameters || []) delete body[key]
+  return { ...body, ...args.extra_body }
 }
 
-// ─── Core: generate with provider fallback ────────────────────────────────────
-
-function shouldRetryWithV1Prefix(baseUrl, error) {
-  const msg = error instanceof Error ? error.message : String(error || '')
-  return /HTTP (403|404)/.test(msg) && !/\/v1(\/|$)/.test(baseUrl)
+function createImageDeadline(args) {
+  const controller = new AbortController()
+  const deadline = Date.now() + (args.timeout_seconds ?? 300) * 1000
+  const timer = setTimeout(() => controller.abort(new Error('图片操作达到总超时；不要重新创建已受理任务')), Math.max(1, deadline - Date.now()))
+  return { signal: controller.signal, close: () => clearTimeout(timer), remaining() {
+    if (Date.now() >= deadline && !controller.signal.aborted) controller.abort(new Error('图片操作达到总超时；不要重新创建已受理任务'))
+    controller.signal.throwIfAborted()
+    return Math.max(1, deadline - Date.now())
+  }, async wait(ms) { await delay(Math.min(ms, this.remaining()), undefined, { signal: controller.signal }); this.remaining() } }
 }
 
-async function generateWithFallback(prompt, size, n, transparent, providers, aspectRatio, resolution) {
+function publicImageError(error, provider) {
+  return String(error?.message || error).replaceAll(provider.apiKey, '[redacted]').slice(0, 2048)
+}
+
+function imageRejection(data, status, provider) {
+  const error = data?.error && typeof data.error === 'object' ? data.error : data
+  const message = publicImageError(pickError(data, `HTTP ${status}`), provider)
+  let parameter = typeof error?.param === 'string' ? error.param : typeof error?.parameter === 'string' ? error.parameter : undefined
+  if (!parameter) parameter = IMAGE_FIELDS.find(key => new RegExp(`(^|[^a-zA-Z0-9_])${key}([^a-zA-Z0-9_]|$)`).test(message))
+  if (parameter && (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(parameter) || parameter.includes(provider.apiKey))) parameter = undefined
+  let supported = Array.isArray(error?.supported_values) ? error.supported_values.filter(value => typeof value === 'string' || typeof value === 'number').slice(0, 32)
+    .map(value => typeof value === 'string' ? publicImageError(value, provider).slice(0, 256) : value) : []
+  if (!supported.length && parameter === 'response_format') {
+    const only = message.match(/(?:仅支持|只支持|only\s+(?:supports?|accepts?)|must\s+be)[\s:："']*(?:response_format\s*[=:]\s*)?["']?(url|b64_json)\b/i)
+      || message.match(/response_format[\s"']*(?:[=:]|must\s+be|only\s+supports?)\s*["']?(url|b64_json)\b/i)
+    if (only) supported = [only[1].toLowerCase()]
+  }
+  const code = typeof error?.code === 'string' ? publicImageError(error.code, provider).slice(0, 128) : undefined
+  const uncertain = /timeout|timed[ _-]?out|econn|connection|upstream[ _-]?(?:error|failure)|internal[ _-]?error|api_error|overload|超时|连接中断|服务异常/i.test(`${code || ''} ${message}`)
+  const validationCode = /^(?:invalid_request_error|invalid_(?:parameter|value|argument)|unsupported_(?:parameter|value)|validation_error|unknown_parameter|unrecognized_parameter)$/.test(code || '')
+  const explicitValidation = /unsupported|not supported|invalid|unrecognized|unknown (?:parameter|argument)|must be|only (?:supports?|accepts?)|仅支持|只支持|不支持|无效|非法|参数校验/i.test(message)
+  const validationRejected = Boolean(parameter && !uncertain && (validationCode || explicitValidation))
+  return { http_status: status, error: message, rejected_parameter: parameter, validation_rejection: validationRejected,
+    error_code: code,
+    supported_values: supported,
+    suggested_arguments: parameter && supported.length ? { [parameter]: supported[0] } : undefined }
+}
+
+function imageResults(results) {
+  if (!Array.isArray(results) || !results.length || results.length > 100) throw new Error('图像接口没有返回有效数据')
+  return results.map(item => {
+    if (!item || typeof item !== 'object') throw new Error('图像结果格式无效')
+    const dimensions = { width: item.width, height: item.height }
+    if (typeof item.b64_json === 'string' && item.b64_json) {
+      if (item.b64_json.length * 3 / 4 > MAX_IMAGE_BYTES) throw new Error('生成图超过 25 MB 限制')
+      return { type: 'base64', data: item.b64_json, ...dimensions }
+    }
+    if (typeof item.url === 'string' && item.url) {
+      const url = new URL(item.url)
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('图像结果 URL 协议或凭据无效')
+      return { type: 'url', data: url.href, ...dimensions }
+    }
+    throw new Error('图像响应缺少 b64_json 或 url')
+  })
+}
+
+async function referenceImage(imageUrl, scope) {
+  if (imageUrl.startsWith('data:')) {
+    const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\r\n]+)$/i.exec(imageUrl)
+    if (!match || match[2].length * 3 / 4 > MAX_IMAGE_BYTES) throw new Error('参考图 Data URL 无效或超过 25 MB')
+    return new Blob([Buffer.from(match[2], 'base64')], { type: match[1] })
+  }
+  const res = await fetchSafeUrl(imageUrl, { method: 'GET', signal: scope.signal }, scope.remaining(), 'image_url')
+  if (!res.ok) throw new Error(`下载参考图失败: HTTP ${res.status}`)
+  const mime = res.headers.get('content-type')?.split(';')[0] || ''
+  if (!mime.startsWith('image/')) throw new Error(`下载参考图失败: 响应不是图片 (${mime})`)
+  return new Blob([await readBodyWithLimit(res, MAX_IMAGE_BYTES, '参考图')], { type: mime })
+}
+
+function taskRecovery(context) {
+  return context.task_id && context.image_protocol === 'lupi' ? { tool: 'query_image_task', arguments: { provider_id: context.provider_id,
+    task_id: context.task_id, image_protocol: context.image_protocol, operation: context.operation } } : undefined
+}
+
+async function pollImageTask(provider, context, scope) {
+  const url = new URL('/api/image-tasks', provider.baseUrl)
+  url.searchParams.set('ids', context.task_id)
+  let retries = 0
+  while (true) {
+    const res = await fetchProviderApiUrl(url.href, { method: 'GET', headers: { Authorization: `Bearer ${provider.apiKey}` }, signal: scope.signal }, scope.remaining())
+    const data = await readJson(res)
+    if ([429, 500, 502, 503, 504].includes(res.status) && retries++ < 2) { await scope.wait(1000 * retries); continue }
+    if (!res.ok) throw new Error(publicImageError(pickError(data, `任务查询 HTTP ${res.status}`), provider))
+    if (!Array.isArray(data?.items) || !Array.isArray(data?.missing_ids)) throw new Error('异步任务查询返回无效 JSON/schema')
+    const matches = data.items.filter(item => item?.id === context.task_id)
+    if (matches.length !== 1 || data.missing_ids.includes(context.task_id)) throw new Error('异步任务缺失或 ID 不匹配；禁止重新创建')
+    const task = matches[0]
+    context.last_status = typeof task.status === 'string' ? task.status.slice(0, 128) : 'unknown'
+    const active = ['queued', 'running'].includes(task.status)
+    if (!['queued', 'running', 'success', 'partial_success', 'failed', 'text_review', 'cancelled'].includes(task.status) || typeof task.terminal !== 'boolean' || task.terminal === active) throw new Error('异步任务状态或 terminal 无效')
+    context.terminal = task.terminal
+    if (!Array.isArray(task.results) || task.results.length > 100) throw new Error('异步任务 results 无效')
+    context.counts = {}
+    for (const key of ['requested_count', 'succeeded_count', 'failed_count', 'cancelled_count', 'pending_count']) {
+      if (!Number.isInteger(task[key]) || task[key] < (key === 'requested_count' ? 1 : 0)) throw new Error(`异步任务 ${key} 无效`)
+      context.counts[key] = task[key]
+    }
+    if (task.succeeded_count !== task.results.length || task.succeeded_count + task.failed_count + task.cancelled_count + task.pending_count !== task.requested_count || (task.terminal && task.pending_count !== 0)) throw new Error('异步任务计数与结果不匹配')
+    context.images = []
+    for (const result of task.results) context.images.push(...imageResults([result]))
+    if (typeof task.model === 'string') context.model = task.model.slice(0, 256)
+    if (active) { await scope.wait(1000); continue }
+    if (!['success', 'partial_success'].includes(task.status)) throw new Error(publicImageError(task.public_error || `异步任务终态: ${task.status}`, provider))
+    if (!context.images.length) throw new Error('任务成功但没有可用结果；禁止重新创建')
+    if (task.status === 'partial_success') context.warnings.push('任务部分成功；已保留全部可用结果，不会补提失败张数')
+    return context
+  }
+}
+
+async function runImageRequest(providers, args, operation, scope) {
   const errors = []
-
+  const imageBlob = operation === 'edit' ? await referenceImage(args.image_url, scope) : null
   for (const provider of providers) {
-    if (!provider.enabled && provider.enabled !== undefined) continue
-    const baseUrl = trimSlash(provider.baseUrl)
-    const url = `${baseUrl}/images/generations`
-    const timeoutMs = provider.timeoutMs || 300_000
-
-    // Attempt 1: full params
-    try {
-      const body = buildImageBody(provider.model, prompt, size, n, transparent, false, aspectRatio, resolution)
-      const res = await fetchProviderApiUrl(url, {
-        method: 'POST',
-        headers: jsonHeaders(provider.apiKey),
-        body: JSON.stringify(body),
-      }, timeoutMs)
-      const data = await readJson(res)
-      if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
-      const result = await resolveImageResult(data)
-      return { ...result, provider: provider.name, model: provider.model, warnings: [] }
-    } catch (err1) {
-      // Attempt 2: retry with /v1 prefix if base URL is missing it (common misconfiguration)
-      if (shouldRetryWithV1Prefix(baseUrl, err1)) {
-        const v1Url = `${baseUrl}/v1/images/generations`
-        // Try /v1 with full params first
-        try {
-          const body = buildImageBody(provider.model, prompt, size, n, transparent, false, aspectRatio, resolution)
-          const res = await fetchProviderApiUrl(v1Url, {
-            method: 'POST',
-            headers: jsonHeaders(provider.apiKey),
-            body: JSON.stringify(body),
-          }, timeoutMs)
-          const data = await readJson(res)
-          if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
-          const result = await resolveImageResult(data)
-          return {
-            ...result,
-            provider: provider.name,
-            model: provider.model,
-            warnings: [`[${provider.name}] 自动添加 /v1 前缀重试成功（建议更新 BASE_URL 为 ${baseUrl}/v1）`],
-          }
-        } catch (err1v1) {
-          // Try /v1 with minimal params (some providers reject response_format etc.)
-          try {
-            const body = buildImageBody(provider.model, prompt, size, n, transparent, true, aspectRatio, resolution)
-            const res = await fetchProviderApiUrl(v1Url, {
-              method: 'POST',
-              headers: jsonHeaders(provider.apiKey),
-              body: JSON.stringify(body),
-            }, timeoutMs)
-            const data = await readJson(res)
-            if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
-            const result = await resolveImageResult(data)
-            return {
-              ...result,
-              provider: provider.name,
-              model: provider.model,
-              warnings: [`[${provider.name}] 自动添加 /v1 前缀 + 兼容模式重试成功（建议更新 BASE_URL 为 ${baseUrl}/v1）`],
+    const policy = imagePolicy(provider, args, operation)
+    const body = buildImageParameters(provider, args, operation, policy)
+    const { prompt: _prompt, model: _model, ...actual } = body
+    const context = { provider: provider.name, provider_id: provider.id, model: provider.model, operation,
+      image_protocol: policy.protocol, actual_parameters: actual, acceptance: 'not_submitted', warnings: [], images: [] }
+    const idempotencyKey = policy.protocol === 'lupi' ? randomUUID() : undefined
+    let url = `${provider.baseUrl}/images/${operation === 'edit' ? 'edits' : 'generations'}`
+    let negotiated = false
+    let prefixed = false
+    while (true) {
+      let safeFallback = false
+      try {
+        let payload = JSON.stringify(body)
+        const headers = jsonHeaders(provider.apiKey)
+        if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+        if (imageBlob) {
+          delete headers['Content-Type']
+          payload = new FormData()
+          for (const [key, value] of Object.entries(body)) payload.set(key, value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value))
+          payload.append('image', imageBlob, `reference.${extensionFromMime(imageBlob.type)}`)
+        }
+        scope.remaining()
+        context.acceptance = 'unknown'
+        // 创建请求不跟随重定向；不能把重定向或连接中断当成可安全重复提交的证据。
+        const res = await fetchWithTimeout(url, { method: 'POST', headers, body: payload, signal: scope.signal, redirect: 'manual' }, scope.remaining())
+        if (res.ok) context.acceptance = 'accepted'
+        const data = await readJson(res)
+        if (data?.task_id !== undefined) context.acceptance = 'accepted'
+        if (typeof data?.task_id === 'string' && data.task_id.trim() && data.task_id.length <= 256) context.task_id = data.task_id
+        if (res.status === 202 || data?.task_id !== undefined) {
+          delete context.error
+          delete context.suggested_arguments
+          if (!context.task_id) throw new Error('任务已受理（HTTP 202/task_id）但缺少有效 task_id；禁止重复提交，请核对网关任务记录')
+          if (policy.protocol !== 'lupi') throw new Error('任务已受理，但未声明支持的异步协议；请用 image_protocol=lupi 查询已确认的噜皮任务，不要重新生成')
+          recordImageCompatibility(provider, operation, { protocol: { value: 'lupi', source: 'observed' },
+            ...(body.response_format ? { response_format: { value: body.response_format, source: 'observed' } } : {}) })
+          return await pollImageTask(provider, context, scope)
+        }
+        if (!res.ok) {
+          const rejection = imageRejection(data, res.status, provider)
+          Object.assign(context, rejection)
+          const parameterRejected = [400, 422].includes(res.status) && rejection.validation_rejection
+          const rejected = Boolean((parameterRejected || [401, 403, 404, 405, 413, 415].includes(res.status)) && data?.raw === undefined && !Array.isArray(data?.data))
+          context.acceptance = rejected ? 'rejected' : 'unknown'
+          safeFallback = rejected
+          if (parameterRejected) {
+            recordImageCompatibility(provider, operation, { rejected_parameter: rejection.rejected_parameter, supported_values: rejection.supported_values })
+            const formats = rejection.supported_values.filter(value => ['url', 'b64_json'].includes(value))
+            if (rejected && !negotiated && args.parameter_fallback !== 'off' && rejection.rejected_parameter === 'response_format' && rejection.supported_values.length === 1 && formats.length === 1 && formats[0] !== body.response_format && !(args.omit_parameters || []).includes('response_format')) {
+              negotiated = true
+              body.response_format = formats[0]
+              context.actual_parameters.response_format = formats[0]
+              context.warnings.push(`根据 HTTP ${res.status} 明确拒绝，将传输格式调整为 ${formats[0]}；保留所有创作参数`)
+              continue
             }
-          } catch {
-            // Fall through to other retry strategies
           }
-        }
-      }
-      // Attempt 3: minimal params (compatibility fallback)
-      if (shouldRetryWithMinimalPayload(err1)) {
-        try {
-          const body = buildImageBody(provider.model, prompt, size, n, transparent, true, aspectRatio, resolution)
-          const res = await fetchProviderApiUrl(url, {
-            method: 'POST',
-            headers: jsonHeaders(provider.apiKey),
-            body: JSON.stringify(body),
-          }, timeoutMs)
-          const data = await readJson(res)
-          if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
-          const result = await resolveImageResult(data)
-          return {
-            ...result,
-            provider: provider.name,
-            model: provider.model,
-            warnings: [`[${provider.name}] 使用兼容模式（精简参数）重试成功`],
+          if (!prefixed && res.status === 404 && rejected && ['route_not_found', 'unknown_endpoint'].includes(rejection.error_code) && !/\/v1(?:\/|$)/.test(provider.baseUrl)) {
+            prefixed = true
+            url = `${provider.baseUrl}/v1/images/${operation === 'edit' ? 'edits' : 'generations'}`
+            context.warnings.push('根据明确的 route_not_found 自动补 /v1；建议更新 provider baseUrl')
+            continue
           }
-        } catch (err2) {
-          errors.push({ provider: provider.name, error: err2.message })
-          continue
+          throw new Error(rejection.error)
         }
+        context.images = imageResults(data?.data)
+        recordImageCompatibility(provider, operation, { protocol: { value: policy.protocol, source: 'observed' },
+          ...(body.response_format ? { response_format: { value: body.response_format, source: 'observed' } } : {}) })
+        delete context.error
+        delete context.suggested_arguments
+        return context
+      } catch (error) {
+        context.error = publicImageError(error, provider)
+        context.next_action = taskRecovery(context)
+        errors.push({ provider: provider.name, error: context.error, acceptance: context.acceptance })
+        if (!safeFallback || scope.signal.aborted || context.acceptance === 'accepted') return { ...context, isError: true, attempts: errors }
+        if (providers.length === 1) return { ...context, isError: true, attempts: errors }
+        break
       }
-      errors.push({ provider: provider.name, error: err1.message })
     }
   }
-
-  return {
-    type: 'error',
-    error: `所有 provider 均失败:\n${errors.map(e => `  - ${e.provider}: ${e.error}`).join('\n')}`,
-  }
+  return { isError: true, error: `所有 provider 均失败:\n${errors.map(item => `  - ${item.provider}: ${item.error}`).join('\n')}`, attempts: errors, images: [] }
 }
 
-// ─── Core: edit with provider fallback ────────────────────────────────────────
-
-async function editWithFallback(prompt, imageUrl, size, n, transparent, providers) {
-  const errors = []
-
-  for (const provider of providers) {
-    if (!provider.enabled && provider.enabled !== undefined) continue
-    const baseUrl = trimSlash(provider.baseUrl)
-    const url = `${baseUrl}/images/edits`
-    const timeoutMs = provider.timeoutMs || 600_000
-
-    // Fetch reference image as blob (with SSRF protection)
-    let imageBlob
-    try {
-      if (imageUrl.startsWith('data:')) {
-        const [meta, b64] = imageUrl.split(',')
-        const mime = meta.match(/data:([^;]+)/)?.[1] || 'image/png'
-        const buf = Buffer.from(b64, 'base64')
-        imageBlob = new Blob([buf], { type: mime })
-      } else {
-        const imgRes = await fetchSafeUrl(imageUrl, { method: 'GET' }, 30_000, 'image_url')
-        if (!imgRes.ok) throw new Error(`下载参考图失败: HTTP ${imgRes.status}`)
-        const mime = imgRes.headers.get('content-type')?.split(';')[0] || 'application/octet-stream'
-        if (!mime.startsWith('image/')) throw new Error(`下载参考图失败: 响应不是图片 (${mime})`)
-        const buffer = await readBodyWithLimit(imgRes, MAX_IMAGE_BYTES, '下载参考图失败')
-        imageBlob = new Blob([buffer], { type: mime })
-      }
-    } catch (imgErr) {
-      errors.push({ provider: provider.name, error: `参考图获取失败: ${imgErr.message}` })
-      continue
-    }
-
-    async function attemptEdit(editUrl, form) {
-      const res = await fetchProviderApiUrl(editUrl, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${provider.apiKey}` },
-        body: form,
-      }, timeoutMs)
-      const data = await readJson(res)
-      if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
-      return resolveImageResult(data)
-    }
-
-    function buildFullForm() {
-      const form = new FormData()
-      form.set('model', provider.model)
-      form.set('prompt', prompt)
-      form.set('n', String(n || 1))
-      form.set('size', size || '1024x1024')
-      form.set('response_format', 'b64_json')
-      if (transparent) form.set('background', 'transparent')
-      form.append('image', imageBlob, 'reference.png')
-      return form
-    }
-
-    function buildMinimalForm() {
-      const form = new FormData()
-      form.set('model', provider.model)
-      form.set('prompt', prompt)
-      form.set('n', String(n || 1))
-      form.set('size', size || '1024x1024')
-      form.append('image', imageBlob, 'reference.png')
-      return form
-    }
-
-    // Attempt 1: full params
-    try {
-      const result = await attemptEdit(url, buildFullForm())
-      return { ...result, provider: provider.name, model: provider.model, warnings: [] }
-    } catch (err1) {
-      // Attempt 2: retry with /v1 prefix if base URL is missing it
-      if (shouldRetryWithV1Prefix(baseUrl, err1)) {
-        try {
-          const v1Url = `${baseUrl}/v1/images/edits`
-          const result = await attemptEdit(v1Url, buildFullForm())
-          return {
-            ...result,
-            provider: provider.name,
-            model: provider.model,
-            warnings: [`[${provider.name}] 自动添加 /v1 前缀重试成功（建议更新 BASE_URL 为 ${baseUrl}/v1）`],
-          }
-        } catch (err1v1) {
-          // Fall through to minimal payload attempt
-        }
-      }
-      // Attempt 3: minimal params
-      if (shouldRetryWithMinimalPayload(err1)) {
-        try {
-          const result = await attemptEdit(url, buildMinimalForm())
-          return {
-            ...result,
-            provider: provider.name,
-            model: provider.model,
-            warnings: [`[${provider.name}] 使用兼容模式（精简参数）重试成功`],
-          }
-        } catch (err2) {
-          errors.push({ provider: provider.name, error: err2.message })
-          continue
-        }
-      }
-      errors.push({ provider: provider.name, error: err1.message })
-    }
-  }
-
-  return {
-    type: 'error',
-    error: `所有 provider 均失败:\n${errors.map(e => `  - ${e.provider}: ${e.error}`).join('\n')}`,
+async function queryImageTask(provider, args, scope) {
+  if (typeof args.task_id !== 'string' || !args.task_id.trim() || args.task_id.length > 256) throw new Error('task_id: 必须为 1–256 字符的现有任务 ID')
+  const policy = imagePolicy(provider, args, args.operation || 'generate')
+  if (policy.protocol !== 'lupi') throw new Error('只能查询已声明 image_protocol=lupi 的任务，不会猜测其他网关查询接口')
+  const context = { provider: provider.name, provider_id: provider.id, model: provider.model, task_id: args.task_id,
+    operation: args.operation || 'generate', image_protocol: policy.protocol, acceptance: 'accepted', warnings: [], images: [], actual_parameters: {} }
+  try { return await pollImageTask(provider, context, scope) } catch (error) {
+    return { ...context, isError: true, error: publicImageError(error, provider), next_action: taskRecovery(context) }
   }
 }
 
@@ -785,7 +861,7 @@ async function listModelsForProvider(provider) {
       headers: { Authorization: `Bearer ${provider.apiKey}` },
     }, timeoutMs)
     const data = await readJson(res)
-    if (!res.ok) throw new Error(pickError(data, `HTTP ${res.status}`))
+    if (!res.ok) throw Object.assign(new Error(publicImageError(pickError(data, `HTTP ${res.status}`), provider)), { status: res.status })
     const ids = Array.isArray(data?.data)
       ? data.data.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
       : []
@@ -796,7 +872,7 @@ async function listModelsForProvider(provider) {
     return await tryFetchModels(`${baseUrl}/models`)
   } catch (err) {
     // Retry with /v1 prefix if missing
-    if (shouldRetryWithV1Prefix(baseUrl, err)) {
+    if ([403, 404].includes(err.status) && !/\/v1(?:\/|$)/.test(baseUrl)) {
       try {
         return await tryFetchModels(`${baseUrl}/v1/models`)
       } catch {
@@ -809,6 +885,22 @@ async function listModelsForProvider(provider) {
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
+const IMAGE_PARAMETER_SCHEMA = {
+  response_format: { type: 'string', enum: IMAGE_RESPONSE_FORMATS, description: '传输返回格式；auto 按配置/已确认兼容记录选择。' },
+  image_protocol: { type: 'string', enum: IMAGE_PROTOCOLS, description: 'auto 使用配置/已确认站点协议；lupi 支持 URL-only 异步任务。' },
+  async: { type: 'boolean', description: 'Lupi 异步提交；生成默认 true。不猜测其他异步协议。' },
+  quality: { type: 'string', description: '网关支持的原始质量值，不自动降质量。' },
+  background: { type: 'string', enum: ['auto', 'transparent', 'opaque'], description: '背景要求；与 transparent 冲突时报错。' },
+  output_format: { type: 'string', enum: ['png', 'jpeg', 'webp'] },
+  output_compression: { type: 'integer', minimum: 0, maximum: 100 },
+  seed: { type: 'integer', description: '网关支持的随机种子。' },
+  negative_prompt: { type: 'string', description: '原样发送的负面提示词。' },
+  timeout_seconds: { type: 'number', exclusiveMinimum: 0, maximum: 1800, description: '涵盖提交、正文、查询和下载的总截止时间，默认300秒。超时后查询已有任务，不要重新创建。' },
+  extra_body: { type: 'object', description: '受限 JSON 扩展，最多16KiB/5层/128项；不得覆盖专用参数或包含凭据、URL、headers、路径。编辑时对象/数组序列化为JSON字段。' },
+  omit_parameters: { type: 'array', items: { type: 'string', enum: OMITTABLE_IMAGE_FIELDS }, description: '显式省略非必需默认参数；与本次显式输入冲突时报错。' },
+  parameter_fallback: { type: 'string', enum: ['auto', 'off'], description: 'auto 仅按明确400/422拒绝协商传输格式一次，绝不自动删除创作参数；off 完全按输入发送。' },
+}
+
 const TOOLS = [
   {
     name: 'generate_image',
@@ -816,6 +908,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...IMAGE_PARAMETER_SCHEMA,
         prompt: {
           type: 'string',
           description: 'Text description of the image to generate',
@@ -869,6 +962,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...IMAGE_PARAMETER_SCHEMA,
         prompt: {
           type: 'string',
           description: 'Text description of the desired edit',
@@ -908,6 +1002,23 @@ const TOOLS = [
         },
       },
       required: ['prompt', 'image_url'],
+    },
+  },
+  {
+    name: 'query_image_task',
+    description: '只查询已有 Lupi 图片任务，绝不创建任务。生成超时或下载失败后用 task_id 恢复结果。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: '先前已受理的任务 ID。' },
+        provider_id: { type: 'string', description: '原任务的 provider 稳定 ID，必须显式选择。' },
+        provider_index: { type: 'integer', minimum: 0 },
+        image_protocol: IMAGE_PARAMETER_SCHEMA.image_protocol,
+        operation: { type: 'string', enum: ['generate', 'edit'], description: '原任务类型，默认 generate。' },
+        timeout_seconds: IMAGE_PARAMETER_SCHEMA.timeout_seconds,
+        output_dir: { type: 'string', description: '可选保存结果的本地目录。' },
+      },
+      required: ['task_id'],
     },
   },
   {
@@ -997,69 +1108,39 @@ const TOOLS = [
 
 // ─── MCP JSON-RPC server ──────────────────────────────────────────────────────
 
-async function formatResult(result, outputDir) {
-  if (result.type === 'error') {
-    return {
-      content: [{ type: 'text', text: result.error }],
-      isError: true,
-    }
-  }
-
+async function formatResult(result, outputDir, scope) {
   const parts = []
-  const meta = []
-  let savedPath = null
-
-  if (result.type === 'base64') {
-    savedPath = await saveBase64Image(result.data, outputDir, 'image/png')
-    if (savedPath) {
-      parts.push({
-        type: 'text',
-        text: `![generated-image](${pathToFileURL(savedPath).href})`,
-      })
-    } else {
-      parts.push({
-        type: 'image',
-        data: result.data,
-        mimeType: 'image/png',
-      })
+  const imageUrls = []
+  const results = []
+  let downloadError = false
+  for (const image of result.images || []) {
+    const item = { type: image.type, width: image.width, height: image.height }
+    if (image.type === 'url') item.url = image.data
+    try {
+      scope.remaining()
+      const mime = result.actual_parameters?.output_format === 'jpeg' ? 'image/jpeg'
+        : result.actual_parameters?.output_format === 'webp' ? 'image/webp' : 'image/png'
+      const savedPath = image.type === 'url' ? await saveUrlImage(image.data, outputDir, scope) : await saveBase64Image(image.data, outputDir, mime)
+      if (savedPath) item.saved_path = savedPath
+      if (image.type === 'base64' && !savedPath) parts.push({ type: 'image', data: image.data, mimeType: mime })
+      else {
+        const displayUrl = savedPath ? pathToFileURL(savedPath).href : image.data
+        parts.push({ type: 'text', text: `![generated-image](${displayUrl})` })
+        imageUrls.push(displayUrl)
+      }
+    } catch (error) {
+      downloadError = true
+      item.download_error = String(error.message).slice(0, 2048)
     }
+    results.push(item)
   }
-
-  if (result.type === 'url') {
-    savedPath = await saveUrlImage(result.data, outputDir)
-    const displayUrl = savedPath ? pathToFileURL(savedPath).href : result.data
-    // MCP content schema only allows text/image/audio/resource/resource_link.
-    // We return the URL in a standard text block. The CLI MCP client layer
-    // (transformResultContent) detects image URLs and converts them to
-    // Anthropic API's {type:'image', source:{type:'url', url}} format,
-    // which avoids accumulating base64 data in conversation history.
-    // Desktop's extractImageBlocks also handles image_url annotations
-    // embedded in the _meta field for inline rendering.
-    parts.push({
-      type: 'text',
-      text: `![generated-image](${displayUrl})`,
-    })
-  }
-
-  if (result.provider) meta.push(`Provider: ${result.provider}`)
-  if (result.model) meta.push(`Model: ${result.model}`)
-  if (result.warnings?.length) meta.push(...result.warnings)
-  if (result.type === 'url') meta.push(`URL: ${result.data}`)
-  if (savedPath) meta.push(`Saved to: ${savedPath}`)
-  if (meta.length) parts.push({ type: 'text', text: meta.join('\n') })
-
-  // Attach image_url annotation for Desktop inline rendering (non-standard
-  // but safe: _meta is ignored by MCP schema validation, and Desktop's
-  // extractImageBlocks reads it for URL-based images).
-  if (result.type === 'url') {
-    return {
-      content: parts,
-      isError: false,
-      _meta: { imageUrls: [savedPath ? pathToFileURL(savedPath).href : result.data] },
-    }
-  }
-
-  return { content: parts, isError: false }
+  const { images: _images, isError, ...metadata } = result
+  const structuredContent = { ...metadata, results,
+    ...(downloadError ? { error: '图片已生成，但下载/保存失败；已保留远端结果，不要重新生成', next_action: taskRecovery(result) } : {}) }
+  if (downloadError && result.error) structuredContent.task_error = result.error
+  parts.push({ type: 'text', text: JSON.stringify(structuredContent, null, 2) })
+  return { content: parts, isError: !!isError || downloadError, structuredContent,
+    ...(imageUrls.length ? { _meta: { imageUrls } } : {}) }
 }
 
 // Cache providers at startup (env vars don't change during process lifetime)
@@ -1084,9 +1165,9 @@ function selectProviders(providers, args, modelKey, requireExplicit = false) {
   }
   const override = typeof args.model === 'string' ? args.model.trim() : ''
   if (args.model !== undefined && !override) return { error: 'Error: model must be a non-empty string.' }
-  selected = selected.filter(p => p.enabled !== false && p.apiKey && (override || p.models?.[modelKey]))
-    .map(p => { const model = override || p.models?.[modelKey]; return { ...p, model, capabilities: getModelCapabilities(model) } })
-  if (!selected.length) return { error: `No enabled provider has a configured ${modelKey} model and API key.` }
+  selected = selected.filter(p => p.enabled !== false && p.apiKey && (modelKey === null || override || p.models?.[modelKey]))
+    .map(p => { const model = override || (modelKey === null ? undefined : p.models?.[modelKey]); return { ...p, model, capabilities: model ? getModelCapabilities(model) : null } })
+  if (!selected.length) return { error: modelKey === null ? 'No enabled provider has an API key.' : `No enabled provider has a configured ${modelKey} model and API key.` }
   return { providers: selected }
 }
 
@@ -1101,62 +1182,29 @@ async function handleToolCall(name, args) {
   }
 
   switch (name) {
-    case 'generate_image': {
-      if (!args.prompt || typeof args.prompt !== 'string' || args.prompt.trim() === '') {
-        return { content: [{ type: 'text', text: 'Error: prompt is required and must be a non-empty string.' }], isError: true }
-      }
-      const selection = selectProviders(providers, args, 'imageGeneration')
-      if (selection.error) {
-        return { content: [{ type: 'text', text: selection.error }], isError: true }
-      }
-      const selectedProviders = selection.providers
-      const firstCaps = selectedProviders[0]?.capabilities
-      const maxN = firstCaps?.maxN || 10
-      const n = Math.min(Math.max(Math.floor(Number(args.n) || 1), 1), maxN)
-      const requestedSize = args.size || '1024x1024'
-      const sizeWarning = firstCaps && firstCaps.sizes.length > 0 && !firstCaps.sizes.includes(requestedSize) && requestedSize !== 'auto'
-        ? `Size "${requestedSize}" may not be supported by ${selectedProviders[0].model}. Supported sizes: ${firstCaps.sizes.join(', ')}.`
-        : null
-      const result = await generateWithFallback(
-        args.prompt.trim(),
-        requestedSize,
-        n,
-        args.transparent,
-        selectedProviders,
-        args.aspect_ratio,
-        args.resolution,
-      )
-      if (sizeWarning && result.type !== 'error') result.warnings = [sizeWarning, ...(result.warnings || [])]
-      return await formatResult(result, args.output_dir)
+    case 'generate_image':
+    case 'edit_image': {
+      if (typeof args.prompt !== 'string' || !args.prompt.trim()) return { content: [{ type: 'text', text: 'Error: prompt is required and must be a non-empty string.' }], isError: true }
+      const operation = name === 'edit_image' ? 'edit' : 'generate'
+      if (operation === 'edit' && (typeof args.image_url !== 'string' || !args.image_url)) return { content: [{ type: 'text', text: 'Error: image_url is required.' }], isError: true }
+      validateImageArguments(args)
+      const selection = selectProviders(providers, args, operation === 'edit' ? 'imageEditing' : 'imageGeneration')
+      if (selection.error) return { content: [{ type: 'text', text: selection.error }], isError: true }
+      // 泛化模型名是提示，不是能力证据；只有精确已知的禁止编辑模型可阻止请求。
+      const selected = operation === 'edit' ? selection.providers.filter(provider => MODEL_CAPABILITIES[provider.model]?.edit !== false) : selection.providers
+      if (!selected.length) return { content: [{ type: 'text', text: 'None of the configured providers support image editing.' }], isError: true }
+      const scope = createImageDeadline(args)
+      try { return await formatResult(await runImageRequest(selected, args, operation, scope), args.output_dir, scope) } finally { scope.close() }
     }
 
-    case 'edit_image': {
-      if (!args.prompt || typeof args.prompt !== 'string' || args.prompt.trim() === '') {
-        return { content: [{ type: 'text', text: 'Error: prompt is required.' }], isError: true }
-      }
-      if (!args.image_url || typeof args.image_url !== 'string') {
-        return { content: [{ type: 'text', text: 'Error: image_url is required.' }], isError: true }
-      }
-      const selection = selectProviders(providers, args, 'imageEditing')
-      if (selection.error) {
-        return { content: [{ type: 'text', text: selection.error }], isError: true }
-      }
-      const editProviders = selection.providers.filter(p => p.capabilities?.edit !== false)
-      if (editProviders.length === 0) {
-        return {
-          content: [{ type: 'text', text: 'None of the configured providers support image editing. Use generate_image instead, or add a provider that supports editing (e.g., gpt-image-2, gemini-2.5-flash-image-preview).' }],
-          isError: true,
-        }
-      }
-      const result = await editWithFallback(
-        args.prompt.trim(),
-        args.image_url,
-        args.size || '1024x1024',
-        args.n || 1,
-        args.transparent,
-        editProviders,
-      )
-      return await formatResult(result, args.output_dir)
+    case 'query_image_task': {
+      validateImageArguments(args)
+      if (args.provider_id === undefined && args.provider_index === undefined) throw new Error('query_image_task requires provider_id or provider_index')
+      if (args.operation !== undefined && !['generate', 'edit'].includes(args.operation)) throw new Error('operation 必须为 generate 或 edit')
+      const selection = selectProviders(providers, args, null)
+      if (selection.error) return { content: [{ type: 'text', text: selection.error }], isError: true }
+      const scope = createImageDeadline(args)
+      try { return await formatResult(await queryImageTask(selection.providers[0], args, scope), args.output_dir, scope) } finally { scope.close() }
     }
 
     case 'generate_video': {
@@ -1242,9 +1290,14 @@ async function handleToolCall(name, args) {
           if (caps.notes) parts.push(`note: ${caps.notes}`)
           capStr = `\n   capabilities: ${parts.join(' | ')}`
         } else {
-          capStr = '\n   capabilities: unknown (will try all params, fallback on error)'
+          capStr = '\n   capabilities: unknown (模型名仅作提示；不自动降低规格)'
         }
-        return `${i}. ${p.name}${status}\n   provider_id: ${p.id}\n   baseUrl: ${p.baseUrl}\n   models: ${JSON.stringify(p.models)}${capStr}`
+        const imagePolicies = Object.fromEntries(['generate', 'edit'].map(operation => {
+          const model = p.models?.[operation === 'edit' ? 'imageEditing' : 'imageGeneration']
+          const provider = { ...p, model }
+          return [operation, model ? { ...imagePolicy(provider, {}, operation), observed: imageCompatibility.get(compatibilityKey(provider, operation)) } : null]
+        }))
+        return `${i}. ${p.name}${status}\n   provider_id: ${p.id}\n   baseUrl: ${p.baseUrl}\n   models: ${JSON.stringify(p.models)}${capStr}\n   image_compatibility: ${JSON.stringify(imagePolicies)}`
       })
       return {
         content: [{ type: 'text', text: `Configured providers (${providers.length}):\n\n${lines.join('\n\n')}` }],
@@ -1317,7 +1370,7 @@ async function handleMessage(msg) {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'media-gen',
-          version: '1.0.0',
+          version: '1.0.1',
         },
       })
       break
