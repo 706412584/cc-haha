@@ -63,6 +63,8 @@ describe('Electron IPC capabilities', () => {
     const configuration = { mode: 'named', customUrl: 'https://phone.example.test', localPort: 17463 }
     expect(validateElectronIpcPayload(channel, configuration)).toBe(true)
     expect(validateElectronIpcPayload(channel, { mode: 'quick', customUrl: '', localPort: 17463 })).toBe(true)
+    for (const proxyMode of ['follow_global', 'direct']) expect(validateElectronIpcPayload(channel, { ...configuration, proxyMode })).toBe(true)
+    for (const proxyMode of [null, 'manual', 'system', '', true]) expect(validateElectronIpcPayload(channel, { ...configuration, proxyMode })).toBe(false)
     for (const value of [undefined, {}, { ...configuration, customUrl: 'http://phone.example.test' }, { ...configuration, customUrl: 'https://phone.example.test/remote' }, { ...configuration, customUrl: 'https://user:password@phone.example.test' }, { ...configuration, localPort: 80 }, { ...configuration, localPort: '17463' }, { ...configuration, mode: 'ngrok' }, { ...configuration, mode: 'tailscale' }, { ...configuration, localHost: '0.0.0.0' }, { ...configuration, command: 'cloudflared tunnel run' }]) {
       expect(validateElectronIpcPayload(channel, value)).toBe(false)
     }

@@ -235,6 +235,29 @@ describe('public transport boundary', () => {
     }
   })
 
+  test('accepts only authenticated H5 proxy strategies and always probes the server-owned gateway', async () => {
+    const calls: unknown[] = []
+    const origin = 'https://fixture.trycloudflare.com'
+    const f = fixture(undefined, origin, {
+      verifyGateway: async (url, gatewayId, context) => { calls.push([url, gatewayId, context]); return true },
+    })
+    for (const body of [{}, { proxyMode: 'follow_global' }, { proxyMode: 'direct' }]) {
+      expect(await (await f.control('verify', body)).json()).toEqual({ ok: true })
+    }
+    expect(calls).toEqual(['follow_global', 'follow_global', 'direct'].map(proxyMode => [origin, f.service.status().gatewayId, { proxyMode }]))
+    for (const proxyMode of [null, '', 'manual', 'system', true, 1, {}, []]) {
+      expect((await f.control('verify', { proxyMode })).status).toBe(400)
+    }
+    expect(calls).toHaveLength(3)
+    expect((await f.control('verify', { proxyMode: 'direct' }, 'POST', false)).status).toBe(403)
+    expect(calls).toHaveLength(3)
+    await f.control('verify', { proxyMode: 'direct', publicUrl: 'http://127.0.0.1:1/private', proxyUrl: 'http://attacker.test', headers: { Authorization: 'private' } })
+    expect(calls.at(-1)).toEqual([origin, f.service.status().gatewayId, { proxyMode: 'direct' }])
+    f.service.disable()
+    expect((await f.control('verify', { proxyMode: null })).status).toBe(400)
+    expect(calls).toHaveLength(4)
+  })
+
   test('classifies unavailable system proxy routing without exposing its diagnostic', async () => {
     const f = fixture(undefined, 'https://fixture.trycloudflare.com', {
       resolveProxy: async () => { throw new Error('fake-user:fake-secret@broken-system-proxy') },
@@ -255,7 +278,7 @@ describe('public transport boundary', () => {
       const response = await f.service.control(new Request(`http://localhost/api/public-access/${route}`, { method, headers: { Authorization: 'Bearer fixture-process-credential', 'X-CC-Haha-Connection-Attempt': attempt } }))
       expect(response.ok).toBe(true)
     }
-    expect(calls).toEqual([['network', { attemptId }], ['verify', { attemptId }], ['network', {}]])
+    expect(calls).toEqual([['network', { attemptId }], ['verify', { attemptId, proxyMode: 'follow_global' }], ['network', {}]])
   })
   test('custom tunnels use the requested fixed port across restarts without changing device credentials', async () => {
     const f = fixture()

@@ -549,6 +549,8 @@ export type DesktopPublicAccessConfiguration = {
   mode: 'quick' | 'named'
   customUrl: string
   localPort: number
+  /** 仅控制 H5 建链与可达性检查；缺省跟随全局代理。 */
+  proxyMode?: 'follow_global' | 'direct'
   /** Write-only. Omitted or empty retains the saved named-tunnel token. */
   tunnelToken?: string
 }

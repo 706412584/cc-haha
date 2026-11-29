@@ -322,6 +322,90 @@ it('starts a quick connection after consent, without an account, address, token 
   expect(mocks.setAutoStart).not.toHaveBeenCalled()
 })
 
+it('defaults missing status to follow-global and saves direct only after consent without changing AI network settings', async () => {
+  const networkBefore = useSettingsStore.getState().network
+  render(<PublicAccessSettings />)
+  await waitFor(() => expect(enableButton()).not.toBeDisabled())
+  const group = within(screen.getByRole('radiogroup', { name: 'Tunnel network' }))
+  expect(group.getByRole('radio', { name: 'Follow global' })).toHaveAttribute('aria-checked', 'true')
+  fireEvent.click(group.getByRole('radio', { name: 'Direct' }))
+  expect(group.getByRole('radio', { name: 'Direct' })).toHaveAttribute('aria-checked', 'true')
+  expect(mocks.configure).not.toHaveBeenCalled()
+  fireEvent.click(enableButton())
+  await screen.findByRole('dialog')
+  expect(mocks.start).not.toHaveBeenCalled()
+  await confirm()
+  await screen.findByAltText('Scan to pair this phone')
+  expect(mocks.configure).toHaveBeenCalledWith({ mode: 'quick', customUrl: '', localPort: 17463, proxyMode: 'direct' })
+  expect(group.getByRole('radio', { name: 'Direct' })).toBeDisabled()
+  expect(useSettingsStore.getState().network).toEqual(networkBefore)
+  expect(screen.getByText(/does not change AI request proxy settings/)).toBeVisible()
+  expect(screen.getByText(/not the phone P2P switch/)).toBeVisible()
+})
+
+it.each(['follow_global', 'direct'] as const)('keeps the old host configuration whitelist fail-closed for %s', async proxyMode => {
+  const configure = mocks.configure.getMockImplementation()!
+  mocks.configure.mockImplementation(async config => {
+    if (Object.keys(config).some(key => !['mode', 'customUrl', 'localPort', 'tunnelToken'].includes(key))) throw new Error('Legacy host rejects unknown configuration fields')
+    return configure(config)
+  })
+  render(<PublicAccessSettings />)
+  await waitFor(() => expect(enableButton()).not.toBeDisabled())
+  fireEvent.click(screen.getByText('Change local port'))
+  fireEvent.change(screen.getByLabelText('Local gateway port'), { target: { value: '18321' } })
+  if (proxyMode === 'direct') fireEvent.click(screen.getByRole('radio', { name: 'Direct' }))
+  fireEvent.click(enableButton())
+  await confirm()
+  if (proxyMode === 'follow_global') {
+    expect(mocks.configure).toHaveBeenCalledWith({ mode: 'quick', customUrl: '', localPort: 18321 })
+    await screen.findByAltText('Scan to pair this phone')
+    expect(mocks.start).toHaveBeenCalledOnce()
+  } else {
+    await screen.findByRole('alert')
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(screen.getByRole('radio', { name: 'Direct' })).toHaveAttribute('aria-checked', 'true')
+  }
+})
+
+it('initializes a saved direct strategy and requires stop, change and consent before following global again', async () => {
+  mocks.getStatus.mockResolvedValue({ ...onlineStatus(), proxyMode: 'direct' })
+  render(<PublicAccessSettings />)
+  await screen.findByText('Connection ready')
+  const group = within(screen.getByRole('radiogroup', { name: 'Tunnel network' }))
+  expect(group.getByRole('radio', { name: 'Direct' })).toHaveAttribute('aria-checked', 'true')
+  expect(group.getByRole('radio', { name: 'Follow global' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+  await waitFor(() => expect(group.getByRole('radio', { name: 'Follow global' })).toBeEnabled())
+  fireEvent.click(group.getByRole('radio', { name: 'Follow global' }))
+  expect(screen.getByRole('switch', { name: 'Restore connection when the desktop starts' })).toBeDisabled()
+  fireEvent.click(enableButton())
+  await confirm()
+  await screen.findByAltText('Scan to pair this phone')
+  expect(mocks.configure).toHaveBeenCalledWith({ mode: 'quick', customUrl: '', localPort: 17463, proxyMode: 'follow_global' })
+})
+
+it.each(['connecting', 'reconnecting', 'online'] as const)('locks tunnel network selection while %s', async state => {
+  mocks.getStatus.mockResolvedValue({ ...savedStatus(), state })
+  render(<PublicAccessSettings />)
+  await waitFor(() => expect(mocks.get).toHaveBeenCalled())
+  const group = within(screen.getByRole('radiogroup', { name: 'Tunnel network' }))
+  expect(group.getByRole('radio', { name: 'Follow global' })).toBeDisabled()
+  expect(group.getByRole('radio', { name: 'Direct' })).toBeDisabled()
+})
+
+it('refuses a stale proxy strategy save result and keeps the draft without starting', async () => {
+  mocks.configure.mockResolvedValueOnce(savedStatus())
+  render(<PublicAccessSettings />)
+  await waitFor(() => expect(enableButton()).not.toBeDisabled())
+  fireEvent.click(screen.getByRole('radio', { name: 'Direct' }))
+  fireEvent.click(enableButton())
+  await confirm()
+  await screen.findByRole('alert')
+  expect(mocks.start).not.toHaveBeenCalled()
+  expect(screen.getByRole('radio', { name: 'Direct' })).toHaveAttribute('aria-checked', 'true')
+  expect(screen.getByRole('radio', { name: 'Direct' })).toBeEnabled()
+})
+
 it('enables a fixed domain from the pasted command alone, guides the route step, and pairs once Cloudflare routes it', async () => {
   const pollTimer = vi.spyOn(globalThis, 'setInterval')
   render(<PublicAccessSettings />)

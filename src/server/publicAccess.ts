@@ -507,8 +507,10 @@ export class PublicAccessServer {
       }
       if (route === 'origin' && request.method === 'PUT') { this.setOrigin(input.publicUrl); return json(this.status()) }
       if (route === 'verify' && request.method === 'POST') {
+        if (input.proxyMode !== undefined && input.proxyMode !== 'follow_global' && input.proxyMode !== 'direct') throw new Error('Invalid H5 proxy strategy')
+        const proxyMode = input.proxyMode ?? 'follow_global'
         if (!this.server || !this.publicUrl || !this.gatewayId || !this.deps.verifyGateway) return json({ ok: false })
-        return json({ ok: await this.deps.verifyGateway(this.publicUrl, this.gatewayId, remoteAccessDiagnosticContext(request)) })
+        return json({ ok: await this.deps.verifyGateway(this.publicUrl, this.gatewayId, { ...remoteAccessDiagnosticContext(request), proxyMode }) })
       }
       if (route === 'disable' && request.method === 'POST') return json(this.disable({ restart: input.reason === 'restart' }))
       if (route === 'pairing' && request.method === 'POST') {

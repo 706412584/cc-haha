@@ -9,7 +9,8 @@ import { recordPublicAccessDiagnostic, type PublicAccessDiagnosticWriter } from 
 export { PUBLIC_ACCESS_CONSENT_VERSION } from '../../src/lib/desktopHost/types'
 
 export type PublicAccessStatus = DesktopPublicAccessStatus
-type Settings = Record<string, unknown> & Omit<DesktopPublicAccessConfiguration, 'tunnelToken'> & {
+type Settings = Record<string, unknown> & Omit<DesktopPublicAccessConfiguration, 'tunnelToken' | 'proxyMode'> & {
+  proxyMode: NonNullable<DesktopPublicAccessConfiguration['proxyMode']>
   version: number
   tunnelToken: string
   autoStart: boolean
@@ -36,8 +37,8 @@ type Options = {
    */
   powerSaveBlocker?: Pick<PowerSaveBlocker, 'start' | 'stop'>
 }
-/** Settings files at this version or newer carry `keepAwake` (version 6 added `p2pEnabled`). */
-const SETTINGS_VERSION = 7
+/** v6 新增 P2P，v7 新增防休眠，v8 新增独立 H5 代理策略。 */
+const SETTINGS_VERSION = 8
 const CONTROLLED_ERRORS = ['runtime', 'network', 'configuration', 'proxy', 'token', 'route'] as const
 type ControlledError = typeof CONTROLLED_ERRORS[number]
 // Cloudflare normally pushes a dashboard tunnel's routes right after registration.
@@ -72,8 +73,10 @@ function pause(milliseconds: number, signal: AbortSignal) {
 export function migratePublicAccessSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid public access configuration')
   const value = raw as Record<string, unknown>
+  if (value.proxyMode !== undefined && value.proxyMode !== 'follow_global' && value.proxyMode !== 'direct') throw new Error('Invalid public access proxy strategy')
+  const proxyMode = value.proxyMode ?? 'follow_global'
   if (value.mode === 'quick' || value.mode === 'named') {
-    const config = { mode: value.mode, customUrl: value.customUrl, localPort: value.localPort, tunnelToken: value.tunnelToken }
+    const config = { mode: value.mode, customUrl: value.customUrl, localPort: value.localPort, tunnelToken: value.tunnelToken, proxyMode }
     if (!isPublicAccessConfiguration(config)) throw new Error('Invalid public access configuration')
     return {
       ...value, ...config, customUrl: config.customUrl ? normalizePublicAccessOrigin(config.customUrl)! : '',
@@ -93,7 +96,7 @@ export function migratePublicAccessSettings(raw: unknown): Settings {
     ...value,
     ...(legacy ? { legacyRemoteConfiguration: value.legacyRemoteConfiguration ?? { ...value } } : {}),
     version: Math.max(SETTINGS_VERSION, typeof value.version === 'number' ? value.version : 0),
-    mode: 'quick', customUrl: '', localPort: localPort as number, tunnelToken: '',
+    mode: 'quick', customUrl: '', localPort: localPort as number, tunnelToken: '', proxyMode,
     autoStart: false, consentVersion: 0, migrationRequired: legacy,
     p2pEnabled: value.p2pEnabled !== false,
     keepAwake: value.keepAwake !== false,
@@ -120,7 +123,7 @@ export async function readPublicAccessControlResponse<T>(response: Response): Pr
 export class PublicAccessManager {
   private settings: Settings
   private readonly file: string
-  private status: Omit<PublicAccessStatus, 'mode' | 'customUrl' | 'localPort' | 'tokenSet' | 'tunnelId' | 'migrationRequired'>
+  private status: Omit<PublicAccessStatus, 'mode' | 'customUrl' | 'localPort' | 'proxyMode' | 'tokenSet' | 'tunnelId' | 'migrationRequired'>
   private generation = 0
   private wanted = false
   private disposed = false
@@ -163,8 +166,8 @@ export class PublicAccessManager {
   }
 
   getStatus(): PublicAccessStatus {
-    const { mode, customUrl, localPort, migrationRequired, p2pEnabled, keepAwake } = this.settings
-    return { ...this.status, mode, customUrl, localPort, migrationRequired, p2pEnabled, keepAwake, tokenSet: !!this.settings.tunnelToken,
+    const { mode, customUrl, localPort, proxyMode, migrationRequired, p2pEnabled, keepAwake } = this.settings
+    return { ...this.status, mode, customUrl, localPort, proxyMode, migrationRequired, p2pEnabled, keepAwake, tokenSet: !!this.settings.tunnelToken,
       tunnelId: readCloudflareTunnelToken(this.settings.tunnelToken)?.tunnelId ?? null }
   }
 
@@ -228,14 +231,15 @@ export class PublicAccessManager {
     if (!isPublicAccessConfiguration(configuration)) throw new Error('Invalid public access configuration')
     const customUrl = configuration.customUrl ? normalizePublicAccessOrigin(configuration.customUrl)! : ''
     const tunnelToken = configuration.tunnelToken || this.settings.tunnelToken
-    if (this.settings.mode === configuration.mode && this.settings.customUrl === customUrl &&
+    const proxyMode = configuration.proxyMode ?? 'follow_global'
+    if (this.settings.mode === configuration.mode && this.settings.customUrl === customUrl && this.settings.proxyMode === proxyMode &&
       this.settings.localPort === configuration.localPort && this.settings.tunnelToken === tunnelToken && this.status.error !== 'configuration') return this.getStatus()
     const stopped = this.stop()
     const generation = this.generation
     await stopped
     if (!this.current(generation)) throw new Error('Public access configuration interrupted')
     if (this.stopUnconfirmed) throw new Error('Remote gateway stop was not confirmed')
-    Object.assign(this.settings, { ...configuration, customUrl, tunnelToken, consentVersion: 0, migrationRequired: false })
+    Object.assign(this.settings, { ...configuration, customUrl, tunnelToken, proxyMode, consentVersion: 0, migrationRequired: false })
     this.persist()
     this.update({ consentVersion: 0, error: null, state: this.isConfigured() ? 'disabled' : 'unconfigured' })
     return this.getStatus()
@@ -299,8 +303,8 @@ export class PublicAccessManager {
 
   /** The settings a running tunnel was built from; a change means it cannot be reused. */
   private tunnelKey() {
-    const { mode, customUrl, localPort, tunnelToken } = this.settings
-    return JSON.stringify([mode, customUrl, localPort, tunnelToken])
+    const { mode, customUrl, localPort, tunnelToken, proxyMode } = this.settings
+    return JSON.stringify([mode, customUrl, localPort, tunnelToken, proxyMode])
   }
 
   /**
@@ -317,7 +321,7 @@ export class PublicAccessManager {
       }
       if (!live()) return null
       const startedAt = Date.now()
-      const result = await this.options.backend.request<{ ok: boolean }>('/verify', 'POST', undefined, { attemptId })
+      const result = await this.options.backend.request<{ ok: boolean }>('/verify', 'POST', { proxyMode: this.settings.proxyMode }, { attemptId })
       if (!live()) return null
       report({ stage: 'gateway_verification', outcome: result.ok ? 'succeeded' : 'failed', durationMs: Date.now() - startedAt,
         reason: result.ok ? 'reachable' : 'unreachable', details: { attempts: index + 1 } })
@@ -359,7 +363,7 @@ export class PublicAccessManager {
       report({ stage, outcome: 'started' })
     }
     const succeeded = (details?: Record<string, unknown>) => report({ stage, outcome: 'succeeded', durationMs: Date.now() - stageStartedAt, details })
-    report({ stage: 'connection', outcome: 'started', details: { mode: this.settings.mode, localPort: this.settings.localPort, retry: this.retryCount } })
+    report({ stage: 'connection', outcome: 'started', details: { mode: this.settings.mode, proxyMode: this.settings.proxyMode, localPort: this.settings.localPort, retry: this.retryCount } })
     this.update({ state: this.retryCount ? 'reconnecting' : 'connecting', error: null, phase: 'preparing', publicUrl: null })
     try {
       enter('gateway_enable')
@@ -368,10 +372,12 @@ export class PublicAccessManager {
       if (port !== this.settings.localPort) throw new CloudflareTunnelError('configuration', 'Invalid fixed listener port configuration')
       succeeded()
       enter('proxy_resolution')
-      const { proxyUrl } = await this.options.backend.request<{ proxyUrl: string | null }>('/network', 'GET', undefined, { attemptId })
+      const { proxyUrl } = this.settings.proxyMode === 'direct'
+        ? { proxyUrl: null }
+        : await this.options.backend.request<{ proxyUrl: string | null }>('/network', 'GET', undefined, { attemptId })
       if (!this.current(generation)) return this.getStatus()
       if (proxyUrl) secrets.push(proxyUrl)
-      succeeded({ proxyUsed: !!proxyUrl })
+      succeeded({ proxyMode: this.settings.proxyMode, proxyUsed: !!proxyUrl })
       enter('tunnel_start')
       const tunnel = await (this.options.startTunnel ?? startCloudflareTunnel)({
         mode: this.settings.mode, localPort: port,
@@ -573,7 +579,7 @@ export class PublicAccessManager {
     const startedAt = Date.now()
     const report: PublicAccessDiagnosticWriter = event => recordPublicAccessDiagnostic(this.options.onDiagnostic, { ...event, attemptId }, [this.settings.tunnelToken])
     let stage = 'gateway_enable'
-    report({ stage: 'gateway_reattach', outcome: 'started', details: { localPort: port } })
+    report({ stage: 'gateway_reattach', outcome: 'started', details: { localPort: port, proxyMode: this.settings.proxyMode } })
     this.attaching = controller
     const live = () => this.current(generation) && attachment === this.attachment && this.tunnel === tunnel
     this.update({ state: 'reconnecting', phase: 'checking', error: null, publicUrl: null })

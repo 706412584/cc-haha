@@ -103,7 +103,7 @@ describe('Cloudflare settings migration', () => {
     expect(f.startTunnel).not.toHaveBeenCalled()
     expect(JSON.stringify(f.manager.getStatus())).not.toContain('fake-retired-secret')
     const persisted = JSON.parse(readFileSync(f.file, 'utf8'))
-    expect(persisted).toMatchObject({ version: 7, futureSetting: { enabled: true }, legacyRemoteConfiguration: original, p2pEnabled: true, keepAwake: true })
+    expect(persisted).toMatchObject({ version: 8, proxyMode: 'follow_global', futureSetting: { enabled: true }, legacyRemoteConfiguration: original, p2pEnabled: true, keepAwake: true })
     expect(migratePublicAccessSettings(persisted)).toEqual(persisted)
     await expect(f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION - 1)).rejects.toThrow('consent')
     await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
@@ -112,8 +112,8 @@ describe('Cloudflare settings migration', () => {
   })
 
   it('migrates a new profile into disabled Quick mode and preserves newer unknown fields', () => {
-    expect(migratePublicAccessSettings({})).toEqual({ version: 7, ...quick, tunnelToken: '', autoStart: false, consentVersion: 0, migrationRequired: false, p2pEnabled: true, keepAwake: true })
-    expect(migratePublicAccessSettings({ ...named, version: 8, future: 7, autoStart: true, consentVersion: 4 })).toMatchObject({ version: 8, future: 7, autoStart: true, consentVersion: 4 })
+    expect(migratePublicAccessSettings({})).toEqual({ version: 8, ...quick, proxyMode: 'follow_global', tunnelToken: '', autoStart: false, consentVersion: 0, migrationRequired: false, p2pEnabled: true, keepAwake: true })
+    expect(migratePublicAccessSettings({ ...named, version: 9, future: 7, autoStart: true, consentVersion: 4 })).toMatchObject({ version: 9, proxyMode: 'follow_global', future: 7, autoStart: true, consentVersion: 4 })
   })
 
   it('a version 5 file gains direct connections switched on and keeps everything else', async () => {
@@ -121,24 +121,52 @@ describe('Cloudflare settings migration', () => {
     const f = fixture(saved)
     expect(f.manager.getStatus().p2pEnabled).toBe(true)
     const persisted = JSON.parse(readFileSync(f.file, 'utf8'))
-    expect(persisted).toEqual({ ...saved, version: 7, p2pEnabled: true, keepAwake: true })
+    expect(persisted).toEqual({ ...saved, version: 8, proxyMode: 'follow_global', p2pEnabled: true, keepAwake: true })
     // An explicit opt-out survives every later migration.
     expect(migratePublicAccessSettings({ ...persisted, p2pEnabled: false }).p2pEnabled).toBe(false)
   })
 
-  it('a version 6 file migrates to version 7 with keep awake switched on and keeps everything else', async () => {
+  it('a version 6 file migrates with keep awake switched on and keeps everything else', async () => {
     // Written by the release that added direct connections, before keep awake existed.
     const saved = { ...quick, version: 6, tunnelToken: '', autoStart: true, consentVersion: PUBLIC_ACCESS_CONSENT_VERSION, migrationRequired: false, p2pEnabled: false, futureSetting: { kept: true } }
     const f = fixture(saved)
     expect(f.manager.getStatus()).toMatchObject({ state: 'disabled', keepAwake: true, p2pEnabled: false, autoStart: true })
     const persisted = JSON.parse(readFileSync(f.file, 'utf8'))
-    expect(persisted).toEqual({ ...saved, version: 7, keepAwake: true })
+    expect(persisted).toEqual({ ...saved, version: 8, proxyMode: 'follow_global', keepAwake: true })
     expect(migratePublicAccessSettings(persisted)).toEqual(persisted)
     // An explicit opt-out survives every later migration.
     expect(migratePublicAccessSettings({ ...persisted, keepAwake: false }).keepAwake).toBe(false)
     await f.manager.restore()
     expect(f.manager.getStatus().state).toBe('online')
     expect(f.held.size).toBe(1)
+  })
+
+  it('migrates a frozen v7 fixture to follow-global without changing consent, token or unknown fields', () => {
+    const saved = { ...named, version: 7, autoStart: false, consentVersion: PUBLIC_ACCESS_CONSENT_VERSION,
+      migrationRequired: false, p2pEnabled: false, keepAwake: false, futureSetting: { kept: true } }
+    const f = fixture(saved)
+    expect(f.manager.getStatus()).toMatchObject({ proxyMode: 'follow_global', tokenSet: true, consentVersion: PUBLIC_ACCESS_CONSENT_VERSION })
+    const persisted = JSON.parse(readFileSync(f.file, 'utf8'))
+    expect(persisted).toEqual({ ...saved, version: 8, proxyMode: 'follow_global' })
+    expect(migratePublicAccessSettings(persisted)).toEqual(persisted)
+  })
+
+  it('persists explicit direct strategy across reload and treats strategy changes as real configuration changes', async () => {
+    const f = fixture({ ...named, proxyMode: 'direct', version: 8, futureSetting: { kept: true } })
+    expect(f.manager.getStatus()).toMatchObject({ proxyMode: 'direct', tokenSet: true })
+    await f.manager.configure({ ...quick, proxyMode: 'follow_global' })
+    expect(f.manager.getStatus()).toMatchObject({ proxyMode: 'follow_global', consentVersion: 0, state: 'disabled' })
+    const persisted = JSON.parse(readFileSync(f.file, 'utf8'))
+    expect(persisted).toMatchObject({ proxyMode: 'follow_global', tunnelToken: fakeToken, futureSetting: { kept: true } })
+    await f.manager.configure({ ...quick, proxyMode: 'direct' })
+    expect(JSON.parse(readFileSync(f.file, 'utf8')).proxyMode).toBe('direct')
+  })
+
+  it.each([null, 'manual', true])('rejects invalid saved proxy strategy without overwriting original bytes: %j', proxyMode => {
+    const saved = { ...quick, version: 8, proxyMode, futureSetting: { kept: true } }
+    const f = fixture(saved)
+    expect(f.manager.getStatus()).toMatchObject({ state: 'unconfigured', error: 'configuration' })
+    expect(readFileSync(f.file, 'utf8')).toBe(JSON.stringify(saved))
   })
 
   it('switching keep awake persists, follows the connection and never touches the tunnel', async () => {
@@ -277,6 +305,80 @@ describe('Cloudflare gateway lifecycle', () => {
     await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
     expect(f.startTunnel.mock.calls[0]![0].proxyUrl).toBe(proxy)
     expect(JSON.stringify(f.manager.getStatus())).not.toContain('fake-password')
+  })
+
+  it.each(['quick', 'named'] as const)('keeps direct %s access through restore, exit retry and sidecar reattach without reading global routing', async mode => {
+    vi.useFakeTimers()
+    const events: PublicAccessDiagnostic[] = []
+    const f = fixture({ ...(mode === 'quick' ? quick : named), proxyMode: 'direct', version: 8,
+      autoStart: true, consentVersion: PUBLIC_ACCESS_CONSENT_VERSION }, event => events.push(event))
+    f.routes([gatewayRoute])
+    const request = f.request.getMockImplementation()!
+    f.request.mockImplementation(async (route, method, body) => {
+      if (route === '/network') throw new Error('Global proxy must not be resolved')
+      return request(route, method, body)
+    })
+    await f.manager.restore()
+    expect(f.manager.getStatus()).toMatchObject({ state: 'online', proxyMode: 'direct' })
+    await f.manager.serverUnavailable()
+    await f.manager.serverChanged()
+    expect(f.startTunnel).toHaveBeenCalledOnce()
+    f.exit()
+    await advance(0)
+    await advance(1000)
+    expect(f.startTunnel).toHaveBeenCalledTimes(2)
+    expect(f.manager.getStatus()).toMatchObject({ state: 'online', proxyMode: 'direct' })
+    expect(f.startTunnel.mock.calls.every(([options]) => options.proxyUrl === undefined)).toBe(true)
+    expect(f.request.mock.calls.some(([route]) => route === '/network')).toBe(false)
+    const verifies = f.request.mock.calls.filter(([route]) => route === '/verify')
+    expect(verifies).toHaveLength(3)
+    expect(verifies.every(([, , body]) => JSON.stringify(body) === JSON.stringify({ proxyMode: 'direct' }))).toBe(true)
+    expect(events).toContainEqual(expect.objectContaining({ stage: 'proxy_resolution', outcome: 'succeeded', details: { proxyMode: 'direct', proxyUsed: false } }))
+  })
+
+  it.each(['follow_global', 'direct'] as const)('stops the old connector and uses the newly selected strategy after %s', async proxyMode => {
+    const f = fixture({ ...quick, proxyMode })
+    f.proxy('http://fixture-proxy.test:8888')
+    await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
+    const next = proxyMode === 'direct' ? 'follow_global' : 'direct'
+    await f.manager.configure({ ...quick, proxyMode: next })
+    expect(f.stop).toHaveBeenCalledOnce()
+    expect(f.manager.getStatus()).toMatchObject({ state: 'disabled', proxyMode: next, consentVersion: 0, publicUrl: null })
+    expect(f.startTunnel).toHaveBeenCalledOnce()
+    f.request.mockClear()
+    await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
+    expect(f.startTunnel.mock.calls.at(-1)![0].proxyUrl).toBe(next === 'direct' ? undefined : 'http://fixture-proxy.test:8888')
+    expect(f.request).toHaveBeenCalledWith('/verify', 'POST', { proxyMode: next }, expect.any(Object))
+  })
+
+  it('clears pending retries on a strategy change and never retries follow-global failures directly', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    f.proxy('http://fixture-proxy.test:8888')
+    f.startTunnel.mockRejectedValue(new CloudflareTunnelError('proxy', 'fixture proxy unavailable'))
+    await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
+    await advance(1000)
+    expect(f.startTunnel).toHaveBeenCalledTimes(2)
+    expect(f.startTunnel.mock.calls.every(([options]) => options.proxyUrl === 'http://fixture-proxy.test:8888')).toBe(true)
+    expect(f.manager.getStatus()).toMatchObject({ state: 'reconnecting', proxyMode: 'follow_global', error: 'proxy' })
+    await f.manager.configure({ ...quick, proxyMode: 'direct' })
+    await advance(60_000)
+    expect(f.startTunnel).toHaveBeenCalledTimes(2)
+    expect(f.manager.getStatus()).toMatchObject({ state: 'disabled', proxyMode: 'direct', consentVersion: 0 })
+  })
+
+  it('fails closed when follow-global resolution fails instead of starting a direct connector', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const request = f.request.getMockImplementation()!
+    f.request.mockImplementation(async (route, method, body) => {
+      if (route === '/network') throw new CloudflareTunnelError('proxy', 'fixture resolution unavailable')
+      return request(route, method, body)
+    })
+    await f.manager.start(PUBLIC_ACCESS_CONSENT_VERSION)
+    await advance(1000)
+    expect(f.startTunnel).not.toHaveBeenCalled()
+    expect(f.manager.getStatus()).toMatchObject({ proxyMode: 'follow_global', state: 'reconnecting', error: 'proxy' })
   })
 
   it('never advertises an unverified hostname and retries recoverable network failures', async () => {
@@ -720,7 +822,7 @@ describe('Keeping the public address', () => {
     expect(f.request.mock.calls).toEqual([
       ['/enable', 'POST', { port: 17463 }],
       ['/origin', 'PUT', { publicUrl }],
-      ['/verify', 'POST', undefined, { attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) }],
+      ['/verify', 'POST', { proxyMode: 'follow_global' }, { attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) }],
     ])
     expect(f.manager.getStatus()).toMatchObject({ state: 'online', publicUrl, phase: null, error: null })
     expect(f.startTunnel).toHaveBeenCalledOnce()
@@ -925,7 +1027,7 @@ describe('connection attempt diagnostics', () => {
     expect(failed?.attemptId).toMatch(/^[0-9a-f-]{36}$/)
     expect(f.request).toHaveBeenCalledWith('/network', 'GET', undefined, { attemptId: failed?.attemptId })
     expect(events).toContainEqual(expect.objectContaining({ stage: 'gateway_enable', outcome: 'succeeded' }))
-    expect(events).toContainEqual(expect.objectContaining({ stage: 'proxy_resolution', outcome: 'succeeded', details: { proxyUsed: true } }))
+    expect(events).toContainEqual(expect.objectContaining({ stage: 'proxy_resolution', outcome: 'succeeded', details: { proxyMode: 'follow_global', proxyUsed: true } }))
     expect(JSON.stringify(events)).not.toMatch(/fixture-user|fixture-password|ZmFrZS1maXh0dXJl/)
   })
 

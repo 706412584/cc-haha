@@ -1,8 +1,9 @@
 import { getNetworkProxyFetchOptions, getNetworkProxyUrl, loadNetworkSettings, type NetworkSettings } from './networkSettings.js'
 import { diagnosticsService, type DiagnosticEventInput } from './diagnosticsService.js'
 import { redactSecrets } from '../../services/teamMemorySync/secretScanner.js'
+import { getProxyFetchOptions } from '../../utils/proxy.js'
 
-export type RemoteAccessDiagnosticContext = { attemptId?: string }
+export type RemoteAccessDiagnosticContext = { attemptId?: string, proxyMode?: 'follow_global' | 'direct' }
 
 type Dependencies = RemoteAccessDiagnosticContext & {
   settings?: () => Promise<NetworkSettings>
@@ -81,7 +82,8 @@ export async function verifyRemoteAccessGateway(origin: string, gatewayId: strin
   const record = recorder(dependencies, 'remote_access_gateway_verification')
   let stage = 'gateway_target_validation'
   let settings: NetworkSettings | undefined
-  const metadata: Record<string, unknown> = { timeoutMs: 6000 }
+  const proxyMode = dependencies.proxyMode ?? 'follow_global'
+  const metadata: Record<string, unknown> = { timeoutMs: 6000, tunnelProxyMode: proxyMode }
   const failed = async (reason: string, error?: unknown) => {
     await record({ ...metadata, stage, outcome: 'failed', reason }, error, settings)
     return false
@@ -97,9 +99,16 @@ export async function verifyRemoteAccessGateway(origin: string, gatewayId: strin
   metadata.targetHost = target.hostname
   try {
     stage = 'gateway_proxy_resolution'
-    settings = await (dependencies.settings ?? loadNetworkSettings)()
-    metadata.proxyMode = settings.proxy.mode
-    const fetchOptions = getNetworkProxyFetchOptions(settings, target)
+    let fetchOptions: Omit<ReturnType<typeof getProxyFetchOptions>, 'proxy'> & { proxy?: string | false }
+    if (proxyMode === 'direct') {
+      const directOptions = getProxyFetchOptions({ proxyUrl: null, targetUrl: target })
+      // Bun 会再次读取环境代理，必须仅对本次探测显式禁用；TLS 配置仍保留。
+      fetchOptions = typeof Bun !== 'undefined' ? { ...directOptions, proxy: false } : directOptions
+    } else {
+      settings = await (dependencies.settings ?? loadNetworkSettings)()
+      metadata.proxyMode = settings.proxy.mode
+      fetchOptions = getNetworkProxyFetchOptions(settings, target)
+    }
     metadata.proxyUsed = !!fetchOptions.proxy
     stage = 'gateway_request'
     const response = await (dependencies.fetch ?? fetch)(target, {
