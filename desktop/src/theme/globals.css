@@ -762,7 +762,7 @@
 /* ─── Theme sources ───────────────────────────────────────────────
    Upstream Codex-aligned Pure Neutral grounds plus the fork's restored
    classic palettes. Each block carries only raw color values; the semantic
-   layer below turns them into the `--color-*` tokens the components consume. */
+   layer below turns them into the `--color-*` tokens the components consume.
 
    `--cc-bg` and `--cc-paper` stay unified in both light (`#FFFFFF`) and dark
    (`#181818`), matching `THEME_BACKGROUNDS` in Electron and `index.html` so
@@ -938,6 +938,7 @@
   --cc-shadow-overlay: 0 8px 24px rgba(64, 49, 26, 0.12), 0 24px 64px rgba(64, 49, 26, 0.16);
 
   --cc-bg-rgb: 251, 249, 244;
+  --cc-s0-rgb: 243, 239, 229;
   --cc-s1-rgb: 236, 230, 216;
   --cc-t1-rgb: 35, 29, 18;
   --cc-t2-rgb: 110, 99, 80;
@@ -1024,6 +1025,7 @@
   --cc-shadow-overlay: 0 8px 24px rgba(64, 49, 26, 0.12), 0 24px 64px rgba(64, 49, 26, 0.16);
 
   --cc-bg-rgb: 246, 240, 225;
+  --cc-s0-rgb: 237, 229, 209;
   --cc-s1-rgb: 229, 219, 195;
   --cc-t1-rgb: 37, 30, 17;
   --cc-t2-rgb: 110, 97, 70;
@@ -1110,6 +1112,7 @@
   --cc-shadow-overlay: 0 8px 24px rgba(28, 42, 32, 0.10), 0 24px 64px rgba(28, 42, 32, 0.15);
 
   --cc-bg-rgb: 245, 248, 245;
+  --cc-s0-rgb: 234, 240, 235;
   --cc-s1-rgb: 224, 233, 226;
   --cc-t1-rgb: 28, 35, 29;
   --cc-t2-rgb: 93, 107, 96;
@@ -1200,7 +1203,9 @@
 
   --cc-bg-rgb: 24, 24, 24;
   --cc-paper-rgb: 24, 24, 24;
+  --cc-s0-rgb: 19, 19, 19;
   --cc-s1-rgb: 40, 40, 40;
+  --cc-s2-rgb: 33, 33, 33;
   --cc-t1-rgb: 223, 223, 223;
   --cc-t2-rgb: 180, 180, 180;
   --cc-bd2-rgb: 61, 61, 61;
@@ -1288,7 +1293,9 @@
   --cc-shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.50), 0 24px 64px rgba(0, 0, 0, 0.55);
 
   --cc-bg-rgb: 26, 29, 36;
+  --cc-s0-rgb: 21, 24, 30;
   --cc-s1-rgb: 37, 42, 53;
+  --cc-s2-rgb: 32, 36, 45;
   --cc-t1-rgb: 232, 234, 240;
   --cc-t2-rgb: 154, 161, 178;
   --cc-bd2-rgb: 67, 74, 91;
@@ -1369,7 +1376,9 @@
   --cc-shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.50), 0 24px 64px rgba(0, 0, 0, 0.55);
 
   --cc-bg-rgb: 32, 32, 32;
+  --cc-s0-rgb: 25, 25, 25;
   --cc-s1-rgb: 43, 43, 43;
+  --cc-s2-rgb: 37, 37, 37;
   --cc-t1-rgb: 242, 242, 242;
   --cc-t2-rgb: 196, 196, 196;
   --cc-bd2-rgb: 76, 76, 76;
@@ -1451,6 +1460,7 @@
   --cc-shadow-overlay: 0 8px 24px rgba(15, 23, 42, 0.08), 0 24px 60px rgba(15, 23, 42, 0.12);
 
   --cc-bg-rgb: 255, 255, 255;
+  --cc-s0-rgb: 249, 250, 251;
   --cc-s1-rgb: 238, 242, 246;
   --cc-t1-rgb: 17, 24, 39;
   --cc-t2-rgb: 75, 85, 99;
@@ -1533,6 +1543,7 @@
   --cc-shadow-overlay: 0 4px 20px rgba(27, 28, 26, 0.04), 0 12px 40px rgba(27, 28, 26, 0.08);
 
   --cc-bg-rgb: 250, 249, 245;
+  --cc-s0-rgb: 244, 244, 240;
   --cc-s1-rgb: 233, 232, 228;
   --cc-t1-rgb: 27, 28, 26;
   --cc-t2-rgb: 84, 67, 62;
@@ -1615,6 +1626,7 @@
   --cc-shadow-overlay: 0 8px 24px rgba(39, 70, 55, 0.06), 0 24px 60px rgba(39, 70, 55, 0.10);
 
   --cc-bg-rgb: 234, 246, 239;
+  --cc-s0-rgb: 240, 249, 244;
   --cc-s1-rgb: 221, 239, 230;
   --cc-t1-rgb: 23, 33, 28;
   --cc-t2-rgb: 83, 98, 90;
@@ -1697,7 +1709,9 @@
   --cc-shadow-overlay: 0 16px 40px rgba(0, 0, 0, 0.42), 0 28px 80px rgba(0, 0, 0, 0.58);
 
   --cc-bg-rgb: 14, 14, 14;
+  --cc-s0-rgb: 28, 27, 27;
   --cc-s1-rgb: 42, 41, 41;
+  --cc-s2-rgb: 32, 31, 31;
   --cc-t1-rgb: 229, 226, 225;
   --cc-t2-rgb: 183, 170, 165;
   --cc-bd2-rgb: 141, 127, 122;
@@ -2188,10 +2202,12 @@
   --color-btn-soft-hover: var(--cc-bd2);
   --glass-blur: 18px;
   --glass-saturation: 1.1;
-  --color-surface-glass: rgba(33, 33, 33, 0.98);
-  --color-surface-dialog-glass: rgba(40, 40, 40, 0.96);
-  --color-surface-composer-glass: rgba(38, 38, 38, 0.98);
-  --color-sidebar-glass: rgba(19, 19, 19, 0.92);
+  /* Wall and glass fills are read off the active palette's ramp. Written as
+     the Codex neutral literals they kept every other ink palette's sidebar
+     and cards grey while the page turned blue or off-black. */
+  --color-surface-glass: rgba(var(--cc-s2-rgb), 0.98);
+  --color-surface-dialog-glass: rgba(var(--cc-s1-rgb), 0.96);
+  --color-sidebar-glass: rgba(var(--cc-s0-rgb), 0.92);
   --color-surface-glass-border: rgba(255, 255, 255, 0.09);
   --glass-top-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -2202,14 +2218,14 @@
   --bevel-surface-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.28);
   --bevel-cta-rest: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.26);
   --bevel-cta-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.26);
-  --v6c-wall: #131313;
-  --v6c-wall-base: #131313;
+  --v6c-wall: var(--cc-s0);
+  --v6c-wall-base: var(--cc-s0);
   --v6c-seal-wash: rgba(255, 255, 255, 0.04);
   --v6c-switch-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   --v6c-switch-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
   --v6c-switch-checked-fill: var(--cc-ac);
   --v6c-canvas-top-light: linear-gradient(180deg, rgba(var(--cc-paper-rgb), 0) 0%, rgba(var(--cc-paper-rgb), 0) 96px);
-  --v6c-raised-fill: #282828;
+  --v6c-raised-fill: var(--cc-s1);
   --v6c-raised-fill-hover: #303030;
   --v6c-field-fill: #1F1F1F;
   --v6c-field-ring: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
@@ -2238,6 +2254,83 @@
   --shadow-raised: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.26);
   --shadow-focus-ring: 0 0 0 2px rgba(var(--cc-ac-rgb), 0.34);
   --color-activity-tooltip-border: rgba(var(--cc-bg-rgb), 0.28);
+}
+
+/* The Codex neutral steps above have no ramp token of their own, so the other
+   ink palettes restate them from theirs, keeping the distances `dark` takes
+   above its ramp: track just over s0, field between the ground and s1, the
+   composer a shade under s1, hover and highlight above s1. */
+[data-theme="ink-blue"] {
+  --color-surface-composer-glass: rgba(35, 40, 51, 0.98);
+  --v6c-raised-fill-hover: #2D323D;
+  --v6c-field-fill: #21242B;
+  --v6c-track-fill: #16191F;
+  --v6c-row-highlight: #303540;
+}
+
+[data-theme="neutral-dark"] {
+  --color-surface-composer-glass: rgba(41, 41, 41, 0.98);
+  --v6c-raised-fill-hover: #333333;
+  --v6c-field-fill: #272727;
+  --v6c-track-fill: #1A1A1A;
+  --v6c-row-highlight: #363636;
+}
+
+[data-theme="classic-dark"] {
+  --color-surface-composer-glass: rgba(40, 39, 39, 0.98);
+  --v6c-raised-fill-hover: #323131;
+  --v6c-field-fill: #232222;
+  --v6c-track-fill: #191818;
+  --v6c-row-highlight: #353434;
+}
+
+/* The same on a light ground. The light semantic layer carries the Codex
+   neutral literals too: right for `white`, and a neutral grey sidebar and
+   white popovers on every other light palette's warm, cool or green page.
+   Each palette reads its own ramp the way `white`'s literals already do —
+   wall and fields from s0, raised from the paper, hover from s2, track from
+   s1. */
+[data-theme="paper"],
+[data-theme="warm-classic"],
+[data-theme="celadon"],
+[data-theme="classic-white"],
+[data-theme="classic-light"],
+[data-theme="eye-care"] {
+  --v6c-wall: var(--cc-s0);
+  --v6c-wall-base: var(--cc-s0);
+  --v6c-raised-fill: var(--cc-paper);
+  --v6c-raised-fill-hover: var(--cc-s2);
+  --v6c-field-fill: var(--cc-s0);
+  --v6c-track-fill: var(--cc-s1);
+  --color-surface-glass: rgba(var(--cc-paper-rgb), 0.98);
+  --color-surface-dialog-glass: rgba(var(--cc-paper-rgb), 0.96);
+  --color-surface-composer-glass: rgba(var(--cc-paper-rgb), 0.98);
+  --color-sidebar-glass: rgba(var(--cc-s0-rgb), 0.92);
+}
+
+/* The one step left with no ramp token: a shade under s1, as `white` takes it. */
+[data-theme="paper"] {
+  --v6c-row-highlight: #E9E3D5;
+}
+
+[data-theme="warm-classic"] {
+  --v6c-row-highlight: #E2D8C0;
+}
+
+[data-theme="celadon"] {
+  --v6c-row-highlight: #DDE6DF;
+}
+
+[data-theme="classic-white"] {
+  --v6c-row-highlight: #EBEFF3;
+}
+
+[data-theme="classic-light"] {
+  --v6c-row-highlight: #E6E5E1;
+}
+
+[data-theme="eye-care"] {
+  --v6c-row-highlight: #DAECE3;
 }
 
 /* The icon-font class binding. 27 fork components still render named glyphs

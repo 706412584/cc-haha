@@ -71,7 +71,7 @@ Android OTA 的三处仓库锚点必须一起核对：移动端 `mobile/src/core
 
 | 定制 | 锚点 | 验证 |
 | --- | --- | --- |
-| 四套经典主题（classic-white / classic-light / eye-care / classic-dark）与新增上游主题并存；CSS、启动脚本、主题集合、Agent Office 映射同时覆盖 | `desktop/src/theme/globals.css`、`desktop/index.html`、`desktop/src/types/settings.ts`、`desktop/src/components/agentOffice/officeTheme.ts` | `globals.test.ts`、`uiStore.test.ts`、`generalSettings.test.tsx`、`officeTheme.test.ts` |
+| 四套经典主题（classic-white / classic-light / eye-care / classic-dark）与新增上游主题并存；CSS、启动脚本、主题集合、Agent Office 映射同时覆盖 | `desktop/src/theme/globals.css`、`desktop/index.html`、`desktop/src/types/settings.ts`、`desktop/src/components/agentOffice/officeTheme.ts` | `globals.test.ts`、`paletteSurfaces.test.ts`（11 套主题的表面取自自身色阶，且每套调色板块都到达根元素）、`uiStore.test.ts`、`generalSettings.test.tsx`、`officeTheme.test.ts` |
 | 手动 compact 动作（ContextUsage 弹出层 → `/compact` 走消息链） | `desktop/src/components/chat/ContextUsageIndicator.tsx:511-517` | grep `handleCompact` |
 | Composer 能力菜单三个编排开关（coordinator / solo / re pipeline） | `desktop/src/components/chat/capabilityMenuModel.ts:60-63,451` | grep `toggleCoordinator`、`setPipeline` |
 | ToolCallGroup：useEdgeAutoExpanded 边缘触发自动展开、isStreaming 状态、media-gen 内联画廊、20k 预览截断 | `desktop/src/components/chat/ToolCallGroup.tsx:81` | grep `useEdgeAutoExpanded` |
