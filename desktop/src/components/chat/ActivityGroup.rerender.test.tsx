@@ -84,10 +84,7 @@ describe('ActivityGroup re-rendering while a run streams (#1480)', () => {
     const calls = Array.from({ length: 40 }, (_, index) => bash(index))
     const results = calls.map((toolCall) => resultFor(toolCall))
     const { rerender } = render(<ActivityGroup {...snapshot(calls, results)} isLive isStreaming={false} />)
-    // Collapsed by default: zero row renders until the reader expands it.
-    expect(rendered).toHaveLength(0)
-
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    // Live, so the run is open from the start: every row renders once.
     expect(rendered).toHaveLength(40)
 
     rendered.length = 0
@@ -125,7 +122,9 @@ describe('ActivityGroup re-rendering while a run streams (#1480)', () => {
     const { rerender } = render(<ActivityGroup {...snapshot(calls, results)} isLive />)
     const group = screen.getByTestId('activity-group')
     const header = group.querySelector('[data-chat-disclosure="true"]')!
-    // Open the run to pin it expanded past the end of the run.
+    // Live, so the run starts open on its own. Fold and reopen it to pin it
+    // expanded past the end of the run.
+    fireEvent.click(header)
     fireEvent.click(header)
     const row = () => group.querySelector(`[data-chat-anchor-id="use-1"] [data-tool-status]`)
     expect(row()).toHaveAttribute('data-tool-status', 'running')
@@ -157,7 +156,7 @@ describe('ActivityGroup re-rendering while a run streams (#1480)', () => {
     const { rerender, container } = render(
       <ActivityGroup {...snapshot([agent, plain], [], [['agent-0', [child]]])} isLive />,
     )
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    // Live, so the run is already open.
     const status = (id: string) => container.querySelector(`[data-chat-anchor-id="${id}"] [data-tool-status]`)
     expect(status('use-2')).toHaveAttribute('data-tool-status', 'running')
     expect(status('use-1')).toHaveAttribute('data-tool-status', 'running')
@@ -180,7 +179,11 @@ describe('ActivityGroup re-rendering while a run streams (#1480)', () => {
     const { rerender, container } = render(
       <ActivityGroup {...snapshot(calls, [plainResult], [['agent-0', [child]]])} isLive isStreaming />,
     )
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    // Live, so the run starts open on its own. Fold and reopen it to pin it,
+    // so the rows are still mounted once the run ends below.
+    const header = screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!
+    fireEvent.click(header)
+    fireEvent.click(header)
 
     rendered.length = 0
     rerender(
@@ -213,7 +216,7 @@ describe('ActivityGroup re-rendering while a run streams (#1480)', () => {
     const { rerender } = render(
       <ActivityGroup {...snapshot(calls, [])} isLive isStreaming awaitingToolUseIds={new Set()} />,
     )
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    // Live, so the run is already open.
     rendered.length = 0
     rerender(<ActivityGroup {...snapshot(calls, [])} isLive isStreaming awaitingToolUseIds={new Set(['bash-1'])} />)
     expect(rendered).toEqual(['bash-1'])

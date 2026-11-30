@@ -87,10 +87,11 @@ export function ToolTimeline({ children, className = '' }: { children: ReactNode
 /**
  * One contiguous run of thinking + tool calls (Codex calm work row).
  *
- * Defaults collapsed even while live so active work stays a single quiet
- * borderless shimmer line (`Reading foo.ts`, `Running bun test`, `Thinking`)
- * with zero live-to-collapsed layout cliff. Clicking toggles the full step
- * timeline on demand, and clicking pins the reader's choice across rerenders.
+ * Plays open while it is live, so the reader can watch the work — every
+ * thought, edit and command on its own line — and folds into a single quiet
+ * line once the turn moves on. Clicking toggles the step timeline, and clicking
+ * pins the reader's choice across rerenders. (fork: upstream #2049 folded live
+ * runs too, which put every edit and command behind a click.)
  *
  * Intermediate tool errors that the agent self-recovers from never trigger red
  * rings or `"N failed"` badges; only terminal blocking errors surface a subtle
@@ -111,7 +112,7 @@ export const ActivityGroup = memo(function ActivityGroup({
 }: Props) {
   const t = useTranslation()
   const [sheetOpen, setSheetOpen] = useState(false)
-  /** null = default collapsed (Codex calm rhythm); set = the reader decided. */
+  /** null = follow the run's own state; set = the reader decided. */
   const [pinnedCollapsedLocal, setPinnedCollapsedLocal] = useState<boolean | null>(null)
   const pinnedCollapsed = disclosureKey
     ? (getDisclosure(disclosureKey) ?? pinnedCollapsedLocal)
@@ -148,10 +149,11 @@ export const ActivityGroup = memo(function ActivityGroup({
     showsProgress || isLive,
   )
   const awaitingCount = toolCalls.filter((toolCall) => !resultMap.has(toolCall.toolUseId) && isAwaiting(toolCall, awaitingToolUseIds)).length
-  // Always default collapsed (even while live) to avoid the live-to-collapsed
-  // layout cliff and keep the transcript calm. Readers can click to expand
-  // live or settled runs at any time.
-  const collapsed = revealsHere ? false : (pinnedCollapsed ?? true)
+  // Keyed off "still being written to", never off "a tool is executing right
+  // now". The latter flickers: a run of six tools resolves and restarts six
+  // times, and folding on each gap made the whole block open and shut under
+  // the reader while they were trying to watch it.
+  const collapsed = revealsHere ? false : (pinnedCollapsed ?? !isLive)
 
   const [liveNow, setLiveNow] = useState(() => Date.now())
   useEffect(() => {
@@ -207,6 +209,12 @@ export const ActivityGroup = memo(function ActivityGroup({
     ? describeLiveActivityStep(steps, resultMap, activeThinkingId, t)
     : null
 
+  // A run that opened on its own, because it is live, keeps its steps as single
+  // lines. A sole step still comes up with its details when the reader is the
+  // one who opened the run.
+  const soleStepOpensWithDetail = Boolean(soleToolCall)
+    && (!isLive || revealsHere || pinnedCollapsed === false || sheetOpen)
+
   const renderTimeline = () => (
     <ToolTimeline>
       {steps.map((step, index) => step.kind === 'thinking' ? (
@@ -220,7 +228,7 @@ export const ActivityGroup = memo(function ActivityGroup({
           key={step.toolCall.id}
           toolCall={step.toolCall}
           hasLaterStep={index < steps.length - 1}
-          defaultExpanded={Boolean(soleToolCall)}
+          defaultExpanded={soleStepOpensWithDetail}
           {...rowBaseProps}
         />
       ))}
@@ -337,8 +345,11 @@ export const ActivityGroup = memo(function ActivityGroup({
       >
         {/*
           Quiet borderless Codex-style work disclosure line:
-          - While running: subtle horizontal shimmer on the active step (`Thinking`,
-            `Read foo.ts`, `Run bun test`) + compact duration.
+          - While running and folded: subtle horizontal shimmer on the active
+            step (`Thinking`, `Read foo.ts`, `Run bun test`) + compact duration.
+          - While running and open: the rows below carry the live state, so the
+            header shimmers on the run's own summary instead of repeating the
+            step the last row already names.
           - When settled: low-contrast muted summary (`Read 2 files, ran a command`)
             + duration, brightening smoothly on hover. Zero glass card or red ring.
         */}
@@ -350,7 +361,7 @@ export const ActivityGroup = memo(function ActivityGroup({
           title={summaryText}
           className="codex-work-row group/activity inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] py-0.5 text-left text-[13px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
         >
-          {showsProgress && liveStep ? (
+          {collapsed && showsProgress && liveStep ? (
             <span
               data-activity-summary=""
               data-activity-live-label="true"
@@ -368,7 +379,9 @@ export const ActivityGroup = memo(function ActivityGroup({
               data-activity-summary=""
               className="inline-flex min-w-0 items-baseline gap-1.5 truncate text-[var(--color-text-tertiary)] transition-colors group-hover/activity:text-[var(--color-text-primary)]"
             >
-              <span className="shrink-0">{soleStepLabel.action}</span>
+              <span className={`shrink-0 ${showsProgress ? 'codex-shimmer-text font-medium' : ''}`}>
+                {soleStepLabel.action}
+              </span>
               {soleStepLabel.detail ? (
                 <span className="min-w-0 truncate font-mono text-[12px]">{soleStepLabel.detail}</span>
               ) : null}
@@ -376,7 +389,11 @@ export const ActivityGroup = memo(function ActivityGroup({
           ) : (
             <span
               data-activity-summary=""
-              className="min-w-0 truncate text-[var(--color-text-tertiary)] transition-colors group-hover/activity:text-[var(--color-text-primary)]"
+              className={`min-w-0 truncate ${
+                showsProgress
+                  ? 'codex-shimmer-text font-medium'
+                  : 'text-[var(--color-text-tertiary)] transition-colors group-hover/activity:text-[var(--color-text-primary)]'
+              }`}
             >
               {summaryText}
             </span>

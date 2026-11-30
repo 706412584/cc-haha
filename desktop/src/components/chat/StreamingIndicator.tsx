@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { LoaderCircle, RefreshCw } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { useChatStore } from '../../stores/chatStore'
@@ -238,8 +238,20 @@ export function StreamingIndicator() {
       data-testid="turn-status-indicator"
       role="status"
       aria-live="polite"
-      className="flex min-h-6 w-fit max-w-full items-center gap-1.5 py-0.5 text-[13px] text-[var(--color-text-tertiary)]"
+      // Bare line, not a pill: it sits at the end of the live turn, and a
+      // bordered chip here would read as a second, competing status object.
+      // The ring and the rule are what make it read as "still working" at a
+      // glance.
+      className="flex min-h-6 w-fit max-w-full items-center gap-1.5 border-b border-[var(--color-info-container)] py-0.5 text-[13px] text-[var(--color-text-secondary)]"
     >
+      <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center">
+        <LoaderCircle
+          size={14}
+          strokeWidth={1.75}
+          aria-hidden="true"
+          className="shrink-0 text-[var(--color-info)] motion-safe:animate-spin"
+        />
+      </span>
       <span className="codex-shimmer-text min-w-0 truncate font-medium">{verb}...</span>
       {elapsedSeconds > 0 && (
         <span className={STATUS_META_CLASS}>{formatDurationSeconds(elapsedSeconds, t)}</span>

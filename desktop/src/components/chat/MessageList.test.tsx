@@ -2938,6 +2938,77 @@ describe('MessageList nested tool calls', () => {
     expect(group.querySelector('.codex-shimmer-text')).toBeNull()
   })
 
+  it('plays a live run open onto its rows, and folds it once the turn goes idle', () => {
+    render(<MessageList sessionId={ACTIVE_TAB} />)
+
+    const store = useChatStore.getState()
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'content_start',
+        blockType: 'tool_use',
+        toolName: 'Bash',
+        toolUseId: 'bash-open-1',
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_use_complete',
+        toolName: 'Bash',
+        toolUseId: 'bash-open-1',
+        input: { command: 'git status --short' },
+      })
+    })
+
+    // The reader watches the work without a click: the call is on screen.
+    const group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(group.querySelector('[data-tool-use-id="bash-open-1"]')).not.toBeNull()
+
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, { type: 'status', state: 'idle' })
+    })
+
+    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('false')
+  })
+
+  it('keeps the turn status line under a tool group whose last call has resolved', () => {
+    render(<MessageList sessionId={ACTIVE_TAB} />)
+
+    const store = useChatStore.getState()
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'content_start',
+        blockType: 'tool_use',
+        toolName: 'Bash',
+        toolUseId: 'bash-gap-1',
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_use_complete',
+        toolName: 'Bash',
+        toolUseId: 'bash-gap-1',
+        input: { command: 'git status --short' },
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_result',
+        toolUseId: 'bash-gap-1',
+        content: '',
+        isError: false,
+      })
+    })
+
+    // The lull between one call resolving and the model's next output. The
+    // group has nothing live to shimmer, so this line is the only sign that
+    // the turn is still running.
+    const group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-running')).toBe('false')
+    expect(group.querySelector('[data-activity-live-label="true"]')).toBeNull()
+    expect(screen.getByTestId('turn-status-indicator')).toBeTruthy()
+
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, { type: 'status', state: 'idle' })
+    })
+
+    expect(screen.queryByTestId('turn-status-indicator')).toBeNull()
+  })
+
   it('suppresses red error chrome and failed badges for self-recovered tool errors in a settled turn', () => {
     useChatStore.setState({
       sessions: {
@@ -3432,10 +3503,10 @@ describe('MessageList nested tool calls', () => {
 
     render(<MessageList />)
 
-    // Live activity runs default collapsed; open the run first, then opt into
-    // one row's detail and verify that choice survives the next server update.
+    // A live run plays open; opt into one row's detail and verify that choice
+    // survives the next server update.
     const group = screen.getByTestId('activity-group')
-    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    expect(group.getAttribute('data-expanded')).toBe('true')
     expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(0)
     fireEvent.click(group.querySelector('[data-tool-use-id="bash-1"] [data-chat-disclosure="true"]')!)
     expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(1)
@@ -3533,7 +3604,9 @@ describe('MessageList nested tool calls', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('bun test memory.test.ts')).toBeTruthy()
+      // The live run plays open, so the command is on its row as well as in
+      // the header.
+      expect(screen.getAllByText('bun test memory.test.ts').length).toBeGreaterThan(0)
     })
     expect(screen.queryByText('project-notes.md')).toBeNull()
   })
@@ -5157,10 +5230,6 @@ describe('MessageList nested tool calls', () => {
     })
 
     const { container } = render(<MessageList />)
-    const disclosure = container.querySelector<HTMLButtonElement>('[data-testid="activity-group"] [data-chat-disclosure="true"]')
-    if (disclosure) {
-      fireEvent.click(disclosure)
-    }
     const scroller = container.querySelector('.overflow-y-auto') as HTMLDivElement
     let scrollTop = 552
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })

@@ -94,6 +94,8 @@ export function GeneralSettings() {
     setEffort,
     thinkingEnabled,
     setThinkingEnabled,
+    thinkingAutoCollapse,
+    setThinkingAutoCollapse,
     fastMode,
     setFastMode,
     workflowKeywordTriggerEnabled,
@@ -1125,6 +1127,14 @@ export function GeneralSettings() {
             help={<SettingsHelpTopic topic="thinking" />}
             checked={thinkingEnabled}
             onChange={(enabled) => void setThinkingEnabled(enabled)}
+          />
+          {/* Off keeps a finished thought open: the "thinking expanded by
+              default" switch. The v0.8.0 merge dropped this row while the
+              store, persistence and translations stayed. */}
+          <SettingsSwitchRow
+            title={t('settings.general.thinkingAutoCollapse')}
+            checked={thinkingAutoCollapse}
+            onChange={(enabled) => void setThinkingAutoCollapse(enabled)}
           />
           <SettingsSwitchRow
             title={t('settings.general.fastModeTitle')}

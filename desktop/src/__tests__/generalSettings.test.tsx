@@ -1476,6 +1476,31 @@ describe('Settings > General tab', () => {
     expect(useSettingsStore.getState().setThinkingEnabled).toHaveBeenCalledWith(false)
   })
 
+  it('keeps the thinking auto-collapse switch that turns into "thinking expanded by default"', async () => {
+    // The v0.8.0 merge dropped this row while its store, persistence and
+    // translations stayed, so the setting could no longer be reached.
+    const updateUser = vi.spyOn(settingsApi, 'updateUser').mockResolvedValue({ ok: true })
+    useSettingsStore.setState({ thinkingAutoCollapse: true })
+
+    try {
+      render(<Settings />)
+
+      fireEvent.click(screen.getByText('General'))
+
+      const toggle = screen.getByRole('switch', { name: 'Auto-collapse thinking blocks' })
+      expect(toggle).toBeChecked()
+
+      await act(async () => {
+        fireEvent.click(toggle)
+      })
+      expect(toggle).not.toBeChecked()
+      expect(updateUser).toHaveBeenLastCalledWith({ thinkingAutoCollapse: false })
+      expect(useSettingsStore.getState().thinkingAutoCollapse).toBe(false)
+    } finally {
+      updateUser.mockRestore()
+    }
+  })
+
   it('sets the new-session effort through the current model capability profile', async () => {
     useSettingsStore.setState({
       currentModel: {

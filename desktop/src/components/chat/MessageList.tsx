@@ -3263,21 +3263,18 @@ export function MessageList({
     [renderItems, hasTrailingStreamingItem],
   )
   const streamingRailPosition = trailingStreamingRailPosition(turnRailPositions)
-  const tailRenderItem = renderItems[renderItems.length - 1]
-  const hasLiveActivityStrip =
-    chatState !== 'idle' &&
-    !hasTrailingStreamingItem &&
-    tailRenderItem?.kind === 'tool_group' &&
-    !(tailRenderItem.toolCalls.length > 0 && tailRenderItem.toolCalls.every((toolCall) => toolCall.toolName === 'Agent'))
-  // Keep one calm live indicator: when the tail activity group already renders
-  // its live shimmer strip, don't stack a second competing status line beneath it.
+  // The rail is the progress indicator: whichever segment the turn is currently
+  // working in carries the running state, so it sits next to the work it
+  // describes instead of in a separate strip somewhere else on screen.
+  // (fork: upstream #2049 dropped this line whenever the tail was a tool group,
+  // on the assumption that the group shimmers instead. A group whose last call
+  // has resolved shows nothing while the model is between steps, so the turn
+  // looked idle there.)
   const showsTurnStatusLine = hasApiRetry
     || hasStreamingFallback
     || isPreparingTurn
-    || (!hasLiveActivityStrip && (
-      chatState === 'tool_executing' ||
-      (chatState === 'thinking' && !activeThinkingId)
-    ))
+    || chatState === 'tool_executing'
+    || (chatState === 'thinking' && !activeThinkingId)
   const renderItemKeys = useMemo(
     () => buildUniqueRenderItemKeys(renderItems),
     [renderItems],
