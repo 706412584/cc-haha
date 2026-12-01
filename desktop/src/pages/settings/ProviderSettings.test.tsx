@@ -1380,6 +1380,49 @@ describe('provider custom request headers editor', () => {
     vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
   })
 
+  // The editor starts collapsed, so a test that reads or types into the textarea opens it first.
+  const headersToggle = (dialog: ReturnType<typeof within>) => dialog.getByRole('button', { name: /Custom request headers/ })
+  const openHeadersEditor = (dialog: ReturnType<typeof within>) => {
+    fireEvent.click(headersToggle(dialog))
+    return dialog.getByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+  }
+
+  it('keeps the headers editor collapsed until asked for', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const toggle = headersToggle(dialog)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('None set')
+    expect(dialog.queryByRole('textbox', { name: 'Custom request headers' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(dialog.getByRole('textbox', { name: 'Custom request headers' })).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(dialog.queryByRole('textbox', { name: 'Custom request headers' })).not.toBeInTheDocument()
+  })
+
+  it('counts the saved headers on the collapsed summary', async () => {
+    const twoHeaders: SavedProvider = { ...otherProvider, id: 'two-headers', customHeaders: 'X-A: 1\n\nX-B: 2' }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, twoHeaders], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const first = await openEdit(activeProvider.id)
+    expect(headersToggle(first.dialog)).toHaveTextContent('1 set')
+    fireEvent.click(first.dialog.getByRole('button', { name: 'Cancel' }))
+
+    const second = await openEdit(twoHeaders.id)
+    expect(headersToggle(second.dialog)).toHaveTextContent('2 set')
+  })
+
   it('renders an empty textarea for a fresh custom provider', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
@@ -1389,7 +1432,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     expect(textarea.value).toBe('')
   })
 
@@ -1402,7 +1445,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     fireEvent.change(textarea, {
       target: { value: 'User-Agent: claude-cli/2.1.288 (external, cli)\nX-Client-Name: Claude Code' },
     })
@@ -1421,7 +1464,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     fireEvent.change(textarea, { target: { value: 'X-Test: yes' } })
     let settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Test: yes')
@@ -1444,11 +1487,10 @@ describe('provider custom request headers editor', () => {
   const openEdit = async (id: string) => {
     fireEvent.click(within(await screen.findByTestId(`provider-${id}`)).getByRole('button', { name: 'Edit' }))
     const dialog = within(screen.getByRole('dialog'))
-    const textarea = dialog.getByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
     const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
     // Merging the shared settings is async: wait for it before reading the result.
     await waitFor(() => expect(settingsJson.value).not.toBe(''))
-    return { dialog, textarea, settingsJson }
+    return { dialog, settingsJson }
   }
 
   it('keeps the textarea empty for a new provider instead of the default provider\'s headers', async () => {
@@ -1463,9 +1505,9 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
     const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
     await waitFor(() => expect(settingsJson.value).not.toBe(''))
+    const textarea = openHeadersEditor(dialog)
     expect(textarea.value).toBe('')
     expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
   })
@@ -1477,7 +1519,8 @@ describe('provider custom request headers editor', () => {
     const updateSettings = vi.spyOn(providersApi, 'updateSettings').mockResolvedValue({ ok: true })
     render(<ProviderSettings />)
 
-    const { dialog, textarea, settingsJson } = await openEdit(otherProvider.id)
+    const { dialog, settingsJson } = await openEdit(otherProvider.id)
+    const textarea = openHeadersEditor(dialog)
     expect(textarea.value).toBe('')
     expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
 
@@ -1494,7 +1537,7 @@ describe('provider custom request headers editor', () => {
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
     render(<ProviderSettings />)
 
-    const { textarea } = await openEdit(provider.id)
+    const textarea = openHeadersEditor((await openEdit(provider.id)).dialog)
     expect(textarea.value).toBe(ownHeaders)
   })
 
@@ -1507,7 +1550,7 @@ describe('provider custom request headers editor', () => {
     })
     render(<ProviderSettings />)
 
-    const { textarea } = await openEdit(otherProvider.id)
+    const textarea = openHeadersEditor((await openEdit(otherProvider.id)).dialog)
     expect(textarea.value).toBe(activeHeaders)
   })
 })

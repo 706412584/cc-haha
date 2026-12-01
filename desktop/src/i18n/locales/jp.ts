@@ -2014,6 +2014,8 @@ export const jp: Record<TranslationKey, string> = {
   'settings.providers.customHeaders': 'カスタムリクエストヘッダー',
   'settings.providers.customHeadersPlaceholder': 'User-Agent: claude-cli/2.1.288 (external, cli)\nX-Client-Name: Claude Code',
   'settings.providers.customHeadersHint': 'このプロバイダーにのみ適用されます。1 行に 1 つの `Name: Value`。ANTHROPIC_CUSTOM_HEADERS として送信されます。User-Agent の上書きや、アップストリームが要求する任意のヘッダーの追加が可能です。',
+  'settings.providers.customHeadersNone': '未設定',
+  'settings.providers.customHeadersCount': '{count} 件のヘッダーを設定済み',
   'settings.providers.settingsJsonDesc': '~/.claude/cc-haha/settings.json — 現在のデフォルトプロバイダーが使う共有ファイルです。保存時に直接書き込まれます。env 内の URL・キー・モデル・ヘッダーはデフォルトプロバイダーにのみ適用されます。',
   'settings.providers.settingsJsonInactiveDesc': 'プレビューのみ：このプロバイダーをデフォルトにしたときの ~/.claude/cc-haha/settings.json です。保存してもこのファイルには書き込まれず、現在のデフォルトも変わりません。',
   'settings.providers.jsonError': 'JSON 構文エラー: {error}',

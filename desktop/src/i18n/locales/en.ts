@@ -1981,6 +1981,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.providers.customHeaders': 'Custom request headers',
   'settings.providers.customHeadersPlaceholder': 'User-Agent: claude-cli/2.1.288 (external, cli)\nX-Client-Name: Claude Code',
   'settings.providers.customHeadersHint': 'Applies to this provider only. One `Name: Value` per line, sent as ANTHROPIC_CUSTOM_HEADERS. Overrides User-Agent and adds any header the upstream requires.',
+  'settings.providers.customHeadersNone': 'None set',
+  'settings.providers.customHeadersCount': '{count} set',
   'settings.providers.settingsJsonDesc': '~/.claude/cc-haha/settings.json — the shared file used by the current default provider, written on save. The URL, key, models and headers under env apply to the default provider only.',
   'settings.providers.settingsJsonInactiveDesc': 'Preview only: ~/.claude/cc-haha/settings.json as it will be once this provider is the default. Saving does not write this file or change the current default.',
   'settings.providers.jsonError': 'JSON syntax error: {error}',

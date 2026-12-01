@@ -1641,6 +1641,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     apiKey: provider?.imageGeneration?.apiKey ?? '',
   })
   const [showContextSettings, setShowContextSettings] = useState(false)
+  const [showCustomHeaders, setShowCustomHeaders] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [credentialRequired, setCredentialRequired] = useState(false)
@@ -1843,6 +1844,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   // instead (see the merge below). On save we ALSO submit that value to the
   // provider record so a non-default provider persists it too.
   const customHeadersValue = useMemo(() => readCustomHeadersFromSettingsJson(settingsJson), [settingsJson])
+  // Same shape the server parses (parseCustomHeaderLines): a line counts when it has a colon.
+  const customHeaderCount = customHeadersValue.split(/\r?\n/).filter((line) => line.trim().includes(':')).length
   const regionalEndpointItems = (selectedPreset.regionalEndpoints ?? []).map((endpoint) => ({
     value: endpoint.baseUrl,
     label: endpoint.region === 'cn_zh'
@@ -2762,21 +2765,47 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
 
         {/* Custom headers editor: a small convenience textarea that reads/writes
             env.ANTHROPIC_CUSTOM_HEADERS inside the settings JSON. Lets users
-            override User-Agent and other headers without editing JSON directly. */}
-        {!browserMode && <div>
-          <span className={cx(FORM_SECTION_LABEL, 'mb-2')}>{t('settings.providers.customHeaders')}</span>
-          <textarea
-            aria-label={t('settings.providers.customHeaders')}
-            value={customHeadersValue}
-            onChange={(e) => {
-              setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
-            }}
-            placeholder={t('settings.providers.customHeadersPlaceholder')}
-            rows={3}
-            spellCheck={false}
-            className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
-          />
-          <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
+            override User-Agent and other headers without editing JSON directly.
+            Collapsed by default — most providers need none — with the count on
+            the header so a saved set stays visible. */}
+        {!browserMode && <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+          <button
+            type="button"
+            onClick={() => setShowCustomHeaders((visible) => !visible)}
+            className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:shadow-[var(--shadow-focus-ring)]"
+            aria-expanded={showCustomHeaders}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-medium text-[var(--color-text-primary)]">
+                {t('settings.providers.customHeaders')}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-[var(--color-text-secondary)]">
+                {customHeaderCount > 0
+                  ? t('settings.providers.customHeadersCount', { count: customHeaderCount })
+                  : t('settings.providers.customHeadersNone')}
+              </span>
+            </span>
+            {showCustomHeaders
+              ? <ChevronUp size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+              : <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />}
+          </button>
+
+          {showCustomHeaders && (
+            <div className="border-t border-[var(--color-border)] px-4 pb-4 pt-3">
+              <textarea
+                aria-label={t('settings.providers.customHeaders')}
+                value={customHeadersValue}
+                onChange={(e) => {
+                  setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
+                }}
+                placeholder={t('settings.providers.customHeadersPlaceholder')}
+                rows={3}
+                spellCheck={false}
+                className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
+              />
+              <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
+            </div>
+          )}
         </div>}
 
         {/* Settings JSON stays on the trusted desktop. */}
