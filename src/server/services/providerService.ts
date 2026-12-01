@@ -94,7 +94,7 @@ import {
   resolveProviderApiKey,
 } from './providerRuntimeEnv.js'
 import { resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
-import { applyUpstreamHeaders, parseCustomHeaderLines, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
+import { applyUpstreamHeaders, parseCustomHeaderLines, probeClientHeaders, probeSystemBlocks, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
 import {
   getNetworkProxyFetchOptions,
   loadNetworkSettings,
@@ -1177,10 +1177,11 @@ export class ProviderService {
     // would. Keeps the probe honest without accepting rule data over HTTP.
     const presetId = input.presetId ?? ''
     const modelApiFormats = presetId ? getPresetModelApiFormats(presetId) : []
-    // The user's own headers win over the preset's: they typed them for this
-    // endpoint, and a case-insensitive replace avoids sending one header twice.
+    // The CLI's own identity underneath, then the preset's headers, then the
+    // user's: each is more specific to this endpoint than the one before it,
+    // and a case-insensitive replace avoids sending one header twice.
     const declaredHeaders = applyUpstreamHeaders<Record<string, string>>(
-      presetId ? { ...getPresetUpstreamHeaders(presetId) } : {},
+      applyUpstreamHeaders(probeClientHeaders(), presetId ? getPresetUpstreamHeaders(presetId) : {}),
       parseCustomHeaderLines(input.customHeaders),
     )
     const upstreamHeaders = resolveUpstreamHeaders(
@@ -1269,7 +1270,7 @@ export class ProviderService {
     // client identity (agentrouter, xingchiapi) needs the provider's own
     // headers here too. Credentials are written after, so they always win.
     const headers = applyUpstreamHeaders<Record<string, string>>(
-      { Accept: 'application/json' },
+      { Accept: 'application/json', ...probeClientHeaders() },
       resolveUpstreamHeaders(parseCustomHeaderLines(input.customHeaders)),
     )
     if (format === 'anthropic') {
@@ -1348,7 +1349,7 @@ export class ProviderService {
         method: 'POST',
         headers,
         body: serializedBody ?? JSON.stringify(body),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
+        signal: AbortSignal.timeout(CONNECTIVITY_PROBE_TIMEOUT_MS),
         ...proxyOptions,
       })
 
@@ -1375,7 +1376,7 @@ export class ProviderService {
     } catch (err: unknown) {
       const latencyMs = Date.now() - start
       if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Request timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
+        return { success: false, latencyMs, error: `Request timed out (${CONNECTIVITY_PROBE_TIMEOUT_MS / 1000}s)`, modelUsed: modelId }
       }
       return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
     }
@@ -1468,7 +1469,12 @@ export class ProviderService {
           baseHeaders,
         })
       } else {
-        transformedBody = hoistNestedMedia ? hoistToolResultMediaForCompatibility(anthropicReq) : anthropicReq
+        // Sent in Anthropic's own shape, so it needs the client-identifying system
+        // block a real request carries, same as the direct probe above.
+        transformedBody = {
+          ...(hoistNestedMedia ? hoistToolResultMediaForCompatibility(anthropicReq) : anthropicReq),
+          system: probeSystemBlocks(),
+        }
         upstreamUrl = `${normalizeAnthropicBaseUrl(base)}/v1/messages`
         headers = {
           ...applyUpstreamHeaders({}, upstreamHeaders),
@@ -1484,7 +1490,7 @@ export class ProviderService {
         method: 'POST',
         headers,
         body: rawBody ?? JSON.stringify(payload),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
+        signal: AbortSignal.timeout(CONNECTIVITY_PROBE_TIMEOUT_MS),
         ...proxyOptions,
       })
       const response = await post(transformedBody, serializedBody)
@@ -1524,7 +1530,7 @@ export class ProviderService {
     } catch (err: unknown) {
       const latencyMs = Date.now() - start
       if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Proxy pipeline timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
+        return { success: false, latencyMs, error: `Proxy pipeline timed out (${CONNECTIVITY_PROBE_TIMEOUT_MS / 1000}s)`, modelUsed: modelId }
       }
       return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
     }
@@ -1532,6 +1538,14 @@ export class ProviderService {
 }
 
 // ─── Helpers ───────────────────────────────────────────────
+
+/**
+ * A connectivity probe asks for a few tokens; a real completion asks for a
+ * whole turn. So the probe does not get networkSettings' aiRequestTimeoutMs
+ * (the "wait for the first token" budget, default 600s), but the same 15s the
+ * "fetch models" probe allows. Applies to each step of a test on its own.
+ */
+const CONNECTIVITY_PROBE_TIMEOUT_MS = 15_000
 
 /**
  * A connectivity probe is not part of a conversation, but gateways that bind the
@@ -1654,7 +1668,7 @@ async function buildDirectTestRequest(
       'anthropic-version': '2023-06-01',
       ...buildAnthropicAuthHeaders(apiKey, authStrategy),
     },
-    body: { model: modelId, max_tokens: 16, messages: [{ role: 'user', content: prompt }] },
+    body: { model: modelId, max_tokens: 16, system: probeSystemBlocks(), messages: [{ role: 'user', content: prompt }] },
   }
 }
 

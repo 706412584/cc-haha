@@ -1,11 +1,34 @@
 import { describe, expect, test } from 'bun:test'
 
-import { applyUpstreamHeaders, parseCustomHeaderLines, resolveUpstreamHeaders } from './upstreamHeaders.js'
+import { CLAUDE_CODE_SYSPROMPT_PREFIX } from '../../constants/claudeCodeCompatibility.js'
+import {
+  applyUpstreamHeaders,
+  parseCustomHeaderLines,
+  probeClientHeaders,
+  probeSystemBlocks,
+  resolveUpstreamHeaders,
+} from './upstreamHeaders.js'
 
 const OPENCODE_GO_HEADERS = {
   'User-Agent': 'cc-haha/$VERSION',
   'x-opencode-session': '$SESSION_ID',
 }
+
+describe('probe identity', () => {
+  test('names the CLI as the client the way a real request does', () => {
+    // Run through the same resolver the declared headers go through, so a
+    // blocked-name rule cannot silently drop it.
+    const headers = resolveUpstreamHeaders(probeClientHeaders())
+    expect(headers['User-Agent']).toMatch(/^claude-cli\//)
+    expect(headers['x-app']).toBe('cli')
+  })
+
+  test('carries the CLI system prefix but not the billing attribution block', () => {
+    // That block carries a client-verification token the CLI signs per request;
+    // a probe has none and must not invent one.
+    expect(probeSystemBlocks().map(block => block.text)).toEqual([CLAUDE_CODE_SYSPROMPT_PREFIX])
+  })
+})
 
 describe('resolveUpstreamHeaders', () => {
   test('substitutes the session id and version placeholders', () => {

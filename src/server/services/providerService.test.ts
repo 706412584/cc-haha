@@ -6,10 +6,11 @@
  * provider whose real chat works.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { getClaudeCliUserAgent } from '../../utils/userAgent.js'
 import { ProviderService } from './providerService.js'
 
 type FetchCall = { url: string; init: RequestInit | undefined }
@@ -69,7 +70,7 @@ describe('testProviderConfig custom headers', () => {
     expect(headers.get('authorization')).toBe('Bearer sk-test-key-123456')
   })
 
-  test('omits the header entirely when customHeaders is absent or blank', async () => {
+  test('falls back to the CLI identity when customHeaders is absent or blank', async () => {
     stubRejectingFetch()
 
     await new ProviderService().testProviderConfig(probe())
@@ -77,7 +78,9 @@ describe('testProviderConfig custom headers', () => {
 
     expect(calls.length).toBe(2)
     for (const call of calls) {
-      expect(new Headers(call.init?.headers).get('user-agent')).toBeNull()
+      const headers = new Headers(call.init?.headers)
+      expect(headers.get('user-agent')).toBe(getClaudeCliUserAgent())
+      expect(headers.get('x-app')).toBe('cli')
     }
   })
 
@@ -107,5 +110,88 @@ describe('testProviderConfig custom headers', () => {
     const headers = new Headers(calls[0]!.init?.headers)
     expect(headers.get('authorization')).toBe('Bearer sk-test-key-123456')
     expect(headers.get('x-api-key')).toBeNull()
+  })
+})
+
+/**
+ * The probes go straight to the upstream, so as far as the gateway can tell
+ * they are the client. Left without an identity they arrive as `Bun/x.y.z`:
+ * xingchiapi answers 403 `client_not_allowed` (and its OpenAI endpoints
+ * `仅支持编程客户端使用`) to the probe while chat, which the CLI sends, works.
+ * xingchiapi's Claude models go further and check the body: a `claude-cli/`
+ * User-Agent alone is still refused (verified 2026-12-01).
+ */
+describe('testProviderConfig client identity', () => {
+  let timeout: ReturnType<typeof spyOn> | undefined
+
+  afterEach(() => { timeout?.mockRestore(); timeout = undefined })
+
+  test('a preset-declared identity still replaces the default one', async () => {
+    stubRejectingFetch()
+
+    await new ProviderService().testProviderConfig({ ...probe(), presetId: 'opencode-go' })
+
+    expect(new Headers(calls[0]!.init?.headers).get('user-agent')).toMatch(/^cc-haha\//)
+  })
+
+  test('an Anthropic probe names the CLI in its system prompt too', async () => {
+    stubRejectingFetch()
+
+    await new ProviderService().testProviderConfig({
+      ...probe(), baseUrl: 'https://api.xingchiapi.com', modelId: 'claude-opus-5-5', apiFormat: 'anthropic',
+    })
+
+    const body = JSON.parse(calls[0]!.init?.body as string) as { system?: unknown }
+    expect(body.system).toEqual([{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }])
+  })
+
+  test('gives up after 15 seconds rather than the AI request timeout', async () => {
+    // AbortSignal.timeout is real time: fire it at once and let fetch honour it.
+    timeout = spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const controller = new AbortController()
+      controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      return controller.signal
+    })
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      init?.signal?.throwIfAborted()
+      return Response.json({})
+    }) as typeof globalThis.fetch
+
+    const result = await new ProviderService().testProviderConfig(probe())
+
+    expect(timeout).toHaveBeenCalledWith(15_000)
+    expect(result.connectivity).toMatchObject({ success: false, error: 'Request timed out (15s)' })
+  })
+
+  test('the proxy-pipeline step gets the same 15 seconds', async () => {
+    timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(new AbortController().signal)
+    let served = 0
+    globalThis.fetch = (async () => {
+      served += 1
+      return served === 1
+        ? Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+        : Response.json({ error: { message: 'client rejected' } }, { status: 401 })
+    }) as typeof globalThis.fetch
+
+    const result = await new ProviderService().testProviderConfig(probe())
+
+    expect(result.proxy?.success).toBe(false)
+    expect(timeout.mock.calls.map(call => call[0])).toEqual([15_000, 15_000])
+  })
+})
+
+describe('fetchUpstreamModels client identity', () => {
+  test('presents the CLI as the client when the provider declares no headers', async () => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push({ url, init })
+      return Response.json({ data: [] })
+    }) as typeof globalThis.fetch
+
+    await new ProviderService().fetchUpstreamModels({ baseUrl: 'https://agentrouter.org', apiKey: 'sk-test-key-123456' })
+
+    const headers = new Headers(calls[0]!.init?.headers)
+    expect(headers.get('user-agent')).toBe(getClaudeCliUserAgent())
+    expect(headers.get('x-app')).toBe('cli')
   })
 })

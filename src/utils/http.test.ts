@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { CLAUDE_CODE_COMPAT_VERSION } from '../constants/claudeCodeCompatibility.js'
 import { getMCPUserAgent, getUserAgent } from './http.js'
-import { getClaudeCodeUserAgent } from './userAgent.js'
+import { getClaudeCliUserAgent, getClaudeCodeUserAgent } from './userAgent.js'
 
 const USER_AGENT_ENV_KEYS = [
   'USER_TYPE',
@@ -20,6 +20,17 @@ afterEach(() => {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
+})
+
+describe('getClaudeCliUserAgent', () => {
+  test('is the CLI User-Agent without its per-request suffixes', () => {
+    delete process.env.USER_TYPE
+    delete process.env.CLAUDE_AGENT_SDK_VERSION
+    delete process.env.CLAUDE_AGENT_SDK_CLIENT_APP
+
+    expect(getClaudeCliUserAgent()).toBe(getUserAgent())
+    expect(getClaudeCliUserAgent()).toMatch(/^claude-cli\//)
+  })
 })
 
 describe('getUserAgent', () => {
