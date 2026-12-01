@@ -1716,6 +1716,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         const runtimeModels = applyModel1mSupportMapping(normalizedModels, model1mSupport)
         const existingEnv = (settings.env as Record<string, string>) || {}
         const cleanedEnv = stripProviderSettingsJsonEnv(existingEnv, presetDefaultEnvKeys)
+        // ANTHROPIC_CUSTOM_HEADERS in the shared settings.json is the active
+        // provider's. Only that provider's form may carry it over: in any other
+        // form it fills the headers textarea as if it were that provider's, and
+        // saving copies it there.
+        if (!writesManagedSettings) delete cleanedEnv.ANTHROPIC_CUSTOM_HEADERS
         const mergedEnv: Record<string, unknown> = {
           ...cleanedEnv,
           ...omitAuthEnv(selectedPreset.defaultEnv),
@@ -1833,9 +1838,10 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     ? settingsJson
     : maskSettingsJsonSecrets(settingsJson)
   // Single source of truth: the textarea reads/writes ANTHROPIC_CUSTOM_HEADERS
-  // inside settingsJson. On save we ALSO submit that value to the provider
-  // record so a non-default provider persists it too (the shared settings.json
-  // only reflects the active provider).
+  // inside settingsJson. For the active provider that value is the shared
+  // settings.json's; any other provider's form is seeded from its own record
+  // instead (see the merge below). On save we ALSO submit that value to the
+  // provider record so a non-default provider persists it too.
   const customHeadersValue = useMemo(() => readCustomHeadersFromSettingsJson(settingsJson), [settingsJson])
   const regionalEndpointItems = (selectedPreset.regionalEndpoints ?? []).map((endpoint) => ({
     value: endpoint.baseUrl,

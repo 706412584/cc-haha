@@ -1431,7 +1431,27 @@ describe('provider custom request headers editor', () => {
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
   })
 
-  it('reflects an existing ANTHROPIC_CUSTOM_HEADERS from the settings JSON', async () => {
+  // The shared settings.json describes the default provider only.
+  const activeHeaders = 'user-agent: codex_cli_rs/0.20.0 (external; cli)'
+  const activeProvider: SavedProvider = {
+    ...savedProviders[0]!, id: 'active-with-headers', customHeaders: activeHeaders,
+  }
+  const otherProvider: SavedProvider = { ...savedProviders[1]!, id: 'other-without-headers' }
+  const activeSettings = {
+    providerEnvOwner: activeProvider.id,
+    env: { ANTHROPIC_CUSTOM_HEADERS: activeHeaders },
+  }
+  const openEdit = async (id: string) => {
+    fireEvent.click(within(await screen.findByTestId(`provider-${id}`)).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    const textarea = dialog.getByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    // Merging the shared settings is async: wait for it before reading the result.
+    await waitFor(() => expect(settingsJson.value).not.toBe(''))
+    return { dialog, textarea, settingsJson }
+  }
+
+  it('keeps the textarea empty for a new provider instead of the default provider\'s headers', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
       skipWebFetchPreflight: true,
@@ -1444,7 +1464,51 @@ describe('provider custom request headers editor', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
     const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
-    await waitFor(() => expect(textarea.value).toBe('User-Agent: pre-existing/1.0'))
+    const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    await waitFor(() => expect(settingsJson.value).not.toBe(''))
+    expect(textarea.value).toBe('')
+    expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
+  })
+
+  it('shows no headers for a non-default provider without its own, and does not save the default provider\'s', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, otherProvider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    const update = vi.spyOn(providersApi, 'update').mockResolvedValue({ provider: otherProvider })
+    const updateSettings = vi.spyOn(providersApi, 'updateSettings').mockResolvedValue({ ok: true })
+    render(<ProviderSettings />)
+
+    const { dialog, textarea, settingsJson } = await openEdit(otherProvider.id)
+    expect(textarea.value).toBe('')
+    expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
+
+    // Saving the form untouched must not copy the default provider's headers onto this one.
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(otherProvider.id, expect.objectContaining({ customHeaders: null })))
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('shows a non-default provider\'s own headers, not the default provider\'s', async () => {
+    const ownHeaders = 'X-Client: other'
+    const provider: SavedProvider = { ...otherProvider, customHeaders: ownHeaders }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, provider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const { textarea } = await openEdit(provider.id)
+    expect(textarea.value).toBe(ownHeaders)
+  })
+
+  it('still shows headers that only the shared settings hold for the default provider', async () => {
+    // A default provider saved before v0.9.1 keeps its headers in settings.json alone.
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [otherProvider], activeId: otherProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
+      providerEnvOwner: otherProvider.id,
+      env: { ANTHROPIC_CUSTOM_HEADERS: activeHeaders },
+    })
+    render(<ProviderSettings />)
+
+    const { textarea } = await openEdit(otherProvider.id)
+    expect(textarea.value).toBe(activeHeaders)
   })
 })
 
