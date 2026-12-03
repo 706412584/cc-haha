@@ -5151,6 +5151,7 @@ export const kr: Record<TranslationKey, string> = {
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': '사고 중',
+  'serverVerb.Switching model': '모델 전환 중',
   'serverVerb.Compacting conversation': '컨텍스트 압축 중',
   'serverVerb.Running': '실행 중',
   'serverVerb.Working': '작업 중',

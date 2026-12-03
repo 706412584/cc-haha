@@ -1642,6 +1642,12 @@ async function handleUserMessage(
   // it runs against the current provider/model. Placed after the synchronous
   // admission/activity setup above so message() observers see the admitted turn
   // immediately.
+  if (runtimeConfigHandlerPromises.has(sessionId) || runtimeTransitionPromises.has(sessionId)) {
+    // A model switch is mid-flight: stopping the old CLI, relaunching, waiting
+    // for the SDK. That takes 20-60s with no other output, which reads as a
+    // hang. Name the wait so the spinner says what it is actually doing.
+    sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Switching model' })
+  }
   await waitForRuntimeConfigHandlers(sessionId)
   if (activeTurn.stopped || activeTurn.cancelled) {
     clearActiveUserTurn(sessionId, activeTurn)
@@ -1700,7 +1706,7 @@ async function handleUserMessage(
       return
     }
     if (initialRuntimeTransition.waited) {
-      sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Thinking' })
+      sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Switching model' })
     }
 
     // Track and emit the first placeholder title before CLI startup/streaming.
@@ -1781,7 +1787,7 @@ async function handleUserMessage(
       !activeTurn.cancelled
     ) {
       if (startupRuntimeTransition.waited) {
-        sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Thinking' })
+        sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Switching model' })
       }
     } else {
       releaseUserTurnWithoutResult(sessionId, activeTurn)
@@ -3724,7 +3730,12 @@ async function restartSessionWithRuntimeConfig(
     runtimeExitFailedSessions.delete(sessionId)
 
     broadcastAppliedRuntimeConfig(sessionId)
-    sendMessage(ws, { type: 'status', state: 'idle' })
+    // Broadcast, not just the requesting socket: a renderer that reconnected
+    // (1005/1006) while the old CLI was being stopped otherwise never sees the
+    // idle boundary and keeps its spinner on "Thinking" forever — exactly the
+    // "stop → switch model → continue hangs" report. sendToSession is a no-op
+    // when nobody is connected, which is fine: a later connect resyncs state.
+    sendToSession(sessionId, { type: 'status', state: 'idle' })
     console.log(`[WS] Restarted CLI for ${sessionId} with runtime override`)
     return true
   } catch (err) {
@@ -3737,7 +3748,7 @@ async function restartSessionWithRuntimeConfig(
       details: { runtimeOverride: runtimeOverrides.get(sessionId), error: err },
     })
     console.error(`[WS] Failed to restart CLI for ${sessionId} after runtime override: ${errMsg}`)
-    sendMessage(ws, {
+    sendToSession(sessionId, {
       type: 'error',
       message: await buildSessionStartupDiagnosticMessage(
         sessionId,
@@ -3745,7 +3756,7 @@ async function restartSessionWithRuntimeConfig(
       ),
       code: 'CLI_RESTART_FAILED',
     })
-    sendMessage(ws, { type: 'status', state: 'idle' })
+    sendToSession(sessionId, { type: 'status', state: 'idle' })
     return false
   } finally {
     // A disconnect watcher was bound to the replaced runtime's output.

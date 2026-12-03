@@ -5152,6 +5152,7 @@ export const zh: Record<TranslationKey, string> = {
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': '思考中',
+  'serverVerb.Switching model': '正在切換模型',
   'serverVerb.Compacting conversation': '正在壓縮上下文',
   'serverVerb.Running': '執行中',
   'serverVerb.Working': '處理中',

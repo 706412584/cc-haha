@@ -5177,6 +5177,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': 'Thinking',
+  'serverVerb.Switching model': 'Switching model',
   'serverVerb.Compacting conversation': 'Compacting context',
   'serverVerb.Running': 'Running',
   'serverVerb.Working': 'Working',

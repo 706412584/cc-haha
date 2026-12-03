@@ -5154,6 +5154,7 @@ export const jp: Record<TranslationKey, string> = {
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': '思考中',
+  'serverVerb.Switching model': 'モデルを切り替え中',
   'serverVerb.Compacting conversation': 'コンテキストを圧縮中',
   'serverVerb.Running': '実行中',
   'serverVerb.Working': '作業中',
