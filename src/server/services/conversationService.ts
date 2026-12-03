@@ -399,6 +399,15 @@ type SessionProcess = {
   claudeFastModeEligible?: boolean
   providerConfigFingerprint?: string
   providerAuth?: { baseUrl: string; apiKey: string; authToken: string }
+  /**
+   * The provider's `customHeaders` text this process was spawned with, as the
+   * env-var string (`ANTHROPIC_CUSTOM_HEADERS`). Compared before every user
+   * turn so a saved edit reaches the running CLI via
+   * `update_environment_variables` — same mechanism as the credential refresh
+   * above. `''` means "no custom headers" and an edit that adds some is still
+   * a change.
+   */
+  providerCustomHeaders?: string
   networkRoutingFingerprint: string
   networkDerivedFirstTokenTimeout: boolean
   networkDerivedStreamMaxDuration: boolean
@@ -1262,6 +1271,7 @@ export class ConversationService {
           apiKey: childEnv.ANTHROPIC_API_KEY ?? '',
           authToken: childEnv.ANTHROPIC_AUTH_TOKEN ?? '',
         },
+        providerCustomHeaders: childEnv.ANTHROPIC_CUSTOM_HEADERS ?? '',
       }),
       networkRoutingFingerprint: networkRoutingFingerprint(networkSettings, childEnv),
       networkDerivedFirstTokenTimeout: networkRuntimeMetadata.firstTokenTimeoutDerived,
@@ -1917,12 +1927,25 @@ export class ConversationService {
     if ((env.ANTHROPIC_BASE_URL ?? '') !== session.providerAuth.baseUrl) return true
     const apiKey = env.ANTHROPIC_API_KEY ?? ''
     const authToken = env.ANTHROPIC_AUTH_TOKEN ?? ''
-    if (apiKey === session.providerAuth.apiKey && authToken === session.providerAuth.authToken) return true
+    // Custom headers ride along: the CLI rebuilds its API client per request
+    // from process.env, so pushing the new value is all it takes for the next
+    // model request to carry the updated identity. '' clears the old set —
+    // the CLI's header parser treats an empty env var as no headers.
+    const customHeaders = env.ANTHROPIC_CUSTOM_HEADERS ?? ''
+    const headersChanged = customHeaders !== (session.providerCustomHeaders ?? '')
+    if (apiKey === session.providerAuth.apiKey && authToken === session.providerAuth.authToken && !headersChanged) return true
     const sent = this.sendSdkMessage(sessionId, {
       type: 'update_environment_variables',
-      variables: { ANTHROPIC_API_KEY: apiKey, ANTHROPIC_AUTH_TOKEN: authToken },
+      variables: {
+        ANTHROPIC_API_KEY: apiKey,
+        ANTHROPIC_AUTH_TOKEN: authToken,
+        ...(headersChanged ? { ANTHROPIC_CUSTOM_HEADERS: customHeaders } : {}),
+      },
     })
-    if (sent) session.providerAuth = { ...session.providerAuth, apiKey, authToken }
+    if (sent) {
+      session.providerAuth = { ...session.providerAuth, apiKey, authToken }
+      if (headersChanged) session.providerCustomHeaders = customHeaders
+    }
     return sent
   }
 

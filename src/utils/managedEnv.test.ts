@@ -14,6 +14,7 @@ const originalEnv = {
   CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
   CC_HAHA_LOCAL_ACCESS_TOKEN: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
   ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+  ANTHROPIC_CUSTOM_HEADERS: process.env.ANTHROPIC_CUSTOM_HEADERS,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
   ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
   ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
@@ -49,6 +50,7 @@ describe('managedEnv', () => {
     process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
     delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
     delete process.env.ANTHROPIC_BASE_URL
+    delete process.env.ANTHROPIC_CUSTOM_HEADERS
     delete process.env.ANTHROPIC_API_KEY
     delete process.env.ANTHROPIC_AUTH_TOKEN
     delete process.env.ANTHROPIC_MODEL
@@ -72,6 +74,7 @@ describe('managedEnv', () => {
     restoreEnv('CC_HAHA_AGENT_TEAMS_DEFAULT')
     restoreEnv('CLAUDE_CODE_ENTRYPOINT')
     restoreEnv('ANTHROPIC_BASE_URL')
+    restoreEnv('ANTHROPIC_CUSTOM_HEADERS')
     restoreEnv('ANTHROPIC_API_KEY')
     restoreEnv('ANTHROPIC_AUTH_TOKEN')
     restoreEnv('ANTHROPIC_MODEL')
@@ -167,6 +170,25 @@ describe('managedEnv', () => {
     expect(process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS).toBe('96000')
     applyConfigEnvironmentVariables()
     expect(process.env.CC_HAHA_IMAGE_PROTOCOL).toBe('xai_images')
+  })
+
+  test('does not let settings replace host-owned provider custom headers', async () => {
+    // The shared settings.json env mirrors the *active* provider. A session
+    // pinned to another saved provider carries its own ANTHROPIC_CUSTOM_HEADERS
+    // in the spawn env; applying the active provider's stale value here silently
+    // replaced the session's headers (zzzcoding kept rejecting with 403).
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: 'user-agent: stale-active-provider',
+      },
+    })
+    process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
+    process.env.ANTHROPIC_CUSTOM_HEADERS = 'originator: codex_cli_rs'
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
+    applyConfigEnvironmentVariables()
+    expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
   })
 
   test.each(['active', 'previous'])('loads the subagent override only from its matching settings owner %s', async (owner) => {

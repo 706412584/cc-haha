@@ -1553,6 +1553,81 @@ describe('provider custom request headers editor', () => {
     const textarea = openHeadersEditor((await openEdit(otherProvider.id)).dialog)
     expect(textarea.value).toBe(activeHeaders)
   })
+
+  const identitySelect = (dialog: ReturnType<typeof within>) =>
+    dialog.getByRole('combobox', { name: 'Client identity' }) as HTMLSelectElement
+
+  it('fills the Codex client identity template into the headers', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+
+    expect(textarea.value).toContain('originator: codex_cli_rs')
+    expect(textarea.value).toContain('OpenAI-Beta: responses=experimental')
+    expect(textarea.value).toContain('X-Codex-Beta-Features: remote_compaction_v2')
+    expect(textarea.value).toMatch(/session_id: [0-9a-f-]{36}/)
+    const settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
+    expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toContain('originator: codex_cli_rs')
+    // The select now echoes the template it just produced.
+    expect(identitySelect(dialog).value).toBe('codex')
+  })
+
+  it('fills the Claude Code client identity template into the headers', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+
+    expect(textarea.value).toMatch(/^User-Agent: claude-cli\/\S+ \(external, cli\)$/m)
+    expect(textarea.value).toContain('X-Client-Name: Claude Code')
+    expect(identitySelect(dialog).value).toBe('claude-code')
+  })
+
+  it('falls back to Custom once the template text is hand-edited', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+    expect(identitySelect(dialog).value).toBe('claude-code')
+
+    fireEvent.change(textarea, { target: { value: `${textarea.value}\nX-Extra: 1` } })
+    expect(identitySelect(dialog).value).toBe('custom')
+  })
+
+  it('submits the template headers with the save payload', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [otherProvider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    const update = vi.spyOn(providersApi, 'update').mockResolvedValue({ provider: otherProvider })
+    render(<ProviderSettings />)
+
+    const { dialog } = await openEdit(otherProvider.id)
+    openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith(otherProvider.id, expect.objectContaining({
+      customHeaders: expect.stringContaining('originator: codex_cli_rs'),
+    })))
+  })
 })
 
 describe('Google Gemini API format in ProviderSettings', () => {

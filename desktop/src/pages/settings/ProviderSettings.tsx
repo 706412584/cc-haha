@@ -60,7 +60,14 @@ import { ModelBrandIcon, resolveModelBrand } from '@/components/composite/ModelB
 import type { SavedProvider, UpdateProviderInput, ProviderTestResult, ProviderTestStepResult, ModelMapping, Model1mSupport, ApiFormat, ModelApiFormat, ProviderAuthStrategy, ProviderModelInfo, ProviderModelsErrorCode, ProviderProxyMode } from '../../types/provider'
 import { groupProviderModels, providerModelsErrorKey } from '../../lib/providerModels'
 import { resolveModelApiFormat } from '../../../../src/shared/modelApiFormats'
+import {
+  CLAUDE_CODE_IDENTITY_HEADERS,
+  codexIdentityHeaders,
+  detectIdentityTemplate,
+  type IdentityTemplate,
+} from '../../../../src/shared/clientIdentityTemplates'
 import { SegmentedControl } from '../../components/ui/SegmentedControl'
+import { SelectField } from '@/components/ui/SelectField'
 import { isValidHttpProxyUrl } from './shared'
 import { apply1mSupportToContextInput, apply1mSupportToContextInputs, getAutoCompactWindowErrorKey, getModelContextWindowErrorKey, MODEL_SLOTS, parseAutoCompactWindowInput, parseModelContextWindowsInput, type ModelContextInputs, type ModelSlot } from '../../lib/providerModelContext'
 import type { ProviderPreset } from '../../types/providerPreset'
@@ -1846,6 +1853,18 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   const customHeadersValue = useMemo(() => readCustomHeadersFromSettingsJson(settingsJson), [settingsJson])
   // Same shape the server parses (parseCustomHeaderLines): a line counts when it has a colon.
   const customHeaderCount = customHeadersValue.split(/\r?\n/).filter((line) => line.trim().includes(':')).length
+  // Echoes which template (if any) produced the current headers text. Falls
+  // back to "custom" the moment the text is hand-edited away from a template.
+  const identityTemplate: IdentityTemplate = detectIdentityTemplate(customHeadersValue)
+  const handleIdentityTemplateChange = (template: IdentityTemplate) => {
+    if (template === 'custom') return
+    // The Codex session id is generated once per apply and persists with the
+    // provider: gateways fingerprint it per conversation, not per request.
+    const headers = template === 'codex'
+      ? codexIdentityHeaders(crypto.randomUUID())
+      : CLAUDE_CODE_IDENTITY_HEADERS
+    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, headers))
+  }
   const regionalEndpointItems = (selectedPreset.regionalEndpoints ?? []).map((endpoint) => ({
     value: endpoint.baseUrl,
     label: endpoint.region === 'cn_zh'
@@ -2792,6 +2811,18 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
 
           {showCustomHeaders && (
             <div className="border-t border-[var(--color-border)] px-4 pb-4 pt-3">
+              <SelectField
+                label={t('settings.providers.identityTemplate')}
+                value={identityTemplate}
+                onChange={handleIdentityTemplateChange}
+                hint={t('settings.providers.identityTemplateHint')}
+                size="md"
+                options={[
+                  { value: 'custom', label: t('settings.providers.identityTemplateCustom') },
+                  { value: 'claude-code', label: t('settings.providers.identityTemplateClaudeCode') },
+                  { value: 'codex', label: t('settings.providers.identityTemplateCodex') },
+                ]}
+              />
               <textarea
                 aria-label={t('settings.providers.customHeaders')}
                 value={customHeadersValue}
@@ -2801,7 +2832,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                 placeholder={t('settings.providers.customHeadersPlaceholder')}
                 rows={3}
                 spellCheck={false}
-                className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
+                className="mt-2 w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
               />
               <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
             </div>

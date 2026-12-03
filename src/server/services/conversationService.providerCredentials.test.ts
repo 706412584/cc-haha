@@ -36,6 +36,7 @@ async function fixture() {
   const session = {
     providerId: provider.id,
     providerAuth: { baseUrl: provider.baseUrl, apiKey: provider.apiKey, authToken: '' },
+    providerCustomHeaders: '',
     sdkSocket: { send(line: string) { sent.push(JSON.parse(line)) } },
     pendingOutbound: [],
   }
@@ -104,6 +105,88 @@ test('CLI environment update replaces the rejected credential in the next real S
     const refreshedClient = await getAnthropicClient({ maxRetries: 0, model: 'fixture' })
     expect((await refreshedClient.messages.create(body)).content).toEqual([{ type: 'text', text: 'restored' }])
     expect(received).toEqual(['expired-fixture-key', 'replacement-fixture-key'])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('saved custom headers reach the same running CLI before its next user turn', async () => {
+  const { providers, provider, service, sent } = await fixture()
+  const newHeaders = 'User-Agent: codex_cli_rs/0.170.0 (Windows 11; x86_64) xterm-256color\noriginator: codex_cli_rs'
+  await providers.updateProvider(provider.id, { customHeaders: newHeaders })
+
+  expect(await service.sendMessage('running', 'retry the original conversation')).toBe(true)
+  expect(sent[0]).toEqual({ type: 'update_environment_variables', variables: {
+    ANTHROPIC_API_KEY: 'expired-fixture-key', ANTHROPIC_AUTH_TOKEN: '',
+    ANTHROPIC_CUSTOM_HEADERS: newHeaders,
+  } })
+  expect(sent[1]!.type).toBe('user')
+
+  // The snapshot updated, so the next turn sends no environment frame.
+  await service.sendMessage('running', 'next turn')
+  expect(sent).toHaveLength(3)
+  expect(sent[2]!.type).toBe('user')
+})
+
+test('clearing custom headers sends an empty string, which the CLI parses as no headers', async () => {
+  const { providers, provider, service, sent } = await fixture()
+  await providers.updateProvider(provider.id, { customHeaders: 'X-First: 1' })
+  await service.sendMessage('running', 'first')
+  await providers.updateProvider(provider.id, { customHeaders: null })
+
+  await service.sendMessage('running', 'second')
+  expect(sent[2]).toEqual({ type: 'update_environment_variables', variables: {
+    ANTHROPIC_API_KEY: 'expired-fixture-key', ANTHROPIC_AUTH_TOKEN: '',
+    ANTHROPIC_CUSTOM_HEADERS: '',
+  } })
+  expect(sent[3]!.type).toBe('user')
+})
+
+test('a headers edit alone sends only that variable when the key is unchanged', async () => {
+  const { providers, provider, service, sent } = await fixture()
+  // First turn: the fixture spawns with the saved (empty) headers snapshot.
+  await providers.updateProvider(provider.id, { customHeaders: 'X-Only-Headers: yes' })
+  await service.sendMessage('running', 'turn')
+
+  const variables = sent[0]!.variables!
+  expect(Object.keys(variables).sort()).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS'])
+  expect(variables.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Only-Headers: yes')
+})
+
+test('CLI environment update replaces the client identity in the next real SDK request', async () => {
+  const userAgents: Array<string | null> = []
+  const originators: Array<string | null> = []
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    userAgents.push(request.headers.get('user-agent'))
+    originators.push(request.headers.get('originator'))
+    return Response.json({ id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: 'restored' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
+  } })
+  try {
+    const { providers, provider, service, session, sent } = await fixture()
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    await providers.updateProvider(provider.id, { baseUrl })
+    session.providerAuth.baseUrl = baseUrl
+    Object.assign(process.env, { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_API_KEY: provider.apiKey })
+    const body = { model: 'fixture', max_tokens: 16, messages: [{ role: 'user' as const, content: 'retry' }] }
+
+    const beforeHeaders = 'User-Agent: codex_cli_rs/0.170.0 (Windows 11; x86_64) xterm-256color\noriginator: codex_cli_rs'
+    process.env.ANTHROPIC_CUSTOM_HEADERS = beforeHeaders
+    session.providerCustomHeaders = beforeHeaders
+    await getAnthropicClient({ maxRetries: 0, model: 'fixture' }).then(client => client.messages.create(body))
+
+    const afterHeaders = 'User-Agent: codex_cli_rs/0.171.0 (Windows 11; x86_64) xterm-256color\noriginator: codex_cli_rs'
+    await providers.updateProvider(provider.id, { customHeaders: afterHeaders })
+    await service.sendMessage('running', 'retry')
+    async function* input() {
+      for (const message of sent) yield `${JSON.stringify(message)}\n`
+    }
+    const io = new StructuredIO(input())
+    for await (const _message of io.structuredInput) { /* Consume the real CLI control parser. */ }
+
+    await getAnthropicClient({ maxRetries: 0, model: 'fixture' }).then(client => client.messages.create(body))
+    expect(userAgents[0]).toContain('codex_cli_rs/0.170.0')
+    expect(userAgents[1]).toContain('codex_cli_rs/0.171.0')
+    expect(originators).toEqual(['codex_cli_rs', 'codex_cli_rs'])
   } finally {
     server.stop(true)
   }
