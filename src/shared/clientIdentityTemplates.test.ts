@@ -50,7 +50,11 @@ describe('client identity templates', () => {
     expect(text).toContain('originator: codex_cli_rs')
     expect(text).toContain('OpenAI-Beta: responses=experimental')
     expect(text).toContain('X-Codex-Beta-Features: remote_compaction_v2')
-    expect(text).toContain(`session_id: ${SESSION_ID}`)
+    expect(text).toContain('x-codex-exclude: tools,usage.attribution')
+    // Hyphenated only: the CLI dropped the underscored spelling in #22193
+    // because some proxies reject underscore header names.
+    expect(text).toContain(`session-id: ${SESSION_ID}`)
+    expect(text).not.toContain('session_id')
     expect(text).toContain(
       `User-Agent: codex_cli_rs/${CODEX_IDENTITY_TEMPLATE_VERSION} (Windows 11; x86_64) xterm-256color`,
     )
@@ -151,7 +155,7 @@ describe('client identity templates', () => {
     // Malformed lines survive verbatim rather than being silently dropped.
     const merged = mergeIdentityHeaders('not a header line', codexIdentityHeaders(SESSION_ID))
     expect(merged).toContain('not a header line')
-    expect(merged).toContain(`session_id: ${SESSION_ID}`)
+    expect(merged).toContain(`session-id: ${SESSION_ID}`)
   })
 
   test('mergeIdentityHeaders replaces case-insensitively like Headers folding', () => {
@@ -159,16 +163,43 @@ describe('client identity templates', () => {
     expect(merged).toBe('User-Agent: new-agent/2.0')
   })
 
-  test('rotateCodexSessionId swaps only the session_id line', () => {
+  test('detects pre-0.9.12 codex sets saved with the underscored session header', () => {
+    // Saved by builds before this template aligned with Codex #22193: the
+    // set carried `session_id:` and no `x-codex-exclude`. It still echoes the
+    // codex template (no silent "custom" fallback), and merging the current
+    // template over it upgrades both — hyphenated name, exclude header —
+    // while dropping the legacy line.
+    const legacy = [
+      `User-Agent: codex_cli_rs/${CODEX_IDENTITY_TEMPLATE_VERSION} (Windows 11; x86_64) xterm-256color`,
+      'originator: codex_cli_rs',
+      'OpenAI-Beta: responses=experimental',
+      'X-Codex-Beta-Features: remote_compaction_v2',
+      'session_id: old-id',
+    ].join('\n')
+    expect(detectIdentityTemplate(legacy)).toBe('codex')
+
+    const merged = mergeIdentityHeaders(legacy, codexIdentityHeaders('new-id'))
+    expect(merged).toContain('session-id: new-id')
+    expect(merged).not.toContain('session_id')
+    expect(merged).toContain('x-codex-exclude: tools,usage.attribution')
+    expect(detectIdentityTemplate(merged)).toBe('codex')
+
+    // Rotation also upgrades the legacy spelling in place.
+    const rotated = rotateCodexSessionId(legacy, 'fresh-id')
+    expect(rotated).toContain('session-id: fresh-id')
+    expect(rotated).not.toContain('session_id')
+  })
+
+  test('rotateCodexSessionId swaps only the session line', () => {
     const text = codexIdentityHeaders('old-session')
     const rotated = rotateCodexSessionId(text, 'new-session')
-    expect(rotated).toContain('session_id: new-session')
+    expect(rotated).toContain('session-id: new-session')
     expect(rotated).not.toContain('old-session')
     // Every other line is untouched.
-    expect(rotated?.split('\n').filter((line) => line !== 'session_id: new-session').join('\n')).toBe(
-      text.split('\n').filter((line) => line !== 'session_id: old-session').join('\n'),
+    expect(rotated?.split('\n').filter((line) => line !== 'session-id: new-session').join('\n')).toBe(
+      text.split('\n').filter((line) => line !== 'session-id: old-session').join('\n'),
     )
-    // No session_id line → null (nothing to rotate).
+    // No session line → null (nothing to rotate).
     expect(rotateCodexSessionId('User-Agent: x', 'new-session')).toBeNull()
     expect(rotateCodexSessionId(undefined, 'new-session')).toBeNull()
   })

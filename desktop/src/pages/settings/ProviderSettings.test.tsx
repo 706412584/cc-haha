@@ -1574,7 +1574,8 @@ describe('provider custom request headers editor', () => {
     expect(textarea.value).toContain('originator: codex_cli_rs')
     expect(textarea.value).toContain('OpenAI-Beta: responses=experimental')
     expect(textarea.value).toContain('X-Codex-Beta-Features: remote_compaction_v2')
-    expect(textarea.value).toMatch(/session_id: [0-9a-f-]{36}/)
+    expect(textarea.value).toContain('x-codex-exclude: tools,usage.attribution')
+    expect(textarea.value).toMatch(/session-id: [0-9a-f-]{36}/)
     const settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toContain('originator: codex_cli_rs')
     // The select now echoes the template it just produced.
@@ -1700,7 +1701,7 @@ describe('provider custom request headers editor', () => {
     expect(dialog.queryByText(/older build/)).not.toBeInTheDocument()
   })
 
-  it('rotates only the Codex session_id line from the rotate button', async () => {
+  it('rotates only the Codex session line from the rotate button', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
     render(<ProviderSettings />)
@@ -1712,14 +1713,14 @@ describe('provider custom request headers editor', () => {
     const textarea = openHeadersEditor(dialog)
     fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
     const before = textarea.value
-    const beforeSession = before.match(/^session_id: (.+)$/m)?.[1]
+    const beforeSession = before.match(/^session-id: (.+)$/m)?.[1]
 
     fireEvent.click(dialog.getByRole('button', { name: 'Rotate session id' }))
     expect(textarea.value).not.toBe(before)
-    expect(textarea.value.match(/^session_id: (.+)$/m)?.[1]).not.toBe(beforeSession)
-    // Everything except the session_id line is untouched.
-    expect(textarea.value.replace(/^session_id: .+$/m, 'session_id: x')).toBe(
-      before.replace(/^session_id: .+$/m, 'session_id: x'),
+    expect(textarea.value.match(/^session-id: (.+)$/m)?.[1]).not.toBe(beforeSession)
+    // Everything except the session-id line is untouched.
+    expect(textarea.value.replace(/^session-id: .+$/m, 'session-id: x')).toBe(
+      before.replace(/^session-id: .+$/m, 'session-id: x'),
     )
     expect(identitySelect(dialog).value).toBe('codex')
   })

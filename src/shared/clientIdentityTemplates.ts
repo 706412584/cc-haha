@@ -50,6 +50,16 @@ export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.170.0'
  * id is per-provider and persisted, not regenerated per request: real Codex
  * keeps one session id per conversation, and the fingerprint check only needs
  * the header to exist.
+ *
+ * Header names/values mirror what openai/codex `codex-rs` actually sends on
+ * Responses requests as of ~0.170.0 (client.rs build_responses_headers +
+ * codex-api requests/headers.rs):
+ * - `session-id` (hyphenated): the CLI stopped sending the underscored
+ *   `session_id` spelling in #22193 (2026-05-13) because some proxies reject
+ *   underscore header names.
+ * - `x-codex-exclude`: sent unconditionally with this exact value; harmless
+ *   to unknown upstreams (they ignore unknown headers) but part of what a
+ *   fingerprinting gateway sees on a real Codex request.
  */
 export function codexIdentityHeaders(sessionId: string): string {
   return [
@@ -60,7 +70,8 @@ export function codexIdentityHeaders(sessionId: string): string {
     'originator: codex_cli_rs',
     'OpenAI-Beta: responses=experimental',
     'X-Codex-Beta-Features: remote_compaction_v2',
-    `session_id: ${sessionId}`,
+    'x-codex-exclude: tools,usage.attribution',
+    `session-id: ${sessionId}`,
   ].join('\n')
 }
 
@@ -97,6 +108,14 @@ const OPENCODE_SESSION_LINE = /^x-opencode-session:\s*\S+/im
 const CLAUDE_CODE_UA_LINE = /^User-Agent:\s*claude-cli\/(\S+)\s+\(external, cli\)\s*$/im
 const CODEX_UA_LINE = /^User-Agent:\s*codex_cli_rs\/(\S+)\s+\(Windows 11; x86_64\)\s+xterm-256color\s*$/im
 const OPENCODE_UA_LINE = /^User-Agent:\s*cc-haha\/(\S+)\s*$/im
+
+/**
+ * The session header name the Codex template uses, and the legacy spellings a
+ * saved provider may still carry from pre-#22193 builds (the CLI itself sent
+ * `session_id` until 2026-05-13, and so did this template until v0.9.12).
+ * Detection and rotation accept either; the template emits only `session-id`.
+ */
+const CODEX_SESSION_HEADER_NAMES = new Set(['session-id', 'session_id'])
 
 /**
  * Parses a `Name: Value` text into an ordered map, first `:` wins — the same
@@ -142,17 +161,21 @@ function templateHeaderLines(template: IdentityTemplate, text: string): Array<[n
     if (!CODEX_ORIGINATOR_LINE.test(text)) return []
     const version = text.match(CODEX_UA_LINE)?.[1]
     if (!version) return []
-    const sessionId = parseHeaderLines(text).find(([name]) => name.toLowerCase() === 'session_id')?.[1]
-    if (!sessionId) return []
-    return parseHeaderLines(
-      [
-        `User-Agent: codex_cli_rs/${version} (Windows 11; x86_64) xterm-256color`,
-        'originator: codex_cli_rs',
-        'OpenAI-Beta: responses=experimental',
-        'X-Codex-Beta-Features: remote_compaction_v2',
-        `session_id: ${sessionId}`,
-      ].join('\n'),
-    )
+    const sessionEntry = parseHeaderLines(text).find(([name]) => CODEX_SESSION_HEADER_NAMES.has(name.toLowerCase()))
+    if (!sessionEntry?.[1]) return []
+    // `x-codex-exclude` joined the template after it joined real Codex
+    // requests; a set saved without it is still the codex template (the
+    // caller's stale hint covers refreshing it).
+    const hasExclude = /^x-codex-exclude:\s*\S+/im.test(text)
+    const lines = [
+      `User-Agent: codex_cli_rs/${version} (Windows 11; x86_64) xterm-256color`,
+      'originator: codex_cli_rs',
+      'OpenAI-Beta: responses=experimental',
+      'X-Codex-Beta-Features: remote_compaction_v2',
+    ]
+    if (hasExclude) lines.push('x-codex-exclude: tools,usage.attribution')
+    lines.push(`${sessionEntry[0]}: ${sessionEntry[1]}`)
+    return parseHeaderLines(lines.join('\n'))
   }
   if (template === 'opencode') {
     if (!OPENCODE_SESSION_LINE.test(text)) return []
@@ -239,6 +262,11 @@ export function findStaleIdentityTemplate(
  * does not mention survive untouched, so hand-added headers like
  * `X-Title: myapp` are not lost.
  *
+ * Legacy aliases are folded before matching: a saved `session_id:` line (from
+ * pre-0.9.12 template builds, or real CLI captures predating Codex #22193)
+ * counts as the same header as the template's `session-id:` and is replaced by
+ * it, rather than surviving next to it as a duplicate spelling.
+ *
  * The result keeps the template's own line order among its own lines
  * (replacement happens at the position of the first same-named survivor), so a
  * detect→merge round-trip still echoes the applied template.
@@ -251,10 +279,15 @@ export function mergeIdentityHeaders(existing: string | undefined | null, templa
   const pendingByName = new Map<string, [string, string, string | null]>()
   for (const entry of incoming) pendingByName.set(entry[0].toLowerCase(), entry)
 
+  const canonical = (name: string): string => {
+    const lower = name.toLowerCase()
+    return CODEX_SESSION_HEADER_NAMES.has(lower) ? 'session-id' : lower
+  }
+
   for (const entry of kept) {
-    const lower = entry[0]?.toLowerCase()
+    const lower = entry[0] ? canonical(entry[0]) : ''
     const replacement = lower ? pendingByName.get(lower) : undefined
-    if (replacement) {
+    if (lower && replacement) {
       out.push(replacement)
       pendingByName.delete(lower)
     } else {
@@ -267,10 +300,12 @@ export function mergeIdentityHeaders(existing: string | undefined | null, templa
 }
 
 /**
- * Replaces only the `session_id` line of a Codex template set (or any headers
- * text that carries one) with a fresh id, leaving every other line untouched.
- * The UI offers this as "rotate session id" for gateways that tie a session
- * id to a conversation quota. Returns null when no session_id line exists.
+ * Replaces only the session header line (`session-id`, or the legacy
+ * underscored `session_id`) of a Codex template set — or any headers text that
+ * carries one — with a fresh id, leaving every other line untouched, and
+ * normalizes the name to the CLI's current hyphenated spelling. The UI offers
+ * this as "rotate session id" for gateways that tie a session id to a
+ * conversation quota. Returns null when no session line exists.
  */
 export function rotateCodexSessionId(text: string | undefined | null, newSessionId: string): string | null {
   if (!text) return null
@@ -281,9 +316,9 @@ export function rotateCodexSessionId(text: string | undefined | null, newSession
     const colonIdx = line.indexOf(':')
     if (colonIdx === -1) return line
     const name = line.slice(0, colonIdx).trim().toLowerCase()
-    if (name !== 'session_id') return line
+    if (!CODEX_SESSION_HEADER_NAMES.has(name)) return line
     found = true
-    return `session_id: ${newSessionId}`
+    return `session-id: ${newSessionId}`
   })
   return found ? result.join('\n') : null
 }
