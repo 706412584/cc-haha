@@ -84,6 +84,16 @@ function Clear-Directory {
 Assert-WindowsHost
 Assert-Command bun
 Assert-Command bunx
+
+# Bun compile inlines NODE_ENV into the sidecar and Vite inlines it into the
+# renderer bundle. A NODE_ENV=test packaging run produces an app that skips all
+# session transcript writes and replays VCR fixtures instead of calling the
+# model (see the 2026-11-30 and 2026-12-04 bad-package incidents). Fail the
+# build up front instead of shipping that.
+if ($env:NODE_ENV -eq 'test') {
+  throw '[build-windows-x64] Refusing to package with NODE_ENV=test: the compiled sidecar would disable session persistence and enable VCR fixture recording. Build from a clean environment.'
+}
+
 Import-VsDevEnvironment
 
 if ($env:SKIP_INSTALL -ne '1') {
@@ -211,6 +221,21 @@ if ($env:SKIP_PACKAGE_SMOKE -eq '1') {
     & bun run test:package-smoke --platform windows --package-kind release --artifacts-dir desktop/build-artifacts/windows-x64
     if ($LASTEXITCODE -ne 0) {
       throw "[build-windows-x64] package-smoke failed (exit $LASTEXITCODE)"
+    }
+  } finally {
+    Pop-Location
+  }
+
+  # Runtime persistence probe: runs one CLI turn through the packaged sidecar
+  # against a loopback fake model and asserts the transcript is written and no
+  # VCR fixtures appear. Catches NODE_ENV=test-inlined bad packages that static
+  # checks cannot see (see the 2026-11-30 and 2026-12-04 incidents).
+  Write-Step 'Running sidecar session-persistence runtime probe...'
+  Push-Location $repoRoot
+  try {
+    & bun run scripts/quality-gate/package-smoke/runtime.ts --case session-persistence --artifacts-dir desktop/build-artifacts/windows-x64
+    if ($LASTEXITCODE -ne 0) {
+      throw "[build-windows-x64] session-persistence probe failed (exit $LASTEXITCODE)"
     }
   } finally {
     Pop-Location

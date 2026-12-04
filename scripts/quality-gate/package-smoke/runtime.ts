@@ -5,7 +5,7 @@ import * as promises from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-type RuntimeCase = 'lsp'
+type RuntimeCase = 'lsp' | 'session-persistence'
 
 type RuntimeArgs = {
   case: RuntimeCase
@@ -19,7 +19,9 @@ export function parseRuntimeArgs(argv: string[]): RuntimeArgs {
     const arg = argv[index]
     if (arg === '--case') {
       const value = argv[++index]
-      if (value !== 'lsp') throw new Error('--case must be lsp')
+      if (value !== 'lsp' && value !== 'session-persistence') {
+        throw new Error('--case must be lsp or session-persistence')
+      }
       selectedCase = value
     } else if (arg === '--artifacts-dir') {
       artifactsDir = argv[++index]
@@ -210,8 +212,153 @@ async function runLspCase(repoRoot: string, args: RuntimeArgs): Promise<void> {
   }
 }
 
+// The compiled CLI sidecar must persist transcripts and must NOT record VCR
+// fixtures. Both regressions come from a NODE_ENV=test build environment being
+// inlined by `bun build --compile` (see desktop/scripts/build-sidecars.ts's
+// guard): `sessionStorage.shouldSkipPersistence()` returns true and
+// `shouldUseVCR()` turns every model request into a fixture read/write. This
+// probe runs one CLI turn against a loopback fake SSE model with an isolated
+// HOME, then asserts the transcript jsonl exists and no fixtures directory
+// appeared in the cwd — the exact reproduction used to diagnose the
+// 2026-11-30 (c30dbbfa5) and 2026-12-04 (0.9.11) bad packages.
+async function runSessionPersistenceCase(repoRoot: string, args: RuntimeArgs): Promise<void> {
+  const sidecar = resolveRuntimeSidecar(repoRoot, args.artifactsDir)
+  const tempDir = await promises.mkdtemp(path.join(os.tmpdir(), 'cc-haha-packaged-persistence-'))
+  let requestCount = 0
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(request) {
+      requestCount += 1
+      const url = new URL(request.url)
+      if (url.pathname.includes('count_tokens')) {
+        return new Response('{"input_tokens":12}', { headers: { 'content-type': 'application/json' } })
+      }
+      const event = (type: string, data: object) =>
+        `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`
+      return new Response(
+        event('message_start', { message: { id: 'msg_smoke', type: 'message', role: 'assistant', model: 'claude-smoke', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 1 } } }) +
+        event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'smoke-ok' } }) +
+        event('content_block_stop', { index: 0 }) +
+        event('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 3 } }) +
+        event('message_stop', {}),
+        { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } },
+      )
+    },
+  })
+  try {
+    const home = path.join(tempDir, 'home')
+    const cwd = path.join(tempDir, 'cwd')
+    const configDir = path.join(home, '.claude')
+    for (const dir of [home, cwd, configDir, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) {
+      await promises.mkdir(dir, { recursive: true })
+    }
+    const env = {
+      PATH: removeNpmShimPaths(process.env.PATH, process.env.APPDATA) || process.env.PATH,
+      PATHEXT: process.env.PATHEXT,
+      SYSTEMROOT: process.env.SYSTEMROOT,
+      WINDIR: process.env.WINDIR,
+      COMSPEC: process.env.COMSPEC,
+      TEMP: tempDir,
+      TMP: tempDir,
+      OS: 'Windows_NT',
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: path.join(home, 'AppData', 'Roaming'),
+      LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+      CLAUDE_CONFIG_DIR: configDir,
+      ANTHROPIC_BASE_URL: `http://${server.hostname}:${server.port}`,
+      ANTHROPIC_API_KEY: 'sk-ant-smoke-not-a-real-key',
+      DISABLE_AUTOUPDATER: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      DISABLE_BUG_COMMAND: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
+      CC_HAHA_SKIP_DOTENV: '1',
+      NO_COLOR: '1',
+    }
+    const child = Bun.spawn([
+      sidecar,
+      'cli',
+      '--app-root', cwd,
+      '--print', 'Reply with the single word ok.',
+      '--output-format', 'stream-json',
+      '--verbose',
+    ], { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true })
+    const timer = setTimeout(() => {
+      child.kill()
+    }, 120_000)
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    clearTimeout(timer)
+
+    const failure: string[] = []
+    if (exitCode !== 0) {
+      failure.push(`CLI exited ${exitCode}: ${stderr.trim().split('\n').slice(-5).join(' | ')}`)
+    }
+    const resultLine = stdout.split('\n').find(line => line.includes('"type":"result"'))
+    if (!resultLine) {
+      failure.push('CLI stream contained no result frame')
+    } else if (!resultLine.includes('"is_error":false')) {
+      failure.push(`CLI result frame reported an error: ${resultLine.slice(0, 300)}`)
+    }
+    if (requestCount === 0) {
+      failure.push('CLI never called the model endpoint (VCR mode must have answered it)')
+    }
+    const transcripts = fs.existsSync(path.join(configDir, 'projects'))
+      ? (await promises.readdir(path.join(configDir, 'projects'), { recursive: true }))
+          .filter(name => name.endsWith('.jsonl'))
+      : []
+    if (transcripts.length === 0) {
+      failure.push('No session transcript jsonl was written under CLAUDE_CONFIG_DIR/projects (session persistence disabled)')
+    }
+    const fixturesDir = path.join(cwd, 'fixtures')
+    if (fs.existsSync(fixturesDir)) {
+      const fixtures = await promises.readdir(fixturesDir)
+      if (fixtures.length > 0) {
+        failure.push(`VCR fixture recording appeared in the cwd (${fixtures.length} files under fixtures/)`)
+      }
+    }
+    if (failure.length > 0) {
+      throw new Error(`session-persistence probe failed:\n  - ${failure.join('\n  - ')}`)
+    }
+
+    console.log(JSON.stringify({
+      passed: true,
+      case: 'session-persistence',
+      sidecar: path.basename(sidecar),
+      modelRequests: requestCount,
+      transcripts: transcripts.length,
+      fixturesRecorded: 0,
+      resultFrame: 'ok',
+    }, null, 2))
+  } finally {
+    server.stop(true)
+    // Windows can still hold handles to the sidecar's temp dir right after
+    // child exit; retry briefly so cleanup noise never masks the probe result.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        await promises.rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        break
+      } catch (error) {
+        if (attempt === 4) console.warn(`[package-smoke] could not clean ${tempDir}: ${String(error)}`)
+        else await new Promise(resolve => setTimeout(resolve, 500))
+      }
+    }
+  }
+}
+
 if (import.meta.main) {
   const args = parseRuntimeArgs(process.argv.slice(2))
   const repoRoot = path.resolve(import.meta.dir, '../../..')
-  await runLspCase(repoRoot, args)
+  if (args.case === 'lsp') {
+    await runLspCase(repoRoot, args)
+  } else {
+    await runSessionPersistenceCase(repoRoot, args)
+  }
 }
