@@ -8,13 +8,18 @@ import {
   CODEX_IDENTITY_TEMPLATE_VERSION,
   codexIdentityHeaders,
   detectIdentityTemplate,
+  findStaleIdentityTemplate,
+  mergeIdentityHeaders,
+  opencodeIdentityHeaders,
+  rotateCodexSessionId,
 } from './clientIdentityTemplates.js'
 
 const HEADER_LINE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+:[^\r\n]*$/
+const SESSION_ID = '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
 
 describe('client identity templates', () => {
   test('emits curl-style Name: Value lines only', () => {
-    for (const text of [CLAUDE_CODE_IDENTITY_HEADERS, codexIdentityHeaders('0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')]) {
+    for (const text of [CLAUDE_CODE_IDENTITY_HEADERS, codexIdentityHeaders(SESSION_ID), opencodeIdentityHeaders('0.9.11', SESSION_ID)]) {
       const lines = text.split('\n')
       expect(lines.length).toBeGreaterThan(1)
       for (const line of lines) {
@@ -41,23 +46,130 @@ describe('client identity templates', () => {
   })
 
   test('carries the whole Codex identity set the gateways check', () => {
-    const text = codexIdentityHeaders('0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')
+    const text = codexIdentityHeaders(SESSION_ID)
     expect(text).toContain('originator: codex_cli_rs')
     expect(text).toContain('OpenAI-Beta: responses=experimental')
     expect(text).toContain('X-Codex-Beta-Features: remote_compaction_v2')
-    expect(text).toContain('session_id: 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')
+    expect(text).toContain(`session_id: ${SESSION_ID}`)
     expect(text).toContain(
       `User-Agent: codex_cli_rs/${CODEX_IDENTITY_TEMPLATE_VERSION} (Windows 11; x86_64) xterm-256color`,
     )
   })
 
+  test('the OpenCode template mirrors the preset upstreamHeaders contract', () => {
+    const text = opencodeIdentityHeaders('0.9.11', SESSION_ID)
+    expect(text).toContain('User-Agent: cc-haha/0.9.11')
+    expect(text).toContain(`x-opencode-session: ${SESSION_ID}`)
+  })
+
   test('detects the template a text came from', () => {
     expect(detectIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS)).toBe('claude-code')
     expect(detectIdentityTemplate(codexIdentityHeaders('abc'))).toBe('codex')
+    expect(detectIdentityTemplate(opencodeIdentityHeaders('0.9.11', 'abc'))).toBe('opencode')
     expect(detectIdentityTemplate('X-Whatever: 1')).toBe('custom')
     expect(detectIdentityTemplate(undefined)).toBe('custom')
     expect(detectIdentityTemplate('')).toBe('custom')
-    // A hand-edit of the Claude set (extra header) is no longer that template.
-    expect(detectIdentityTemplate(`${CLAUDE_CODE_IDENTITY_HEADERS}\nX-Extra: 1`)).toBe('custom')
+    // Extra user lines survive a merge, so "template + X-Extra" still echoes
+    // the template (the dropdown stays on it and the stale check keeps
+    // applying). What demotes to custom is removing/renaming a template line.
+    expect(detectIdentityTemplate(`${CLAUDE_CODE_IDENTITY_HEADERS}\nX-Extra: 1`)).toBe('claude-code')
+    expect(detectIdentityTemplate(`${codexIdentityHeaders('abc')}\nX-Extra: 1`)).toBe('codex')
+    // A renamed template header (role tweak) is a custom set too.
+    expect(detectIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS.replace('X-Client-Name: Claude Code', 'X-Client-Name: My Fork'))).toBe('custom')
+    // A removed template line is a custom set.
+    expect(detectIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS.split('\n').slice(0, 2).join('\n'))).toBe('custom')
+  })
+
+  test('detect survives version drift inside the UA line', () => {
+    // The version is structural: an older build's baked set still echoes its
+    // template instead of silently falling back to "custom".
+    const oldClaude = CLAUDE_CODE_IDENTITY_HEADERS.replaceAll(
+      CLAUDE_CODE_COMPAT_VERSION,
+      '0.0.1-old',
+    )
+    expect(detectIdentityTemplate(oldClaude)).toBe('claude-code')
+
+    const oldCodex = codexIdentityHeaders('abc').replaceAll(
+      CODEX_IDENTITY_TEMPLATE_VERSION,
+      '0.0.1-old',
+    )
+    expect(detectIdentityTemplate(oldCodex)).toBe('codex')
+
+    const oldOpencode = opencodeIdentityHeaders('0.0.1-old', 'abc')
+    expect(detectIdentityTemplate(oldOpencode)).toBe('opencode')
+  })
+
+  test('findStaleIdentityTemplate flags a drifted version and reports it', () => {
+    const oldClaude = CLAUDE_CODE_IDENTITY_HEADERS.replaceAll(
+      CLAUDE_CODE_COMPAT_VERSION,
+      '0.0.1-old',
+    )
+    expect(findStaleIdentityTemplate(oldClaude)).toEqual({
+      template: 'claude-code',
+      savedVersion: '0.0.1-old',
+    })
+
+    const oldCodex = codexIdentityHeaders('abc').replaceAll(
+      CODEX_IDENTITY_TEMPLATE_VERSION,
+      '0.0.1-old',
+    )
+    expect(findStaleIdentityTemplate(oldCodex)).toEqual({
+      template: 'codex',
+      savedVersion: '0.0.1-old',
+    })
+
+    // OpenCode compares against the caller-supplied app version.
+    const saved = opencodeIdentityHeaders('0.9.10', 'abc')
+    expect(findStaleIdentityTemplate(saved, '0.9.11')).toEqual({
+      template: 'opencode',
+      savedVersion: '0.9.10',
+    })
+    expect(findStaleIdentityTemplate(saved, '0.9.10')).toBeNull()
+    expect(findStaleIdentityTemplate(opencodeIdentityHeaders('0.9.10', 'abc'))).toBeNull()
+
+    // Current templates and hand-built sets never report stale.
+    expect(findStaleIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS)).toBeNull()
+    expect(findStaleIdentityTemplate('X-Whatever: 1')).toBeNull()
+    expect(findStaleIdentityTemplate(undefined)).toBeNull()
+  })
+
+  test('mergeIdentityHeaders keeps unrelated user lines', () => {
+    const existing = ['User-Agent: old-agent/1.0', 'X-Title: myapp', 'X-Client-Version: 0.0.1'].join('\n')
+    const merged = mergeIdentityHeaders(existing, CLAUDE_CODE_IDENTITY_HEADERS)
+    // The template's lines replace same-named ones; X-Title survives.
+    expect(merged).toContain('X-Title: myapp')
+    expect(merged).toContain(`User-Agent: claude-cli/${CLAUDE_CODE_COMPAT_VERSION} (external, cli)`)
+    expect(merged).toContain(`X-Client-Version: ${CLAUDE_CODE_COMPAT_VERSION}`)
+    expect(merged).not.toContain('old-agent')
+    // A detect→merge round-trip still echoes the template.
+    expect(detectIdentityTemplate(merged)).toBe('claude-code')
+  })
+
+  test('mergeIdentityHeaders appends when the text is empty or malformed', () => {
+    expect(mergeIdentityHeaders('', codexIdentityHeaders(SESSION_ID))).toBe(codexIdentityHeaders(SESSION_ID))
+    expect(mergeIdentityHeaders(undefined, codexIdentityHeaders(SESSION_ID))).toBe(codexIdentityHeaders(SESSION_ID))
+    // Malformed lines survive verbatim rather than being silently dropped.
+    const merged = mergeIdentityHeaders('not a header line', codexIdentityHeaders(SESSION_ID))
+    expect(merged).toContain('not a header line')
+    expect(merged).toContain(`session_id: ${SESSION_ID}`)
+  })
+
+  test('mergeIdentityHeaders replaces case-insensitively like Headers folding', () => {
+    const merged = mergeIdentityHeaders('user-agent: old-agent/1.0', 'User-Agent: new-agent/2.0')
+    expect(merged).toBe('User-Agent: new-agent/2.0')
+  })
+
+  test('rotateCodexSessionId swaps only the session_id line', () => {
+    const text = codexIdentityHeaders('old-session')
+    const rotated = rotateCodexSessionId(text, 'new-session')
+    expect(rotated).toContain('session_id: new-session')
+    expect(rotated).not.toContain('old-session')
+    // Every other line is untouched.
+    expect(rotated?.split('\n').filter((line) => line !== 'session_id: new-session').join('\n')).toBe(
+      text.split('\n').filter((line) => line !== 'session_id: old-session').join('\n'),
+    )
+    // No session_id line → null (nothing to rotate).
+    expect(rotateCodexSessionId('User-Agent: x', 'new-session')).toBeNull()
+    expect(rotateCodexSessionId(undefined, 'new-session')).toBeNull()
   })
 })

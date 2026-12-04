@@ -11,7 +11,11 @@
  * the headers textarea with its text, and what gets saved is plain
  * `customHeaders`. Values are literals, not preset `$VERSION` placeholders —
  * those are only substituted for a preset's declared `upstreamHeaders`, while
- * user custom headers pass through verbatim.
+ * user custom headers pass through verbatim. The one exception is the app
+ * version baked into the OpenCode template at *apply* time (see
+ * `opencodeIdentityHeaders`), which the desktop passes in explicitly because
+ * this shared module must stay importable from environments where no app
+ * version exists.
  *
  * Keep this module dependency-free: the desktop provider form imports it
  * directly (see ProviderSettings.tsx's other cross-tree imports).
@@ -60,18 +64,226 @@ export function codexIdentityHeaders(sessionId: string): string {
   ].join('\n')
 }
 
-export type IdentityTemplate = 'custom' | 'claude-code' | 'codex'
+/**
+ * The identity set OpenCode-Go-style gateways expect (same contract as the
+ * `opencode-go` preset's `upstreamHeaders`, where it is enforced on every
+ * request). Offered as a template so a *user-entered* OpenCode-compatible
+ * gateway gets the same treatment: a self-identifying User-Agent plus the
+ * per-conversation `x-opencode-session` id, which the gateway fingerprints
+ * per conversation. Preset headers use the `$SESSION_ID` / `$VERSION`
+ * placeholders because the proxy substitutes them; user headers pass through
+ * verbatim, so this template freezes both at apply time — the session id as a
+ * random UUID (kept for the provider's lifetime, like Codex's `session_id`)
+ * and the app version the caller passes in.
+ */
+export function opencodeIdentityHeaders(version: string, sessionId: string): string {
+  return [
+    `User-Agent: cc-haha/${version}`,
+    `x-opencode-session: ${sessionId}`,
+  ].join('\n')
+}
+
+export type IdentityTemplate = 'custom' | 'claude-code' | 'codex' | 'opencode'
+
+/** A recognized template whose baked-in versions no longer match this build. */
+export type StaleIdentityTemplate = {
+  template: Exclude<IdentityTemplate, 'custom'>
+  /** The version the saved headers still report, when the template has one. */
+  savedVersion?: string
+}
 
 const CODEX_ORIGINATOR_LINE = /^originator:\s*codex_cli_rs\s*$/im
+const OPENCODE_SESSION_LINE = /^x-opencode-session:\s*\S+/im
+const CLAUDE_CODE_UA_LINE = /^User-Agent:\s*claude-cli\/(\S+)\s+\(external, cli\)\s*$/im
+const CODEX_UA_LINE = /^User-Agent:\s*codex_cli_rs\/(\S+)\s+\(Windows 11; x86_64\)\s+xterm-256color\s*$/im
+const OPENCODE_UA_LINE = /^User-Agent:\s*cc-haha\/(\S+)\s*$/im
+
+/**
+ * Parses a `Name: Value` text into an ordered map, first `:` wins — the same
+ * rules parseCustomHeaderLines applies server-side. Shared here so the merge
+ * and detect helpers below see exactly the lines the server would send.
+ */
+function parseHeaderLines(text: string): Array<[name: string, value: string, raw: string | null]> {
+  const entries: Array<[string, string, string | null]> = []
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const colonIdx = trimmed.indexOf(':')
+    if (colonIdx === -1) {
+      // Keep malformed lines verbatim: they round-trip through merge instead
+      // of being silently dropped (the server skips them at parse time, but
+      // the textarea should not eat what a user may still be editing).
+      entries.push(['', '', line])
+      continue
+    }
+    const name = trimmed.slice(0, colonIdx).trim()
+    if (!name) continue
+    entries.push([name, trimmed.slice(colonIdx + 1).trim(), null])
+  }
+  return entries
+}
+
+function templateHeaderLines(template: IdentityTemplate, text: string): Array<[name: string, value: string, raw: string | null]> {
+  if (template === 'claude-code') {
+    // The Claude set's non-UA lines carry no per-apply values, so matching the
+    // two structural lines is enough to recognize it at any version.
+    const hasName = /^X-Client-Name:\s*Claude Code\s*$/im.test(text)
+    const version = text.match(CLAUDE_CODE_UA_LINE)?.[1]
+    if (!hasName || !version) return []
+    return parseHeaderLines(
+      [
+        `User-Agent: claude-cli/${version} (external, cli)`,
+        'X-Client-Name: Claude Code',
+        `X-Client-Version: ${version}`,
+      ].join('\n'),
+    )
+  }
+  if (template === 'codex') {
+    if (!CODEX_ORIGINATOR_LINE.test(text)) return []
+    const version = text.match(CODEX_UA_LINE)?.[1]
+    if (!version) return []
+    const sessionId = parseHeaderLines(text).find(([name]) => name.toLowerCase() === 'session_id')?.[1]
+    if (!sessionId) return []
+    return parseHeaderLines(
+      [
+        `User-Agent: codex_cli_rs/${version} (Windows 11; x86_64) xterm-256color`,
+        'originator: codex_cli_rs',
+        'OpenAI-Beta: responses=experimental',
+        'X-Codex-Beta-Features: remote_compaction_v2',
+        `session_id: ${sessionId}`,
+      ].join('\n'),
+    )
+  }
+  if (template === 'opencode') {
+    if (!OPENCODE_SESSION_LINE.test(text)) return []
+    const version = text.match(OPENCODE_UA_LINE)?.[1]
+    if (!version) return []
+    const sessionId = parseHeaderLines(text).find(([name]) => name.toLowerCase() === 'x-opencode-session')?.[1]
+    if (!sessionId) return []
+    return parseHeaderLines(
+      [
+        `User-Agent: cc-haha/${version}`,
+        `x-opencode-session: ${sessionId}`,
+      ].join('\n'),
+    )
+  }
+  return []
+}
 
 /**
  * Best-effort detection of which template produced a headers text, so the
- * dropdown can echo the saved set. Hand-edited text (including a template
- * with tweaked lines) reports `custom`.
+ * dropdown can echo the saved set. Structural, not literal: the template's
+ * UA version is parsed out rather than string-compared, so a headers set
+ * applied by an older build still recognizes as its template (the caller can
+ * then offer a refresh — see `findStaleIdentityTemplate`). A version mismatch
+ * no longer demotes the set to `custom`.
+ *
+ * Hand-edited text still reports `custom`: the recognized header *set* must
+ * match exactly (same names, no extras), only the version value is free.
  */
 export function detectIdentityTemplate(text: string | undefined | null): IdentityTemplate {
   if (!text?.trim()) return 'custom'
-  if (text.trim() === CLAUDE_CODE_IDENTITY_HEADERS.trim()) return 'claude-code'
-  if (CODEX_ORIGINATOR_LINE.test(text)) return 'codex'
+  const lines = parseHeaderLines(text).filter(([name]) => name !== '')
+  const seenNames = new Set(lines.map(([name]) => name.toLowerCase()))
+  for (const template of ['claude-code', 'codex', 'opencode'] as const) {
+    const expected = templateHeaderLines(template, text)
+    if (expected.length === 0) continue
+    const expectedNames = expected.map(([name]) => name.toLowerCase())
+    // Malformed lines (no colon / no name) make it a custom set. Extra lines
+    // do NOT: since merges preserve user headers, "template + X-Title" still
+    // means this template. What demotes to custom is a template line that was
+    // renamed or removed, or a duplicate name.
+    if (lines.length < expected.length) continue
+    if (expectedNames.length !== new Set(expectedNames).size) continue
+    if (seenNames.size !== lines.length) continue
+    if (expectedNames.every((name) => seenNames.has(name))) return template
+  }
   return 'custom'
+}
+
+/**
+ * Whether the template set in `text` is recognized but was baked by an older
+ * build — i.e. its UA still reports a version this build would no longer
+ * emit. Returns the saved version so the UI can show "0.170.0 → 0.180.0".
+ *
+ * No stale info exists for a hand-built `custom` set; `opencode` compares
+ * against the app version the caller passes in (this module cannot read it).
+ */
+export function findStaleIdentityTemplate(
+  text: string | undefined | null,
+  currentAppVersion?: string,
+): StaleIdentityTemplate | null {
+  const template = detectIdentityTemplate(text)
+  if (template === 'custom') return null
+  const savedVersion =
+    template === 'claude-code'
+      ? text?.match(CLAUDE_CODE_UA_LINE)?.[1]
+      : template === 'codex'
+        ? text?.match(CODEX_UA_LINE)?.[1]
+        : text?.match(OPENCODE_UA_LINE)?.[1]
+  const currentVersion =
+    template === 'claude-code'
+      ? CLAUDE_CODE_COMPAT_VERSION
+      : template === 'codex'
+        ? CODEX_IDENTITY_TEMPLATE_VERSION
+        : currentAppVersion
+  if (!savedVersion || !currentVersion) return null
+  return savedVersion === currentVersion ? null : { template, savedVersion }
+}
+
+/**
+ * Merges a template's headers into an existing custom-headers text instead of
+ * replacing it wholesale: each template line overwrites any same-named line
+ * (case-insensitive, matching how `Headers` folds field names) and is inserted
+ * where that line stood, or appended at the end when absent. Lines the template
+ * does not mention survive untouched, so hand-added headers like
+ * `X-Title: myapp` are not lost.
+ *
+ * The result keeps the template's own line order among its own lines
+ * (replacement happens at the position of the first same-named survivor), so a
+ * detect→merge round-trip still echoes the applied template.
+ */
+export function mergeIdentityHeaders(existing: string | undefined | null, templateHeaders: string): string {
+  const incoming = parseHeaderLines(templateHeaders)
+  if (incoming.length === 0) return existing ?? ''
+  const kept = parseHeaderLines(existing ?? '')
+  const out: Array<[name: string, value: string, raw: string | null]> = []
+  const pendingByName = new Map<string, [string, string, string | null]>()
+  for (const entry of incoming) pendingByName.set(entry[0].toLowerCase(), entry)
+
+  for (const entry of kept) {
+    const lower = entry[0]?.toLowerCase()
+    const replacement = lower ? pendingByName.get(lower) : undefined
+    if (replacement) {
+      out.push(replacement)
+      pendingByName.delete(lower)
+    } else {
+      out.push(entry)
+    }
+  }
+  for (const entry of pendingByName.values()) out.push(entry)
+
+  return out.map(([name, value, raw]) => (raw !== null ? raw : `${name}: ${value}`)).join('\n')
+}
+
+/**
+ * Replaces only the `session_id` line of a Codex template set (or any headers
+ * text that carries one) with a fresh id, leaving every other line untouched.
+ * The UI offers this as "rotate session id" for gateways that tie a session
+ * id to a conversation quota. Returns null when no session_id line exists.
+ */
+export function rotateCodexSessionId(text: string | undefined | null, newSessionId: string): string | null {
+  if (!text) return null
+  const lines = text.split(/\r?\n/)
+  let found = false
+  const result = lines.map((line) => {
+    if (found) return line
+    const colonIdx = line.indexOf(':')
+    if (colonIdx === -1) return line
+    const name = line.slice(0, colonIdx).trim().toLowerCase()
+    if (name !== 'session_id') return line
+    found = true
+    return `session_id: ${newSessionId}`
+  })
+  return found ? result.join('\n') : null
 }

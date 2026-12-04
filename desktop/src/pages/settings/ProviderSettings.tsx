@@ -28,6 +28,7 @@ import {
   MessagesSquare,
   Network,
   Plus,
+  RefreshCw,
   Route,
   Search,
   SearchX,
@@ -64,6 +65,10 @@ import {
   CLAUDE_CODE_IDENTITY_HEADERS,
   codexIdentityHeaders,
   detectIdentityTemplate,
+  findStaleIdentityTemplate,
+  mergeIdentityHeaders,
+  opencodeIdentityHeaders,
+  rotateCodexSessionId,
   type IdentityTemplate,
 } from '../../../../src/shared/clientIdentityTemplates'
 import { SegmentedControl } from '../../components/ui/SegmentedControl'
@@ -1649,6 +1654,21 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   })
   const [showContextSettings, setShowContextSettings] = useState(false)
   const [showCustomHeaders, setShowCustomHeaders] = useState(false)
+  // App version for identity templates that bake it in (OpenCode's UA). Fetched
+  // once per form mount; stays null in the browser host, where the version
+  // placeholder reports 'dev' instead.
+  const [appVersionForIdentity, setAppVersionForIdentity] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    getDesktopHost().app.getVersion()
+      .then((version) => {
+        if (!cancelled && typeof version === 'string' && version.trim()) setAppVersionForIdentity(version.trim())
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [credentialRequired, setCredentialRequired] = useState(false)
@@ -1854,16 +1874,37 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   // Same shape the server parses (parseCustomHeaderLines): a line counts when it has a colon.
   const customHeaderCount = customHeadersValue.split(/\r?\n/).filter((line) => line.trim().includes(':')).length
   // Echoes which template (if any) produced the current headers text. Falls
-  // back to "custom" the moment the text is hand-edited away from a template.
+  // back to "custom" the moment the text no longer matches a template set;
+  // extra user lines (added by hand or kept by a merge) still count.
   const identityTemplate: IdentityTemplate = detectIdentityTemplate(customHeadersValue)
+  // A template set baked by an older build still detects as its template but
+  // reports the stale version, so the UI can offer a refresh (the gateway may
+  // reject outdated client versions even when the header set is complete).
+  const staleIdentity = useMemo(
+    () => findStaleIdentityTemplate(customHeadersValue, appVersionForIdentity ?? undefined),
+    [customHeadersValue, appVersionForIdentity],
+  )
   const handleIdentityTemplateChange = (template: IdentityTemplate) => {
     if (template === 'custom') return
-    // The Codex session id is generated once per apply and persists with the
+    // The session id is generated once per apply and persists with the
     // provider: gateways fingerprint it per conversation, not per request.
     const headers = template === 'codex'
       ? codexIdentityHeaders(crypto.randomUUID())
-      : CLAUDE_CODE_IDENTITY_HEADERS
-    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, headers))
+      : template === 'opencode'
+        ? opencodeIdentityHeaders(appVersionForIdentity ?? 'dev', crypto.randomUUID())
+        : CLAUDE_CODE_IDENTITY_HEADERS
+    // Merge, don't replace: same-named lines take the template's value, other
+    // hand-added headers survive (they were the user's choice; a template is
+    // only an identity, not the whole header set).
+    setSettingsJson((current) => updateSettingsJsonCustomHeaders(
+      current,
+      mergeIdentityHeaders(readCustomHeadersFromSettingsJson(current), headers),
+    ))
+  }
+  const handleRotateSessionId = () => {
+    const rotated = rotateCodexSessionId(customHeadersValue, crypto.randomUUID())
+    if (rotated === null) return
+    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, rotated))
   }
   const regionalEndpointItems = (selectedPreset.regionalEndpoints ?? []).map((endpoint) => ({
     value: endpoint.baseUrl,
@@ -2815,25 +2856,42 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                 label={t('settings.providers.identityTemplate')}
                 value={identityTemplate}
                 onChange={handleIdentityTemplateChange}
-                hint={t('settings.providers.identityTemplateHint')}
+                hint={staleIdentity
+                  ? t('settings.providers.identityTemplateStale', {
+                      savedVersion: staleIdentity.savedVersion ?? '',
+                    })
+                  : t('settings.providers.identityTemplateHint')}
                 size="md"
                 options={[
                   { value: 'custom', label: t('settings.providers.identityTemplateCustom') },
                   { value: 'claude-code', label: t('settings.providers.identityTemplateClaudeCode') },
                   { value: 'codex', label: t('settings.providers.identityTemplateCodex') },
+                  { value: 'opencode', label: t('settings.providers.identityTemplateOpencode') },
                 ]}
               />
-              <textarea
-                aria-label={t('settings.providers.customHeaders')}
-                value={customHeadersValue}
-                onChange={(e) => {
-                  setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
-                }}
-                placeholder={t('settings.providers.customHeadersPlaceholder')}
-                rows={3}
-                spellCheck={false}
-                className="mt-2 w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
-              />
+              <div className="relative">
+                <textarea
+                  aria-label={t('settings.providers.customHeaders')}
+                  value={customHeadersValue}
+                  onChange={(e) => {
+                    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
+                  }}
+                  placeholder={t('settings.providers.customHeadersPlaceholder')}
+                  rows={3}
+                  spellCheck={false}
+                  className="mt-2 w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
+                />
+                {identityTemplate === 'codex' && (
+                  <button
+                    type="button"
+                    onClick={handleRotateSessionId}
+                    title={t('settings.providers.rotateSessionId')}
+                    className="absolute right-2 top-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+                  >
+                    <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
               <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
             </div>
           )}

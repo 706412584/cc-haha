@@ -10,6 +10,8 @@ import { useProviderCompatStore, PROVIDER_COMPAT_WARN_THRESHOLD } from '../../st
 import { useSettingsStore } from '../../stores/settingsStore'
 import { MAGPIE_BANNER_DISMISSED_KEY, useMagpieStore } from '../../stores/magpieStore'
 import { BUNDLED_PROVIDER_PRESETS } from '../../config/providerPresets'
+import { CLAUDE_CODE_IDENTITY_HEADERS } from '../../../../src/shared/clientIdentityTemplates'
+import { CLAUDE_CODE_COMPAT_VERSION } from '../../../../src/constants/claudeCodeCompatibility'
 import type { SavedProvider } from '../../types/provider'
 import { ProviderSettings } from './ProviderSettings'
 
@@ -1596,7 +1598,7 @@ describe('provider custom request headers editor', () => {
     expect(identitySelect(dialog).value).toBe('claude-code')
   })
 
-  it('falls back to Custom once the template text is hand-edited', async () => {
+  it('falls back to Custom once a template header is renamed', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
     render(<ProviderSettings />)
@@ -1609,7 +1611,14 @@ describe('provider custom request headers editor', () => {
     fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
     expect(identitySelect(dialog).value).toBe('claude-code')
 
+    // Extra user lines survive a merge, so the template still echoes. Renaming
+    // or removing one of the template's own lines is what demotes to Custom.
     fireEvent.change(textarea, { target: { value: `${textarea.value}\nX-Extra: 1` } })
+    expect(identitySelect(dialog).value).toBe('claude-code')
+
+    fireEvent.change(textarea, {
+      target: { value: textarea.value.replace('X-Client-Name: Claude Code', 'X-Client-Name: My Fork') },
+    })
     expect(identitySelect(dialog).value).toBe('custom')
   })
 
@@ -1627,6 +1636,92 @@ describe('provider custom request headers editor', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith(otherProvider.id, expect.objectContaining({
       customHeaders: expect.stringContaining('originator: codex_cli_rs'),
     })))
+  })
+
+  it('merges the template into existing headers instead of replacing them', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(textarea, { target: { value: 'User-Agent: old-agent/1.0\nX-Title: myapp' } })
+
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+
+    // The template's lines replace same-named ones; the hand-added line stays.
+    expect(textarea.value).toMatch(/^User-Agent: claude-cli\/\S+ \(external, cli\)$/m)
+    expect(textarea.value).toContain('X-Title: myapp')
+    expect(textarea.value).not.toContain('old-agent')
+    expect(identitySelect(dialog).value).toBe('claude-code')
+  })
+
+  it('fills the OpenCode identity template and rotates its session on re-apply', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'opencode' } })
+
+    // In the browser host there is no app version, so the template falls back
+    // to 'dev' — still a self-identifying UA, and detectable.
+    expect(textarea.value).toMatch(/^User-Agent: cc-haha\/\S+$/m)
+    expect(textarea.value).toMatch(/^x-opencode-session: [0-9a-f-]{36}$/m)
+    expect(identitySelect(dialog).value).toBe('opencode')
+
+    const firstSession = textarea.value.match(/^x-opencode-session: (.+)$/m)?.[1]
+    fireEvent.change(identitySelect(dialog), { target: { value: 'custom' } })
+    fireEvent.change(identitySelect(dialog), { target: { value: 'opencode' } })
+    expect(textarea.value.match(/^x-opencode-session: (.+)$/m)?.[1]).not.toBe(firstSession)
+  })
+
+  it('shows a stale hint when the saved template version drifts from this build', async () => {
+    const oldHeaders = CLAUDE_CODE_IDENTITY_HEADERS.replaceAll(CLAUDE_CODE_COMPAT_VERSION, '0.0.1-old')
+    const provider: SavedProvider = { ...otherProvider, customHeaders: oldHeaders }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, provider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const { dialog } = await openEdit(provider.id)
+    openHeadersEditor(dialog)
+    expect(identitySelect(dialog).value).toBe('claude-code')
+    expect(dialog.getByText(/older build \(v0\.0\.1-old\)/)).toBeInTheDocument()
+
+    // Re-applying the template refreshes the version and clears the hint.
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+    expect(dialog.queryByText(/older build/)).not.toBeInTheDocument()
+  })
+
+  it('rotates only the Codex session_id line from the rotate button', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+    const before = textarea.value
+    const beforeSession = before.match(/^session_id: (.+)$/m)?.[1]
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Rotate session id' }))
+    expect(textarea.value).not.toBe(before)
+    expect(textarea.value.match(/^session_id: (.+)$/m)?.[1]).not.toBe(beforeSession)
+    // Everything except the session_id line is untouched.
+    expect(textarea.value.replace(/^session_id: .+$/m, 'session_id: x')).toBe(
+      before.replace(/^session_id: .+$/m, 'session_id: x'),
+    )
+    expect(identitySelect(dialog).value).toBe('codex')
   })
 })
 
