@@ -49,7 +49,9 @@ async function fixture(options: { autoCompactOnTurnLimit?: boolean } = {}) {
     proc: { exitCode: null },
   }
   ;(service as any).sessions.set('running', session)
-  return { providers, provider, service, session, sent }
+  const forwarded: any[] = []
+  service.onOutput('running', message => { forwarded.push(message) })
+  return { providers, provider, service, session, sent, forwarded }
 }
 
 function emitApiErrorAssistant(service: ConversationService, text: string) {
@@ -118,4 +120,33 @@ test('the trigger debounces: a second turn-limit error inside the 5-minute windo
   emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
   await new Promise(resolve => setTimeout(resolve, 150))
   expect(compactCount()).toBe(first)
+})
+
+test('the auto-compact submission announces itself through the env marker', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await waitForAutoCompact(sent)
+  const marker = sent.find(entry => entry.type === 'update_environment_variables'
+    && (entry as { variables?: Record<string, string> }).variables?.CC_HAHA_AUTO_COMPACT_AT)
+  expect(marker).toBeDefined()
+  expect(Number.parseInt((marker as { variables: Record<string, string> }).variables!.CC_HAHA_AUTO_COMPACT_AT!, 10)).toBeGreaterThan(0)
+})
+
+test('while an auto-compact is pending, the turn-limit error is rewritten into a quiet system notice', async () => {
+  const { service, forwarded } = await fixture()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  // The rewrite applies immediately (synchronous, before the async submit).
+  expect(forwarded.some(message => message?.type === 'assistant' && message.isApiErrorMessage === true)).toBe(false)
+  expect(forwarded.some(message => message?.type === 'system' && message.subtype === 'auto_compact_started')).toBe(true)
+})
+
+test('a result frame ends the pending window, so later turn-limit errors surface unchanged', async () => {
+  const { service, forwarded } = await fixture()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await waitForAutoCompact(forwarded)
+  // Compaction finished (any result frame clears the pending state).
+  service.handleSdkPayload('running', JSON.stringify({ type: 'result', is_error: false, subtype: 'success' }))
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(forwarded.some(message => message?.type === 'assistant' && message.isApiErrorMessage === true)).toBe(true)
 })

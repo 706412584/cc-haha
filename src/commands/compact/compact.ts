@@ -37,6 +37,24 @@ const reactiveCompact = feature('REACTIVE_COMPACT')
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 
+/**
+ * Fork feature: the desktop sidecar answers a relay's `session_turn_limit_exceeded`
+ * 400 by submitting this /compact automatically. It announces that by pushing
+ * `CC_HAHA_AUTO_COMPACT_AT` (epoch ms) through update_environment_variables
+ * right before the command runs. When the marker is fresh the compaction is
+ * machine-initiated: the boundary marker says 'auto', so the UI labels it
+ * "自动压缩" instead of "手动压缩" and Pre/PostCompact hooks fire with the
+ * auto trigger. The freshness window covers queueing plus the compact run
+ * without leaking into a later manual /compact.
+ */
+const AUTO_COMPACT_MARKER_MAX_AGE_MS = 10 * 60_000
+
+function isAutoCompactFromEnv(): boolean {
+  const markedAt = Number.parseInt(process.env.CC_HAHA_AUTO_COMPACT_AT ?? '', 10)
+  if (!Number.isFinite(markedAt) || markedAt <= 0) return false
+  return Date.now() - markedAt < AUTO_COMPACT_MARKER_MAX_AGE_MS
+}
+
 export const call: LocalCommandCall = async (args, context) => {
   const { abortController } = context
   let { messages } = context
@@ -104,7 +122,7 @@ export const call: LocalCommandCall = async (args, context) => {
       await getCacheSharingParams(context, messagesForCompact),
       false,
       customInstructions,
-      false,
+      isAutoCompactFromEnv(),
     )
 
     // Reset lastSummarizedMessageId since legacy compaction replaces all messages
@@ -158,7 +176,7 @@ async function compactViaReactive(
     // pre-compact hooks spawn subprocesses. Neither depends on the other.
     const [hookResult, cacheSafeParams] = await Promise.all([
       executePreCompactHooks(
-        { trigger: 'manual', customInstructions: customInstructions || null },
+        { trigger: isAutoCompactFromEnv() ? 'auto' : 'manual', customInstructions: customInstructions || null },
         context.abortController.signal,
       ),
       getCacheSharingParams(context, messages),
@@ -175,7 +193,7 @@ async function compactViaReactive(
     const outcome = await reactive.reactiveCompactOnPromptTooLong(
       messages,
       cacheSafeParams,
-      { customInstructions: mergedInstructions, trigger: 'manual' },
+      { customInstructions: mergedInstructions, trigger: isAutoCompactFromEnv() ? 'auto' : 'manual' },
     )
 
     if (!outcome.ok) {

@@ -606,6 +606,16 @@ export class ConversationService {
    * because a compact turn itself takes a while on a large history.
    */
   private lastAutoCompactAt = new Map<string, number>()
+  /**
+   * Sessions whose turn-limit error was answered with an automatic /compact
+   * that has not yet finished. While set, the raw turn-limit error assistant
+   * message is replaced with a neutral notice before it reaches renderers —
+   * the user sees the compaction stream, not a dead-end 400 bubble. Cleared
+   * when the compaction's result arrives (success or failure); a failure
+   * re-surfaces the next turn-limit error untouched because the debounce
+   * window blocks an immediate second auto-compact.
+   */
+  private pendingAutoCompactSessions = new Set<string>()
   private readonly processDeps: ConversationServiceProcessDeps
 
   constructor(processDeps: ConversationServiceProcessDeps = {}) {
@@ -2867,7 +2877,7 @@ export class ConversationService {
           this.forwardTeamWorkerPermission(sessionId, session, msg)
         }
         this.maybeAutoCompactAfterTurnLimitError(sessionId, msg)
-        this.notifyOutputCallbacks(sessionId, session.outputCallbacks, msg)
+        this.notifyOutputCallbacks(sessionId, session.outputCallbacks, this.rewritePendingAutoCompactError(sessionId, msg))
       } catch {
         console.warn(
           `[ConversationService] Ignoring malformed SDK payload for ${sessionId}`,
@@ -4319,14 +4329,35 @@ export class ConversationService {
     const lastAt = this.lastAutoCompactAt.get(sessionId)
     if (lastAt !== undefined && Date.now() - lastAt < AUTO_COMPACT_DEBOUNCE_MS) return
 
+    // Suppress synchronously: this very message is about to be forwarded to
+    // renderers below, and the provider lookup below is async — marking only
+    // inside the async block would let the raw error bubble through first.
+    // If the provider turns out to have opted out, the pending flag is
+    // dropped without ever sending the compact.
+    this.pendingAutoCompactSessions.add(sessionId)
+    this.lastAutoCompactAt.set(sessionId, Date.now())
+
     void (async () => {
       try {
         if (session.providerId) {
           const provider = await this.providerService.getProvider(session.providerId).catch(() => null)
-          if (provider?.autoCompactOnTurnLimit === false) return
+          if (provider?.autoCompactOnTurnLimit === false) {
+            this.pendingAutoCompactSessions.delete(sessionId)
+            return
+          }
         }
-        if (this.sessions.get(sessionId) !== session || session.controlRevoked) return
-        this.lastAutoCompactAt.set(sessionId, Date.now())
+        if (this.sessions.get(sessionId) !== session || session.controlRevoked) {
+          this.pendingAutoCompactSessions.delete(sessionId)
+          return
+        }
+        // Tell the CLI this /compact is machine-initiated: it reads the env
+        // marker to stamp the compact boundary as 'auto' (the desktop then
+        // labels the divider "自动压缩" instead of "手动压缩") and to suppress
+        // the raw turn-limit error bubble on the first attempt.
+        this.sendSdkMessage(sessionId, {
+          type: 'update_environment_variables',
+          variables: { CC_HAHA_AUTO_COMPACT_AT: String(Date.now()) },
+        })
         const sent = await this.sendMessage(sessionId, '/compact', undefined, { synthetic: true })
         if (sent) {
           console.log(
@@ -4334,9 +4365,40 @@ export class ConversationService {
           )
         }
       } catch (error) {
+        this.pendingAutoCompactSessions.delete(sessionId)
         console.error('[ConversationService] Auto-compact after turn limit failed:', error)
       }
     })()
+  }
+
+  /**
+   * While an automatic /compact is pending, the turn-limit error that triggered
+   * it must not reach the renderer as a dead-end API-error bubble — the user
+   * would read a wall of 400 text while the compaction they need is already
+   * streaming. Rewrite that one assistant error into a quiet system notice
+   * (the compact stream itself says what is happening). Any result frame ends
+   * the pending state: a successful compact needs no error, and a failed one
+   * re-surfaces the next error normally (the debounce stops a second auto
+   * attempt, so the rewrite no longer applies).
+   */
+  private rewritePendingAutoCompactError(sessionId: string, message: any): any {
+    if (message?.type === 'result') {
+      this.pendingAutoCompactSessions.delete(sessionId)
+      return message
+    }
+    if (!this.pendingAutoCompactSessions.has(sessionId)) return message
+    if (!this.isAssistantApiErrorMessage(message)) return message
+    if (!this.extractAssistantApiErrorDetail(message).includes('session_turn_limit_exceeded')) return message
+    return {
+      type: 'system',
+      subtype: 'auto_compact_started',
+      content: 'Session turn limit reached; compacting conversation automatically.',
+      isMeta: false,
+      level: 'info',
+      uuid: typeof message.uuid === 'string' ? `${message.uuid}:auto-compact` : undefined,
+      timestamp: new Date().toISOString(),
+      session_id: sessionId,
+    }
   }
 
   private summarizeSdkMessages(messages: any[]): unknown[] {
