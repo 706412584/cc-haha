@@ -156,6 +156,11 @@ const CONTROL_READY_POLL_MS = 50
 const MAX_SEEN_SDK_MESSAGE_UUIDS = 2_000
 const AUTO_MEMORY_DIRNAME = 'memory'
 export const DESKTOP_CLI_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 6_000
+/**
+ * Debounce window for the automatic /compact after a relay's
+ * `session_turn_limit_exceeded` 400. See maybeAutoCompactAfterTurnLimitError.
+ */
+const AUTO_COMPACT_DEBOUNCE_MS = 10 * 60_000
 
 /**
  * Severity for a CLI subprocess exit, by exit code.
@@ -592,6 +597,15 @@ export class ConversationService {
   private promptSuggestionsSettingEnabled = false
   // Retired runtimes keep ownership until their actual process exits.
   private promptSuggestionWorkOwners = new Set<SessionProcess>()
+  /**
+   * SessionId -> time of the last automatic /compact triggered by a relay's
+   * `session_turn_limit_exceeded` 400. Debounces the trigger: if the compact
+   * itself fails to shrink the history below the relay's cap, the next turn
+   * hits the same 400 and re-triggering immediately would loop the user's
+   * session through compacts forever. The window is generous (10 minutes)
+   * because a compact turn itself takes a while on a large history.
+   */
+  private lastAutoCompactAt = new Map<string, number>()
   private readonly processDeps: ConversationServiceProcessDeps
 
   constructor(processDeps: ConversationServiceProcessDeps = {}) {
@@ -2852,6 +2866,7 @@ export class ConversationService {
         if (session.teamWorker && msg?.type === 'control_request' && msg.request?.subtype === 'can_use_tool') {
           this.forwardTeamWorkerPermission(sessionId, session, msg)
         }
+        this.maybeAutoCompactAfterTurnLimitError(sessionId, msg)
         this.notifyOutputCallbacks(sessionId, session.outputCallbacks, msg)
       } catch {
         console.warn(
@@ -4273,6 +4288,55 @@ export class ConversationService {
     }
 
     return null
+  }
+
+  /**
+   * Auto-compact after a relay's `session_turn_limit_exceeded` 400 (fork
+   * feature). The proxy already retries once with a trimmed history, but the
+   * persisted transcript keeps growing, so every later turn trips the same
+   * cap until a real /compact shrinks the stored history. A manual /compact
+   * is known to unblock the session, so when the failing turn carries that
+   * error code and the session's provider has not opted out
+   * (`autoCompactOnTurnLimit: false`), submit a synthetic /compact turn
+   * automatically. Debounced per session (see lastAutoCompactAt) so a cap
+   * the compact cannot satisfy does not loop.
+   *
+   * The error reaches the SDK in two shapes: an assistant message flagged
+   * `isApiErrorMessage` (the common one — verified against a real 星驰
+   * transcript), and an is_error result frame. Match both.
+   */
+  private maybeAutoCompactAfterTurnLimitError(sessionId: string, message: any): void {
+    const isErrorResult = message?.type === 'result' && message.is_error === true
+    const isApiErrorAssistant = this.isAssistantApiErrorMessage(message)
+    if (!isErrorResult && !isApiErrorAssistant) return
+    const detail = isErrorResult
+      ? (this.extractStartupDetail(message) || '')
+      : this.extractAssistantApiErrorDetail(message)
+    if (!detail.includes('session_turn_limit_exceeded')) return
+    const session = this.sessions.get(sessionId)
+    if (!session || session.antigravity) return
+
+    const lastAt = this.lastAutoCompactAt.get(sessionId)
+    if (lastAt !== undefined && Date.now() - lastAt < AUTO_COMPACT_DEBOUNCE_MS) return
+
+    void (async () => {
+      try {
+        if (session.providerId) {
+          const provider = await this.providerService.getProvider(session.providerId).catch(() => null)
+          if (provider?.autoCompactOnTurnLimit === false) return
+        }
+        if (this.sessions.get(sessionId) !== session || session.controlRevoked) return
+        this.lastAutoCompactAt.set(sessionId, Date.now())
+        const sent = await this.sendMessage(sessionId, '/compact', undefined, { synthetic: true })
+        if (sent) {
+          console.log(
+            `[ConversationService] Auto-compact submitted for ${sessionId} after session_turn_limit_exceeded`,
+          )
+        }
+      } catch (error) {
+        console.error('[ConversationService] Auto-compact after turn limit failed:', error)
+      }
+    })()
   }
 
   private summarizeSdkMessages(messages: any[]): unknown[] {

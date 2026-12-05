@@ -207,6 +207,7 @@ function buildSavedProvider(input: ImportProviderInput): SavedProvider {
     ...(input.notes !== undefined && { notes: input.notes }),
     ...(input.customHeaders?.trim() ? { customHeaders: input.customHeaders.trim() } : {}),
     ...(input.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
+    ...(input.autoCompactOnTurnLimit !== undefined && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
     ...(input.usageScript !== undefined && { usageScript: input.usageScript }),
   }
 }
@@ -578,6 +579,8 @@ export class ProviderService {
           : {}),
         ...(input.turnLimitTrimBytes !== undefined && input.turnLimitTrimBytes !== null
           && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
+        ...(input.autoCompactOnTurnLimit !== undefined && input.autoCompactOnTurnLimit !== null
+          && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
       }
       if (input.proxy === null) {
         delete updated.proxy
@@ -587,6 +590,9 @@ export class ProviderService {
       }
       if (input.turnLimitTrimBytes === null) {
         delete updated.turnLimitTrimBytes
+      }
+      if (input.autoCompactOnTurnLimit === null) {
+        delete updated.autoCompactOnTurnLimit
       }
       if (input.model1mSupport === null) {
         delete updated.model1mSupport

@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
+import { ConversationService } from './conversationService.js'
+import { ProviderService } from './providerService.js'
+
+const originalEnv = { ...process.env }
+let sandbox: string
+
+beforeEach(async () => {
+  sandbox = await mkdtemp(join(tmpdir(), 'auto-compact-turn-limit-'))
+  for (const key of Object.keys(process.env)) delete process.env[key]
+  Object.assign(process.env, createSandboxedTestEnvironment(sandbox, {}, originalEnv))
+})
+
+afterEach(async () => {
+  for (const key of Object.keys(process.env)) delete process.env[key]
+  Object.assign(process.env, originalEnv)
+  await rm(sandbox, { recursive: true, force: true })
+  mock.restore()
+})
+
+const TURN_LIMIT_ERROR_TEXT =
+  'API Error: 400 Upstream returned HTTP 400: {"error":{"code":"session_turn_limit_exceeded","message":"当前会话模型已回复 105 轮，达到上限。"}}'
+
+async function fixture(options: { autoCompactOnTurnLimit?: boolean } = {}) {
+  const providers = new ProviderService()
+  const provider = await providers.addProvider({
+    presetId: 'custom', name: 'Turn limit fixture', baseUrl: 'https://fixture.invalid/anthropic',
+    apiKey: 'fixture-key', apiFormat: 'anthropic', authStrategy: 'api_key',
+    models: { main: 'fixture', haiku: 'fixture', sonnet: 'fixture', opus: 'fixture' },
+    ...(options.autoCompactOnTurnLimit !== undefined && { autoCompactOnTurnLimit: options.autoCompactOnTurnLimit }),
+  })
+  const service = new ConversationService()
+  const sent: Array<{ type: string; message?: unknown }> = []
+  const session = {
+    providerId: provider.id,
+    providerAuth: { baseUrl: provider.baseUrl, apiKey: provider.apiKey, authToken: '' },
+    providerCustomHeaders: '',
+    sdkSocket: { send(line: string) { sent.push(JSON.parse(line)) } },
+    pendingOutbound: [],
+    pendingPermissionRequests: new Map(),
+    outputCallbacks: [],
+    sdkMessages: [],
+    sdkMessageBytes: 0,
+    seenSdkMessageUuids: new Set<string>(),
+    proc: { exitCode: null },
+  }
+  ;(service as any).sessions.set('running', session)
+  return { providers, provider, service, session, sent }
+}
+
+function emitApiErrorAssistant(service: ConversationService, text: string) {
+  // The shape a real 星驰 transcript shows: an assistant message flagged
+  // isApiErrorMessage carries the relay's 400 body in its text block.
+  service.handleSdkPayload('running', JSON.stringify({
+    type: 'assistant',
+    isApiErrorMessage: true,
+    message: { role: 'assistant', content: [{ type: 'text', text }] },
+  }))
+}
+
+function emitErrorResult(service: ConversationService, text: string) {
+  service.handleSdkPayload('running', JSON.stringify({
+    type: 'result',
+    is_error: true,
+    result: text,
+  }))
+}
+
+async function waitForAutoCompact(sent: Array<{ type: string; message?: unknown }>) {
+  for (let i = 0; i < 100; i += 1) {
+    if (sent.some(entry => entry.type === 'user')) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+test('a turn-limit 400 assistant error auto-submits a /compact turn', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await waitForAutoCompact(sent)
+  const compactTurn = sent.find(entry => entry.type === 'user')
+  expect(compactTurn).toBeDefined()
+  const content = (compactTurn!.message as { content: Array<{ type: string; text?: string }> }).content
+  expect(Array.isArray(content)).toBe(true)
+  expect(content.some(block => block.type === 'text' && block.text === '/compact')).toBe(true)
+})
+
+test('a turn-limit 400 is_error result also auto-compacts', async () => {
+  const { service, sent } = await fixture()
+  emitErrorResult(service, TURN_LIMIT_ERROR_TEXT)
+  await waitForAutoCompact(sent)
+  expect(sent.some(entry => entry.type === 'user')).toBe(true)
+})
+
+test('other API errors do not auto-compact', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, 'API Error: 500 Upstream returned HTTP 500: overloaded')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  expect(sent.filter(entry => entry.type === 'user')).toHaveLength(0)
+})
+
+test('a provider with autoCompactOnTurnLimit=false is left alone', async () => {
+  const { service, sent } = await fixture({ autoCompactOnTurnLimit: false })
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  expect(sent.filter(entry => entry.type === 'user')).toHaveLength(0)
+})
+
+test('the trigger debounces: a second turn-limit error inside the window does not compact twice', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await waitForAutoCompact(sent)
+  const compactCount = () => sent.filter(entry => entry.type === 'user').length
+  const first = compactCount()
+  emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  expect(compactCount()).toBe(first)
+})

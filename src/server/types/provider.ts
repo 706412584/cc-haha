@@ -214,6 +214,16 @@ export const SavedProviderSchema = z.object({
    */
   turnLimitTrimBytes: z.number().int().positive().optional(),
   /**
+   * When true (the default), a turn that dies with the relay's
+   * `session_turn_limit_exceeded` 400 automatically submits a `/compact`
+   * turn so the conversation continues in place instead of stalling until
+   * the user compacts by hand. Relays that cap history size keep refusing
+   * even after the proxy's one trimmed retry, and a real /compact is the
+   * only way to shrink the persisted history. Set to false on a provider
+   * to keep the old behavior (surface the error, do nothing).
+   */
+  autoCompactOnTurnLimit: z.boolean().optional(),
+  /**
    * Sticky compatibility marker: set to true when cc-haha observes this
    * provider rejecting Anthropic's `thinking` field via a 4xx like
    * "additionalModelRequestFields not supported" (typical for Bedrock
@@ -294,6 +304,7 @@ export const CreateProviderSchema = z.object({
   notes: z.string().optional(),
   customHeaders: z.string().optional(),
   turnLimitTrimBytes: z.number().int().positive().optional(),
+  autoCompactOnTurnLimit: z.boolean().optional(),
 })
 
 export const UpdateProviderSchema = z.object({
@@ -317,6 +328,7 @@ export const UpdateProviderSchema = z.object({
   notes: z.string().optional(),
   customHeaders: z.string().nullable().optional(),
   turnLimitTrimBytes: z.number().int().positive().nullable().optional(),
+  autoCompactOnTurnLimit: z.boolean().nullable().optional(),
 })
 
 export const TestProviderSchema = z.object({
