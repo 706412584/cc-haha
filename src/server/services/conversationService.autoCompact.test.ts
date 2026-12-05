@@ -109,7 +109,7 @@ test('a provider with autoCompactOnTurnLimit=false is left alone', async () => {
   expect(sent.filter(entry => entry.type === 'user')).toHaveLength(0)
 })
 
-test('the trigger debounces: a second turn-limit error inside the window does not compact twice', async () => {
+test('the trigger debounces: a second turn-limit error inside the 5-minute window does not compact twice', async () => {
   const { service, sent } = await fixture()
   emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
   await waitForAutoCompact(sent)

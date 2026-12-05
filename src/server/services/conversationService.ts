@@ -160,7 +160,7 @@ export const DESKTOP_CLI_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 6_000
  * Debounce window for the automatic /compact after a relay's
  * `session_turn_limit_exceeded` 400. See maybeAutoCompactAfterTurnLimitError.
  */
-const AUTO_COMPACT_DEBOUNCE_MS = 10 * 60_000
+const AUTO_COMPACT_DEBOUNCE_MS = 5 * 60_000
 
 /**
  * Severity for a CLI subprocess exit, by exit code.
@@ -602,7 +602,7 @@ export class ConversationService {
    * `session_turn_limit_exceeded` 400. Debounces the trigger: if the compact
    * itself fails to shrink the history below the relay's cap, the next turn
    * hits the same 400 and re-triggering immediately would loop the user's
-   * session through compacts forever. The window is generous (10 minutes)
+   * session through compacts forever. The window is generous (5 minutes)
    * because a compact turn itself takes a while on a large history.
    */
   private lastAutoCompactAt = new Map<string, number>()
