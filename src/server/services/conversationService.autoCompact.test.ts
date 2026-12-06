@@ -54,12 +54,13 @@ async function fixture(options: { autoCompactOnTurnLimit?: boolean } = {}) {
   return { providers, provider, service, session, sent, forwarded }
 }
 
-function emitApiErrorAssistant(service: ConversationService, text: string) {
+function emitApiErrorAssistant(service: ConversationService, text: string, businessErrorCode?: string) {
   // The shape a real 星驰 transcript shows: an assistant message flagged
   // isApiErrorMessage carries the relay's 400 body in its text block.
   service.handleSdkPayload('running', JSON.stringify({
     type: 'assistant',
     isApiErrorMessage: true,
+    ...(businessErrorCode ? { businessErrorCode } : {}),
     message: { role: 'assistant', content: [{ type: 'text', text }] },
   }))
 }
@@ -149,4 +150,33 @@ test('a result frame ends the pending window, so later turn-limit errors surface
   emitApiErrorAssistant(service, TURN_LIMIT_ERROR_TEXT)
   await new Promise(resolve => setTimeout(resolve, 50))
   expect(forwarded.some(message => message?.type === 'assistant' && message.isApiErrorMessage === true)).toBe(true)
+})
+
+// The shape a real chatflowsai transcript shows for the generic
+// context-window refusal (4df73097, 2026-12-06): the assistant error carries
+// businessErrorCode prompt_too_long with the OpenAI wording, and the local
+// ContextUsage estimate still read "not full" — the wire volume was.
+const PROMPT_TOO_LONG_ERROR_TEXT =
+  'API Error: 400 Upstream returned HTTP 400: {"error":{"type":"invalid_request_error","message":"Your input exceeds the context window of this model. Please adjust your input and try again."}}'
+
+test('a prompt_too_long assistant error also auto-submits a /compact turn', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, PROMPT_TOO_LONG_ERROR_TEXT, 'prompt_too_long')
+  await waitForAutoCompact(sent)
+  const compactTurn = sent.find(entry => entry.type === 'user')
+  expect(compactTurn).toBeDefined()
+})
+
+test('a prompt_too_long error without the businessErrorCode still triggers on wording', async () => {
+  const { service, sent } = await fixture()
+  emitApiErrorAssistant(service, 'API Error: 400 Your input exceeds the context window of this model.')
+  await waitForAutoCompact(sent)
+  expect(sent.some(entry => entry.type === 'user')).toBe(true)
+})
+
+test('while a prompt_too_long-triggered auto-compact is pending, the error is rewritten quietly', async () => {
+  const { service, forwarded } = await fixture()
+  emitApiErrorAssistant(service, PROMPT_TOO_LONG_ERROR_TEXT, 'prompt_too_long')
+  expect(forwarded.some(message => message?.type === 'assistant' && message.isApiErrorMessage === true)).toBe(false)
+  expect(forwarded.some(message => message?.type === 'system' && message.subtype === 'auto_compact_started')).toBe(true)
 })

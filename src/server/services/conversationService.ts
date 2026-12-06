@@ -4314,6 +4314,15 @@ export class ConversationService {
    * The error reaches the SDK in two shapes: an assistant message flagged
    * `isApiErrorMessage` (the common one — verified against a real 星驰
    * transcript), and an is_error result frame. Match both.
+   *
+   * The trigger set also includes the generic context-window refusal
+   * (`businessErrorCode: prompt_too_long` — OpenAI-style "Your input exceeds
+   * the context window of this model"). The local ContextUsage estimate lags
+   * behind the wire volume — a session that idle-sits for hours while tools
+   * appended large results (Read/Edit outputs ride the full-history replay)
+   * reads "not full" locally yet is rejected upstream. A manual /compact
+   * unblocked exactly that case (4df73097, 2026-12-06), so it joins the
+   * same auto-compact machinery.
    */
   private maybeAutoCompactAfterTurnLimitError(sessionId: string, message: any): void {
     const isErrorResult = message?.type === 'result' && message.is_error === true
@@ -4322,7 +4331,12 @@ export class ConversationService {
     const detail = isErrorResult
       ? (this.extractStartupDetail(message) || '')
       : this.extractAssistantApiErrorDetail(message)
-    if (!detail.includes('session_turn_limit_exceeded')) return
+    const isTurnLimit = detail.includes('session_turn_limit_exceeded')
+    const isPromptTooLong =
+      message?.businessErrorCode === 'prompt_too_long'
+      || detail.includes('Prompt is too long')
+      || detail.includes('exceeds the context window')
+    if (!isTurnLimit && !isPromptTooLong) return
     const session = this.sessions.get(sessionId)
     if (!session || session.antigravity) return
 
@@ -4361,7 +4375,7 @@ export class ConversationService {
         const sent = await this.sendMessage(sessionId, '/compact', undefined, { synthetic: true })
         if (sent) {
           console.log(
-            `[ConversationService] Auto-compact submitted for ${sessionId} after session_turn_limit_exceeded`,
+            `[ConversationService] Auto-compact submitted for ${sessionId} after ${isTurnLimit ? 'session_turn_limit_exceeded' : 'prompt_too_long'}`,
           )
         }
       } catch (error) {
@@ -4372,14 +4386,14 @@ export class ConversationService {
   }
 
   /**
-   * While an automatic /compact is pending, the turn-limit error that triggered
-   * it must not reach the renderer as a dead-end API-error bubble — the user
-   * would read a wall of 400 text while the compaction they need is already
-   * streaming. Rewrite that one assistant error into a quiet system notice
-   * (the compact stream itself says what is happening). Any result frame ends
-   * the pending state: a successful compact needs no error, and a failed one
-   * re-surfaces the next error normally (the debounce stops a second auto
-   * attempt, so the rewrite no longer applies).
+   * While an automatic /compact is pending, the trigger error (turn-limit OR
+   * prompt-too-long) must not reach the renderer as a dead-end API-error
+   * bubble — the user would read a wall of 400 text while the compaction they
+   * need is already streaming. Rewrite that one assistant error into a quiet
+   * system notice (the compact stream itself says what is happening). Any
+   * result frame ends the pending state: a successful compact needs no
+   * error, and a failed one re-surfaces the next error normally (the
+   * debounce stops a second auto attempt, so the rewrite no longer applies).
    */
   private rewritePendingAutoCompactError(sessionId: string, message: any): any {
     if (message?.type === 'result') {
@@ -4388,11 +4402,17 @@ export class ConversationService {
     }
     if (!this.pendingAutoCompactSessions.has(sessionId)) return message
     if (!this.isAssistantApiErrorMessage(message)) return message
-    if (!this.extractAssistantApiErrorDetail(message).includes('session_turn_limit_exceeded')) return message
+    const detail = this.extractAssistantApiErrorDetail(message)
+    const isTrigger =
+      detail.includes('session_turn_limit_exceeded')
+      || message?.businessErrorCode === 'prompt_too_long'
+      || detail.includes('Prompt is too long')
+      || detail.includes('exceeds the context window')
+    if (!isTrigger) return message
     return {
       type: 'system',
       subtype: 'auto_compact_started',
-      content: 'Session turn limit reached; compacting conversation automatically.',
+      content: 'Session context limit reached; compacting conversation automatically.',
       isMeta: false,
       level: 'info',
       uuid: typeof message.uuid === 'string' ? `${message.uuid}:auto-compact` : undefined,
