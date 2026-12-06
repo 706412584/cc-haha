@@ -41,25 +41,37 @@ export const CLAUDE_CODE_IDENTITY_HEADERS = [
  * official-login path) — the test module pins that relationship so the two
  * constants cannot drift apart silently.
  */
-export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.170.0'
+export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.174.0'
 
 /**
  * The Codex CLI identity set, as accepted by gateways that whitelist official
  * Codex clients (verified against api666.zzzcoding.org, whose 403 turns into
- * a pass once `originator` + `X-Codex-Beta-Features` are present). The session
- * id is per-provider and persisted, not regenerated per request: real Codex
- * keeps one session id per conversation, and the fingerprint check only needs
- * the header to exist.
+ * a pass once the full set below is present). The session id is per-provider
+ * and persisted, not regenerated per request: real Codex keeps one session id
+ * per conversation, and the fingerprint check only needs the header to exist.
  *
  * Header names/values mirror what openai/codex `codex-rs` actually sends on
- * Responses requests as of ~0.170.0 (client.rs build_responses_headers +
- * codex-api requests/headers.rs):
+ * Responses requests as of ~0.174.0 (client.rs build_responses_headers +
+ * codex-api requests/headers.rs; full set captured from a live 0.174.0
+ * `codex exec` request on 2026-12-06):
  * - `session-id` (hyphenated): the CLI stopped sending the underscored
  *   `session_id` spelling in #22193 (2026-05-13) because some proxies reject
- *   underscore header names.
- * - `x-codex-exclude`: sent unconditionally with this exact value; harmless
- *   to unknown upstreams (they ignore unknown headers) but part of what a
- *   fingerprinting gateway sees on a real Codex request.
+ *   underscore header names. zzzcoding's client check reads THIS header —
+ *   an underscored-only set reads as a non-official client and gets the
+ *   "This account only allows Codex official clients" 403 even with every
+ *   other header in place (verified by leave-one-out bisection 2026-12-06).
+ * - `thread-id` / `x-client-request-id`: same per-conversation UUID as
+ *   session-id in the captured requests.
+ * - `x-codex-window-id`: `<session-id>:<window-number>`.
+ * - `x-codex-exclude` / `x-codex-exclude-stream-fields`: sent
+ *   unconditionally with these exact values; harmless to unknown upstreams
+ *   (they ignore unknown headers) but part of what a fingerprinting gateway
+ *   sees on a real Codex request.
+ * - `x-openai-internal-codex-responses-lite: true`: opt-out marker for
+ *   response fields the CLI does not read.
+ * `x-codex-turn-metadata` (a large JSON with installation/session/turn ids)
+ * is deliberately omitted: the gateway's check passes without it and it
+ * carries no per-provider value worth persisting.
  */
 export function codexIdentityHeaders(sessionId: string): string {
   return [
@@ -71,7 +83,12 @@ export function codexIdentityHeaders(sessionId: string): string {
     'OpenAI-Beta: responses=experimental',
     'X-Codex-Beta-Features: remote_compaction_v2',
     'x-codex-exclude: tools,usage.attribution',
+    'x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content',
+    'x-openai-internal-codex-responses-lite: true',
     `session-id: ${sessionId}`,
+    `thread-id: ${sessionId}`,
+    `x-client-request-id: ${sessionId}`,
+    `x-codex-window-id: ${sessionId}:0`,
   ].join('\n')
 }
 
@@ -163,10 +180,13 @@ function templateHeaderLines(template: IdentityTemplate, text: string): Array<[n
     if (!version) return []
     const sessionEntry = parseHeaderLines(text).find(([name]) => CODEX_SESSION_HEADER_NAMES.has(name.toLowerCase()))
     if (!sessionEntry?.[1]) return []
-    // `x-codex-exclude` joined the template after it joined real Codex
-    // requests; a set saved without it is still the codex template (the
-    // caller's stale hint covers refreshing it).
+    // The template grew over time: `x-codex-exclude` joined first, then the
+    // 0.174.0 capture added exclude-stream-fields / responses-lite /
+    // thread-id / x-client-request-id / x-codex-window-id. A set saved by an
+    // older build without the newer lines is still the codex template — the
+    // caller's stale hint covers refreshing it (see findStaleIdentityTemplate).
     const hasExclude = /^x-codex-exclude:\s*\S+/im.test(text)
+    const hasThread = /^thread-id:\s*\S+/im.test(text)
     const lines = [
       `User-Agent: codex_cli_rs/${version} (Windows 11; x86_64) xterm-256color`,
       'originator: codex_cli_rs',
@@ -174,7 +194,18 @@ function templateHeaderLines(template: IdentityTemplate, text: string): Array<[n
       'X-Codex-Beta-Features: remote_compaction_v2',
     ]
     if (hasExclude) lines.push('x-codex-exclude: tools,usage.attribution')
-    lines.push(`${sessionEntry[0]}: ${sessionEntry[1]}`)
+    if (hasThread) {
+      lines.push(
+        'x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content',
+        'x-openai-internal-codex-responses-lite: true',
+        `session-id: ${sessionEntry[1]}`,
+        `thread-id: ${sessionEntry[1]}`,
+        `x-client-request-id: ${sessionEntry[1]}`,
+        `x-codex-window-id: ${sessionEntry[1]}:0`,
+      )
+    } else {
+      lines.push(`${sessionEntry[0]}: ${sessionEntry[1]}`)
+    }
     return parseHeaderLines(lines.join('\n'))
   }
   if (template === 'opencode') {
@@ -300,25 +331,39 @@ export function mergeIdentityHeaders(existing: string | undefined | null, templa
 }
 
 /**
- * Replaces only the session header line (`session-id`, or the legacy
- * underscored `session_id`) of a Codex template set — or any headers text that
- * carries one — with a fresh id, leaving every other line untouched, and
- * normalizes the name to the CLI's current hyphenated spelling. The UI offers
- * this as "rotate session id" for gateways that tie a session id to a
- * conversation quota. Returns null when no session line exists.
+ * Replaces the id-carrying header lines of a Codex template set — or any
+ * headers text that carries them — with a fresh id, leaving every other line
+ * untouched, and normalizes the session header's name to the CLI's current
+ * hyphenated spelling. The 0.174.0 template carries the SAME id on four
+ * lines (`session-id`, `thread-id`, `x-client-request-id`, and the
+ * `<session-id>:0` window id), so a rotation must move them together: leaving
+ * a stale thread-id behind makes the set read as a different conversation
+ * than the session header names. The UI offers this as "rotate session id"
+ * for gateways that tie a session id to a conversation quota. Returns null
+ * when no session line exists.
  */
 export function rotateCodexSessionId(text: string | undefined | null, newSessionId: string): string | null {
   if (!text) return null
   const lines = text.split(/\r?\n/)
   let found = false
   const result = lines.map((line) => {
-    if (found) return line
     const colonIdx = line.indexOf(':')
     if (colonIdx === -1) return line
     const name = line.slice(0, colonIdx).trim().toLowerCase()
-    if (!CODEX_SESSION_HEADER_NAMES.has(name)) return line
-    found = true
-    return `session-id: ${newSessionId}`
+    const value = line.slice(colonIdx + 1).trim()
+    if (CODEX_SESSION_HEADER_NAMES.has(name)) {
+      found = true
+      return `session-id: ${newSessionId}`
+    }
+    if (name === 'thread-id' || name === 'x-client-request-id') {
+      found = true
+      return `${line.slice(0, colonIdx).trim()}: ${newSessionId}`
+    }
+    if (name === 'x-codex-window-id' && /^\S+:\d+$/.test(value)) {
+      found = true
+      return `x-codex-window-id: ${newSessionId}:0`
+    }
+    return line
   })
   return found ? result.join('\n') : null
 }

@@ -1701,7 +1701,7 @@ describe('provider custom request headers editor', () => {
     expect(dialog.queryByText(/older build/)).not.toBeInTheDocument()
   })
 
-  it('rotates only the Codex session line from the rotate button', async () => {
+  it('rotates every Codex id-carrying line from the rotate button', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
     render(<ProviderSettings />)
@@ -1717,11 +1717,16 @@ describe('provider custom request headers editor', () => {
 
     fireEvent.click(dialog.getByRole('button', { name: 'Rotate session id' }))
     expect(textarea.value).not.toBe(before)
-    expect(textarea.value.match(/^session-id: (.+)$/m)?.[1]).not.toBe(beforeSession)
-    // Everything except the session-id line is untouched.
-    expect(textarea.value.replace(/^session-id: .+$/m, 'session-id: x')).toBe(
-      before.replace(/^session-id: .+$/m, 'session-id: x'),
-    )
+    const afterSession = textarea.value.match(/^session-id: (.+)$/m)?.[1]
+    expect(afterSession).not.toBe(beforeSession)
+    // The id-carrying lines all move together: thread-id, request id, and the
+    // window id share the new session id.
+    expect(textarea.value).toContain(`thread-id: ${afterSession}`)
+    expect(textarea.value).toContain(`x-client-request-id: ${afterSession}`)
+    expect(textarea.value).toContain(`x-codex-window-id: ${afterSession}:0`)
+    // Lines that carry no id are untouched.
+    const idLine = /^(session-id|thread-id|x-client-request-id|x-codex-window-id): .+$/gm
+    expect(textarea.value.replace(idLine, 'id-line')).toBe(before.replace(idLine, 'id-line'))
     expect(identitySelect(dialog).value).toBe('codex')
   })
 })

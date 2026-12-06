@@ -190,15 +190,20 @@ describe('client identity templates', () => {
     expect(rotated).not.toContain('session_id')
   })
 
-  test('rotateCodexSessionId swaps only the session line', () => {
+  test('rotateCodexSessionId swaps every id-carrying line together', () => {
     const text = codexIdentityHeaders('old-session')
     const rotated = rotateCodexSessionId(text, 'new-session')
     expect(rotated).toContain('session-id: new-session')
+    expect(rotated).toContain('thread-id: new-session')
+    expect(rotated).toContain('x-client-request-id: new-session')
+    expect(rotated).toContain('x-codex-window-id: new-session:0')
     expect(rotated).not.toContain('old-session')
-    // Every other line is untouched.
-    expect(rotated?.split('\n').filter((line) => line !== 'session-id: new-session').join('\n')).toBe(
-      text.split('\n').filter((line) => line !== 'session-id: old-session').join('\n'),
+    // Non-id lines are untouched.
+    expect(rotated?.split('\n').filter(line => !line.includes('new-session')).join('\n')).toBe(
+      text.split('\n').filter(line => !line.includes('old-session')).join('\n'),
     )
+    // A legacy set rotates its single underscored line and normalizes the name.
+    expect(rotateCodexSessionId('session_id: legacy-id', 'new-session')).toBe('session-id: new-session')
     // No session line → null (nothing to rotate).
     expect(rotateCodexSessionId('User-Agent: x', 'new-session')).toBeNull()
     expect(rotateCodexSessionId(undefined, 'new-session')).toBeNull()
