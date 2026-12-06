@@ -19,7 +19,7 @@ const SESSION_ID = '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
 
 describe('client identity templates', () => {
   test('emits curl-style Name: Value lines only', () => {
-    for (const text of [CLAUDE_CODE_IDENTITY_HEADERS, codexIdentityHeaders(SESSION_ID), opencodeIdentityHeaders('0.9.11', SESSION_ID)]) {
+    for (const text of [CLAUDE_CODE_IDENTITY_HEADERS, codexIdentityHeaders(), opencodeIdentityHeaders('0.9.11', SESSION_ID)]) {
       const lines = text.split('\n')
       expect(lines.length).toBeGreaterThan(1)
       for (const line of lines) {
@@ -46,15 +46,19 @@ describe('client identity templates', () => {
   })
 
   test('carries the whole Codex identity set the gateways check', () => {
-    const text = codexIdentityHeaders(SESSION_ID)
+    const text = codexIdentityHeaders()
     expect(text).toContain('originator: codex_cli_rs')
     expect(text).toContain('OpenAI-Beta: responses=experimental')
     expect(text).toContain('X-Codex-Beta-Features: remote_compaction_v2')
     expect(text).toContain('x-codex-exclude: tools,usage.attribution')
     // Hyphenated only: the CLI dropped the underscored spelling in #22193
     // because some proxies reject underscore header names.
-    expect(text).toContain(`session-id: ${SESSION_ID}`)
+    expect(text).toContain('session-id: $SESSION_ID')
     expect(text).not.toContain('session_id')
+    // Every id-carrying line derives from the same placeholder.
+    expect(text).toContain('thread-id: $SESSION_ID')
+    expect(text).toContain('x-client-request-id: $SESSION_ID')
+    expect(text).toContain('x-codex-window-id: $SESSION_ID:0')
     expect(text).toContain(
       `User-Agent: codex_cli_rs/${CODEX_IDENTITY_TEMPLATE_VERSION} (Windows 11; x86_64) xterm-256color`,
     )
@@ -68,7 +72,7 @@ describe('client identity templates', () => {
 
   test('detects the template a text came from', () => {
     expect(detectIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS)).toBe('claude-code')
-    expect(detectIdentityTemplate(codexIdentityHeaders('abc'))).toBe('codex')
+    expect(detectIdentityTemplate(codexIdentityHeaders())).toBe('codex')
     expect(detectIdentityTemplate(opencodeIdentityHeaders('0.9.11', 'abc'))).toBe('opencode')
     expect(detectIdentityTemplate('X-Whatever: 1')).toBe('custom')
     expect(detectIdentityTemplate(undefined)).toBe('custom')
@@ -77,7 +81,7 @@ describe('client identity templates', () => {
     // the template (the dropdown stays on it and the stale check keeps
     // applying). What demotes to custom is removing/renaming a template line.
     expect(detectIdentityTemplate(`${CLAUDE_CODE_IDENTITY_HEADERS}\nX-Extra: 1`)).toBe('claude-code')
-    expect(detectIdentityTemplate(`${codexIdentityHeaders('abc')}\nX-Extra: 1`)).toBe('codex')
+    expect(detectIdentityTemplate(`${codexIdentityHeaders()}\nX-Extra: 1`)).toBe('codex')
     // A renamed template header (role tweak) is a custom set too.
     expect(detectIdentityTemplate(CLAUDE_CODE_IDENTITY_HEADERS.replace('X-Client-Name: Claude Code', 'X-Client-Name: My Fork'))).toBe('custom')
     // A removed template line is a custom set.
@@ -93,7 +97,7 @@ describe('client identity templates', () => {
     )
     expect(detectIdentityTemplate(oldClaude)).toBe('claude-code')
 
-    const oldCodex = codexIdentityHeaders('abc').replaceAll(
+    const oldCodex = codexIdentityHeaders().replaceAll(
       CODEX_IDENTITY_TEMPLATE_VERSION,
       '0.0.1-old',
     )
@@ -113,7 +117,7 @@ describe('client identity templates', () => {
       savedVersion: '0.0.1-old',
     })
 
-    const oldCodex = codexIdentityHeaders('abc').replaceAll(
+    const oldCodex = codexIdentityHeaders().replaceAll(
       CODEX_IDENTITY_TEMPLATE_VERSION,
       '0.0.1-old',
     )
@@ -150,12 +154,12 @@ describe('client identity templates', () => {
   })
 
   test('mergeIdentityHeaders appends when the text is empty or malformed', () => {
-    expect(mergeIdentityHeaders('', codexIdentityHeaders(SESSION_ID))).toBe(codexIdentityHeaders(SESSION_ID))
-    expect(mergeIdentityHeaders(undefined, codexIdentityHeaders(SESSION_ID))).toBe(codexIdentityHeaders(SESSION_ID))
+    expect(mergeIdentityHeaders('', codexIdentityHeaders())).toBe(codexIdentityHeaders())
+    expect(mergeIdentityHeaders(undefined, codexIdentityHeaders())).toBe(codexIdentityHeaders())
     // Malformed lines survive verbatim rather than being silently dropped.
-    const merged = mergeIdentityHeaders('not a header line', codexIdentityHeaders(SESSION_ID))
+    const merged = mergeIdentityHeaders('not a header line', codexIdentityHeaders())
     expect(merged).toContain('not a header line')
-    expect(merged).toContain(`session-id: ${SESSION_ID}`)
+    expect(merged).toContain('session-id: $SESSION_ID')
   })
 
   test('mergeIdentityHeaders replaces case-insensitively like Headers folding', () => {
@@ -178,8 +182,8 @@ describe('client identity templates', () => {
     ].join('\n')
     expect(detectIdentityTemplate(legacy)).toBe('codex')
 
-    const merged = mergeIdentityHeaders(legacy, codexIdentityHeaders('new-id'))
-    expect(merged).toContain('session-id: new-id')
+    const merged = mergeIdentityHeaders(legacy, codexIdentityHeaders())
+    expect(merged).toContain('session-id: $SESSION_ID')
     expect(merged).not.toContain('session_id')
     expect(merged).toContain('x-codex-exclude: tools,usage.attribution')
     expect(detectIdentityTemplate(merged)).toBe('codex')
@@ -191,16 +195,18 @@ describe('client identity templates', () => {
   })
 
   test('rotateCodexSessionId swaps every id-carrying line together', () => {
-    const text = codexIdentityHeaders('old-session')
+    // On a derived ($SESSION_ID) set, rotation pins a fresh literal id — the
+    // escape hatch from per-conversation derivation.
+    const text = codexIdentityHeaders()
     const rotated = rotateCodexSessionId(text, 'new-session')
     expect(rotated).toContain('session-id: new-session')
     expect(rotated).toContain('thread-id: new-session')
     expect(rotated).toContain('x-client-request-id: new-session')
     expect(rotated).toContain('x-codex-window-id: new-session:0')
-    expect(rotated).not.toContain('old-session')
+    expect(rotated).not.toContain('$SESSION_ID')
     // Non-id lines are untouched.
     expect(rotated?.split('\n').filter(line => !line.includes('new-session')).join('\n')).toBe(
-      text.split('\n').filter(line => !line.includes('old-session')).join('\n'),
+      text.split('\n').filter(line => !line.includes('$SESSION_ID')).join('\n'),
     )
     // A legacy set rotates its single underscored line and normalizes the name.
     expect(rotateCodexSessionId('session_id: legacy-id', 'new-session')).toBe('session-id: new-session')

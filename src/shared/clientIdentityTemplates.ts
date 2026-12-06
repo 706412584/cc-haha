@@ -46,9 +46,7 @@ export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.174.0'
 /**
  * The Codex CLI identity set, as accepted by gateways that whitelist official
  * Codex clients (verified against api666.zzzcoding.org, whose 403 turns into
- * a pass once the full set below is present). The session id is per-provider
- * and persisted, not regenerated per request: real Codex keeps one session id
- * per conversation, and the fingerprint check only needs the header to exist.
+ * a pass once the full set below is present).
  *
  * Header names/values mirror what openai/codex `codex-rs` actually sends on
  * Responses requests as of ~0.174.0 (client.rs build_responses_headers +
@@ -72,8 +70,16 @@ export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.174.0'
  * `x-codex-turn-metadata` (a large JSON with installation/session/turn ids)
  * is deliberately omitted: the gateway's check passes without it and it
  * carries no per-provider value worth persisting.
+ *
+ * Fork feature — `$SESSION_ID` derivation: the id lines carry the
+ * `$SESSION_ID` placeholder instead of a baked UUID. The proxy replaces it
+ * with the inbound `x-claude-code-session-id` (the cc-haha conversation id)
+ * on its way upstream, so every cc-haha conversation is its own Codex
+ * conversation to the gateway — real Codex semantics, and per-conversation
+ * quotas count conversations separately. A literal id still works verbatim
+ * for users who prefer a pinned one.
  */
-export function codexIdentityHeaders(sessionId: string): string {
+export function codexIdentityHeaders(): string {
   return [
     // `User-Agent` must match the CLI's own casing: the API client builds its
     // default headers as a plain object, so a differently-cased key would NOT
@@ -85,10 +91,10 @@ export function codexIdentityHeaders(sessionId: string): string {
     'x-codex-exclude: tools,usage.attribution',
     'x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content',
     'x-openai-internal-codex-responses-lite: true',
-    `session-id: ${sessionId}`,
-    `thread-id: ${sessionId}`,
-    `x-client-request-id: ${sessionId}`,
-    `x-codex-window-id: ${sessionId}:0`,
+    'session-id: $SESSION_ID',
+    'thread-id: $SESSION_ID',
+    'x-client-request-id: $SESSION_ID',
+    'x-codex-window-id: $SESSION_ID:0',
   ].join('\n')
 }
 
@@ -180,6 +186,9 @@ function templateHeaderLines(template: IdentityTemplate, text: string): Array<[n
     if (!version) return []
     const sessionEntry = parseHeaderLines(text).find(([name]) => CODEX_SESSION_HEADER_NAMES.has(name.toLowerCase()))
     if (!sessionEntry?.[1]) return []
+    // The 0.174.0+ template's id lines carry the `$SESSION_ID` placeholder;
+    // the captured values round-trip verbatim (placeholder included) so
+    // detect→merge keeps a derived set derived.
     // The template grew over time: `x-codex-exclude` joined first, then the
     // 0.174.0 capture added exclude-stream-fields / responses-lite /
     // thread-id / x-client-request-id / x-codex-window-id. A set saved by an

@@ -78,7 +78,7 @@ import {
   type TraceProviderInfo,
 } from '../services/traceCaptureService.js'
 import { resolveModelApiBaseUrl, resolveModelApiRule } from '../../shared/modelApiFormats.js'
-import { applyUpstreamHeaders, resolveUpstreamHeaders } from './upstreamHeaders.js'
+import { applyUpstreamHeaders, resolveUpstreamHeaders, UPSTREAM_SESSION_ID_PLACEHOLDER } from './upstreamHeaders.js'
 import {
   SESSION_LIMIT_ERROR_CODE,
   getEffectiveUpstreamSessionId,
@@ -87,7 +87,22 @@ import {
   templateCarriesSessionId,
 } from './sessionRotation.js'
 import { TURN_LIMIT_BUDGET_ENV, TURN_LIMIT_ERROR_CODE, trimHistoryForTurnLimit } from './historyTrim.js'
+import { parseCustomHeaderLines } from './upstreamHeaders.js'
 import { ManagedSettingsService } from '../services/managedSettingsService.js'
+
+/**
+ * Fork feature: whether the provider's saved custom headers carry the
+ * `$SESSION_ID` placeholder. Together with a preset template carrying it, this
+ * decides whether the conversation id travels upstream at all — the
+ * per-conversation rotation in sessionRotation.ts only makes sense when it
+ * does. The CLI has already substituted nothing: it sends the literal
+ * placeholder through, and forwardClientHeaders derives it at the proxy.
+ */
+function customHeadersCarrySessionId(customHeaders: string | undefined): boolean {
+  if (!customHeaders) return false
+  return Object.values(parseCustomHeaderLines(customHeaders))
+    .some(value => value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER))
+}
 
 const providerService = new ProviderService()
 const MAX_CREDENTIAL_ERROR_BYTES = 64_000
@@ -560,8 +575,12 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   // `session_request_limit_exceeded` once its cap is hit. The request body
   // already re-sends the full history, so only the id sent upstream needs to
   // change — see sessionRotation.ts. The local session identity (trace,
-  // prompt-cache routing) keeps using the inbound id.
+  // prompt-cache routing) keeps using the inbound id. Rotation applies when the
+  // conversation id actually travels upstream: a preset's `$SESSION_ID`
+  // template OR the user's customHeaders carrying the same placeholder.
   const sessionRotationEnabled = templateCarriesSessionId(config.upstreamHeaders)
+    || Object.values(config.upstreamHeaders).some(value => value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER))
+    || customHeadersCarrySessionId(config.customHeaders)
   const effectiveUpstreamSessionId = inboundSessionId && sessionRotationEnabled
     ? getEffectiveUpstreamSessionId(inboundSessionId)
     : inboundSessionId
@@ -859,6 +878,17 @@ const ANTHROPIC_PROTOCOL_HEADERS = new Set([
  * client identity always survives the protocol hop — third-party gateways
  * whitelist on it (e.g. xingchiapi answers `403 client_not_allowed` when the
  * User-Agent does not name a supported programming client).
+ *
+ * Fork feature — `$SESSION_ID` derivation: a user's custom header value may
+ * carry the `$SESSION_ID` placeholder (the Codex identity template's
+ * session-id/thread-id/x-client-request-id/x-codex-window-id lines do). The
+ * CLI sends the literal through, and the substitution happens HERE so every
+ * protocol path derives the same per-conversation id: the inbound
+ * `x-claude-code-session-id` (the cc-haha conversation id) replaces it, the
+ * same id the preset `$SESSION_ID` path resolves from. Without a conversation
+ * (no inbound session header), the placeholder stays literal — the header
+ * still tells the gateway which client this is, and a conversation-bound id
+ * would be a lie.
  */
 function forwardClientHeaders(
   incomingHeaders: Headers,
@@ -866,6 +896,11 @@ function forwardClientHeaders(
 ): Record<string, string> {
   const forwarded: Record<string, string> = {}
   const deny = hopByHopDenySet(incomingHeaders)
+  const inboundSessionId = incomingHeaders.get('x-claude-code-session-id')?.trim()
+  // The same effective id the preset path resolves: a conversation whose
+  // upstream id was rotated (relay per-conversation caps) must rotate the
+  // custom-header ids with it, or the two would disagree mid-conversation.
+  const sessionId = inboundSessionId ? getEffectiveUpstreamSessionId(inboundSessionId) : undefined
   for (const [name, value] of incomingHeaders.entries()) {
     const lower = name.toLowerCase()
     if (!value) continue
@@ -875,7 +910,9 @@ function forwardClientHeaders(
     if (lower === 'host' || lower === 'content-type' || lower === 'content-length') continue
     if (lower === 'x-api-key' || lower === 'authorization' || lower === 'x-goog-api-key') continue
     if (crossProtocol && (ANTHROPIC_PROTOCOL_HEADERS.has(lower) || lower.startsWith('x-stainless-'))) continue
-    forwarded[name] = value
+    forwarded[name] = sessionId && value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER)
+      ? value.split(UPSTREAM_SESSION_ID_PLACEHOLDER).join(sessionId)
+      : value
   }
   return forwarded
 }

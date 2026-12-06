@@ -1886,10 +1886,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   )
   const handleIdentityTemplateChange = (template: IdentityTemplate) => {
     if (template === 'custom') return
-    // The session id is generated once per apply and persists with the
-    // provider: gateways fingerprint it per conversation, not per request.
+    // The Codex set carries the $SESSION_ID placeholder: the proxy derives the
+    // id per cc-haha conversation on its way upstream, so there is nothing to
+    // bake at apply time. OpenCode keeps its persisted per-provider UUID.
     const headers = template === 'codex'
-      ? codexIdentityHeaders(crypto.randomUUID())
+      ? codexIdentityHeaders()
       : template === 'opencode'
         ? opencodeIdentityHeaders(appVersionForIdentity ?? 'dev', crypto.randomUUID())
         : CLAUDE_CODE_IDENTITY_HEADERS

@@ -1575,7 +1575,10 @@ describe('provider custom request headers editor', () => {
     expect(textarea.value).toContain('OpenAI-Beta: responses=experimental')
     expect(textarea.value).toContain('X-Codex-Beta-Features: remote_compaction_v2')
     expect(textarea.value).toContain('x-codex-exclude: tools,usage.attribution')
-    expect(textarea.value).toMatch(/session-id: [0-9a-f-]{36}/)
+    // The id lines carry the $SESSION_ID placeholder: the proxy derives them
+    // from the cc-haha conversation id per request.
+    expect(textarea.value).toContain('session-id: $SESSION_ID')
+    expect(textarea.value).toContain('thread-id: $SESSION_ID')
     const settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toContain('originator: codex_cli_rs')
     // The select now echoes the template it just produced.

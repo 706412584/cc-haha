@@ -94,7 +94,7 @@ import {
   resolveProviderApiKey,
 } from './providerRuntimeEnv.js'
 import { resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
-import { applyUpstreamHeaders, parseCustomHeaderLines, probeClientHeaders, probeSystemBlocks, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
+import { applyUpstreamHeaders, parseCustomHeaderLines, probeClientHeaders, probeSystemBlocks, resolveUpstreamHeaders, UPSTREAM_SESSION_ID_PLACEHOLDER } from '../proxy/upstreamHeaders.js'
 import {
   getNetworkProxyFetchOptions,
   loadNetworkSettings,
@@ -1079,6 +1079,8 @@ export class ProviderService {
     authStrategy: ProviderAuthStrategy
     modelApiFormats: ModelApiFormatRule<ModelApiFormat>[]
     upstreamHeaders: Record<string, string>
+    /** Saved per-provider custom headers; the proxy checks them for $SESSION_ID. */
+    customHeaders?: string
     requestCompatibility?: RequestCompatibility
     proxy?: ProviderProxyConfig
     /** See SavedProviderSchema.turnLimitTrimBytes. */
@@ -1096,6 +1098,7 @@ export class ProviderService {
         authStrategy: provider.authStrategy ?? getPresetAuthStrategy(provider.presetId),
         modelApiFormats: getPresetModelApiFormats(provider.presetId),
         upstreamHeaders: getPresetUpstreamHeaders(provider.presetId),
+        ...(provider.customHeaders !== undefined && { customHeaders: provider.customHeaders }),
         ...(provider.requestCompatibility !== undefined && { requestCompatibility: provider.requestCompatibility }),
         ...(provider.proxy !== undefined && { proxy: provider.proxy }),
         ...(provider.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: provider.turnLimitTrimBytes }),
@@ -1185,14 +1188,24 @@ export class ProviderService {
     const modelApiFormats = presetId ? getPresetModelApiFormats(presetId) : []
     // The CLI's own identity underneath, then the preset's headers, then the
     // user's: each is more specific to this endpoint than the one before it,
-    // and a case-insensitive replace avoids sending one header twice.
+    // and a case-insensitive replace avoids sending one header twice. A user
+    // header may carry the `$SESSION_ID` placeholder (the Codex template's id
+    // lines do): outside a conversation there is no inbound id to derive from,
+    // so the probe substitutes its own per-probe id — a gateway that requires
+    // the header gets a well-formed value instead of the literal placeholder.
     const declaredHeaders = applyUpstreamHeaders<Record<string, string>>(
       applyUpstreamHeaders(probeClientHeaders(), presetId ? getPresetUpstreamHeaders(presetId) : {}),
       parseCustomHeaderLines(input.customHeaders),
     )
+    const probeSessionId = connectivityProbeSessionId()
     const upstreamHeaders = resolveUpstreamHeaders(
-      declaredHeaders,
-      { sessionId: connectivityProbeSessionId() },
+      Object.fromEntries(Object.entries(declaredHeaders).map(([name, value]) => [
+        name,
+        value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER)
+          ? value.split(UPSTREAM_SESSION_ID_PLACEHOLDER).join(probeSessionId)
+          : value,
+      ])),
+      { sessionId: probeSessionId },
     )
     // Same resolution the proxy performs, so the probe reaches what production
     // would. Whether the *provider* needs local request handling is independent of
