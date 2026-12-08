@@ -795,7 +795,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const selectedRuntimeThinkingEnabled =
     activeRuntimeSelection?.thinkingEnabled ?? globalThinkingEnabled
   const showEffortPill = canEditRuntimeEffort && !!selectedRuntimeEffort && runtimeEffortOptions.length > 0
-  const showOpenAIFastMode = activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID && lockedProviderId === undefined
+  // Fork feature — saved OpenAI-format providers get the same per-session Fast
+  // toggle; the local proxy sends `service_tier: priority` for them.
+  const isOpenAIFormatSavedProvider =
+    selectedRuntimeProvider !== null &&
+    (selectedRuntimeProvider.apiFormat === 'openai_responses' || selectedRuntimeProvider.apiFormat === 'openai_chat')
+  const showOpenAIFastMode =
+    (activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID || isOpenAIFormatSavedProvider) &&
+    lockedProviderId === undefined
   const isClaudeOfficialSelection = activeRuntimeSelection?.providerId === null
   const isAnthropicSavedProvider =
     selectedRuntimeProvider !== null &&
@@ -1144,8 +1151,8 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                             providerId: choice.providerId,
                             modelId: model.id,
                             ...(nextEffort ? { effortLevel: nextEffort } : {}),
-                            ...(choice.providerId === OPENAI_OFFICIAL_PROVIDER_ID &&
-                              activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID &&
+                            ...(typeof choice.providerId === 'string' &&
+                              activeRuntimeSelection?.providerId === choice.providerId &&
                               activeRuntimeSelection.openAIFastMode !== undefined
                               ? { openAIFastMode: activeRuntimeSelection.openAIFastMode }
                               : {}),

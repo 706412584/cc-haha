@@ -25,7 +25,6 @@ import { useUIStore } from './uiStore'
 import { useBrowserUseStore } from './browserUseStore'
 import { ASK_USER_QUESTION_CLARIFY_MESSAGE } from '../../../src/constants/messages'
 import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
-import { OPENAI_OFFICIAL_PROVIDER_ID } from '../constants/openaiOfficialProvider'
 import { ANTIGRAVITY_ACP_DEFAULT_MODEL_ID, ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
 import { useTabStore } from './tabStore'
 import { useProviderCompatStore } from './providerCompatStore'
@@ -6539,7 +6538,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             useSessionRuntimeStore.getState().setSelection(sessionId, {
               providerId: msg.providerId, modelId: msg.modelId,
               ...(msg.effortLevel && isModelReasoningEffort(msg.effortLevel) ? { effortLevel: msg.effortLevel } : {}),
-              ...(msg.providerId === OPENAI_OFFICIAL_PROVIDER_ID && msg.openAIFastMode !== undefined
+              // Fork feature — saved OpenAI-format providers carry the per-session
+              // Fast toggle too; the server broadcasts it for any saved provider.
+              ...(typeof msg.providerId === 'string' && msg.providerId.length > 0 && msg.openAIFastMode !== undefined
                 ? { openAIFastMode: msg.openAIFastMode } : {}),
             })
           }

@@ -3815,7 +3815,19 @@ export class ConversationService {
           ? { [OPENAI_CODEX_REASONING_EFFORT_ENV_KEY]: options.effort }
           : {}
       ),
-      ...(isOpenAIOfficialProviderId(options?.providerId) && options?.openAIFastMode === true
+      // Fork feature — Fast mode also applies to third-party OpenAI-format
+      // providers: their requests go through the local protocol proxy, where
+      // the CLI's internal service-tier header overrides the provider-level
+      // serviceTier with `priority` (what official Codex sends for Fast).
+      // Grok Official runs its own OAuth transport (not the local proxy), so it
+      // never takes this flag even though its record is OpenAI-format.
+      ...(options?.openAIFastMode === true && (
+        isOpenAIOfficialProviderId(options?.providerId) ||
+        (!isGrokOfficialProviderId(options?.providerId) && (
+          explicitProvider?.apiFormat === 'openai_responses' ||
+          explicitProvider?.apiFormat === 'openai_chat'
+        ))
+      )
         ? { CC_HAHA_OPENAI_FAST_MODE: '1' } : {}),
       ...networkEnv,
       ...(this.shouldMarkManagedOAuth(options?.providerId)

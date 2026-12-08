@@ -36,7 +36,16 @@ export async function executeFastSlashCommand(options: {
       settings.currentModel?.id,
     )
 
-  if (selection.providerId === OPENAI_OFFICIAL_PROVIDER_ID) {
+  const selectedProvider = selection.providerId
+    ? providerState.providers.find((provider) => provider.id === selection.providerId) ?? null
+    : null
+  // Fork feature — saved OpenAI-format providers share the per-session Fast
+  // toggle with OpenAI Official (the local proxy sends `service_tier: priority`).
+  const isOpenAIFormatSavedProvider =
+    selectedProvider !== null &&
+    (selectedProvider.apiFormat === 'openai_responses' || selectedProvider.apiFormat === 'openai_chat')
+
+  if (selection.providerId === OPENAI_OFFICIAL_PROVIDER_ID || isOpenAIFormatSavedProvider) {
     const nextEnabled = mode === 'on' ? true : mode === 'off' ? false : !(selection.openAIFastMode === true)
     const nextSelection = { ...selection, openAIFastMode: nextEnabled }
     useSessionRuntimeStore.getState().setSelection(runtimeKey, nextSelection)
@@ -50,9 +59,6 @@ export async function executeFastSlashCommand(options: {
     return
   }
 
-  const selectedProvider = selection.providerId
-    ? providerState.providers.find((provider) => provider.id === selection.providerId) ?? null
-    : null
   const isAnthropicEligibleProvider =
     selection.providerId === null ||
     (selectedProvider !== null &&

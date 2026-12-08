@@ -50,7 +50,7 @@ import { anthropicToOpenaiChat, type OpenAIChatImageContentMode } from './transf
 import { anthropicToOpenaiResponses } from './transform/anthropicToOpenaiResponses.js'
 import { RequestCompatibilityError, resolveRequestCompatibility, type RequestCompatibilityOptions } from './transform/requestCompatibility.js'
 import { ProtocolTraceObserver, observeProtocolStream, type ProtocolTraceTransport } from './protocolTrace.js'
-import { OUTPUT_BUDGET_SOURCE_HEADER } from '../../services/api/outputBudget.js'
+import { OUTPUT_BUDGET_SOURCE_HEADER, SERVICE_TIER_OVERRIDE_HEADER } from '../../services/api/outputBudget.js'
 import { hoistToolResultMediaForCompatibility, shouldHoistNestedToolResultMedia } from './transform/anthropicMediaHoist.js'
 import { openaiChatToAnthropic } from './transform/openaiChatToAnthropic.js'
 import { openaiResponsesToAnthropic } from './transform/openaiResponsesToAnthropic.js'
@@ -559,8 +559,16 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   const traceContext = buildProxyTraceContext(req, config, body)
   const inboundSessionId = req.headers.get('x-claude-code-session-id')
   const promptCacheKey = resolvePromptCacheKey(body, inboundSessionId)
+  // Fork feature — per-session Fast mode: the CLI marks a Fast session with an
+  // internal header (see SERVICE_TIER_OVERRIDE_HEADER). It overrides the
+  // provider-level serviceTier for this request only; any other value is
+  // ignored so the header cannot inject arbitrary tiers. The header itself is
+  // stripped by isInternalClientHeader and never reaches the upstream.
+  const sessionFastMode = req.headers.get(SERVICE_TIER_OVERRIDE_HEADER)?.trim().toLowerCase() === 'priority'
   const requestOptions: RequestCompatibilityOptions = {
-    requestCompatibility: config.requestCompatibility,
+    requestCompatibility: sessionFastMode
+      ? { ...(config.requestCompatibility ?? {}), serviceTier: 'priority' }
+      : config.requestCompatibility,
     budgetSource: req.headers.get(OUTPUT_BUDGET_SOURCE_HEADER) === 'default' ? 'default' : 'explicit',
   }
 
@@ -830,6 +838,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 
 const INTERNAL_CLIENT_HEADERS = new Set([
   OUTPUT_BUDGET_SOURCE_HEADER,
+  SERVICE_TIER_OVERRIDE_HEADER,
   'x-claude-code-session-id',
   'x-cc-haha-trace-agent-id',
   'x-cc-haha-trace-query-source',

@@ -1705,6 +1705,34 @@ describe('ConversationService', () => {
     }
   })
 
+  test('Fast mode reaches saved OpenAI-format providers through the local proxy only (fork feature)', async () => {
+    const providerService = new ProviderService()
+    const openaiProvider = await providerService.addProvider({
+      presetId: 'custom',
+      name: 'Responses relay',
+      apiKey: 'provider-key',
+      baseUrl: 'https://api.responses.example/v1',
+      apiFormat: 'openai_responses',
+      models: { main: 'gpt-6-astra', haiku: '', sonnet: '', opus: '' },
+    })
+    const anthropicProvider = await providerService.addProvider({
+      presetId: 'custom',
+      name: 'Anthropic relay',
+      apiKey: 'provider-key',
+      baseUrl: 'https://api.anthropic-relay.example',
+      apiFormat: 'anthropic',
+      models: { main: 'claude-sonnet-x', haiku: '', sonnet: '', opus: '' },
+    })
+    const service = new ConversationService() as any
+    const build = (providerId: string, openAIFastMode?: boolean) =>
+      service.buildChildEnv('/tmp', undefined, { providerId, openAIFastMode })
+    const fastEnv = (await build(openaiProvider.id, true)) as Record<string, string>
+    expect(fastEnv.CC_HAHA_OPENAI_FAST_MODE).toBe('1')
+    expect(fastEnv.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:3456/proxy/providers/${openaiProvider.id}`)
+    expect((await build(openaiProvider.id, false)).CC_HAHA_OPENAI_FAST_MODE).toBeUndefined()
+    expect((await build(anthropicProvider.id, true)).CC_HAHA_OPENAI_FAST_MODE).toBeUndefined()
+  })
+
   test('buildChildEnv injects isolated Grok Official runtime env for session-scoped selection', async () => {
     const service = new ConversationService() as any
     const env = (await service.buildChildEnv('/tmp', undefined, {

@@ -321,18 +321,26 @@ describe('sessionRuntimeStore runtime cleanup', () => {
     })
   })
 
-  it('migrates legacy selections without Fast to standard mode and strips Fast from non-OAuth providers', async () => {
+  it('migrates legacy selections without Fast to standard mode, keeps Fast for saved providers and strips it from Claude Official', async () => {
     localStorage.setItem('cc-haha-session-runtime', JSON.stringify({
       legacy: { providerId: 'openai-official', modelId: 'gpt-6-sol', effortLevel: 'high' },
-      invalid: { providerId: 'api-provider', modelId: 'gpt-6-sol', effortLevel: 'high', openAIFastMode: true },
+      // Fork feature: a saved provider keeps the flag at store level (no apiFormat
+      // known here); the server only honours it for openai_responses/openai_chat.
+      saved: { providerId: 'api-provider', modelId: 'gpt-6-sol', effortLevel: 'high', openAIFastMode: true },
+      claudeOfficial: { providerId: null, modelId: 'claude-opus-5', openAIFastMode: true },
+      invalidType: { providerId: 'openai-official', modelId: 'gpt-6-sol', effortLevel: 'high', openAIFastMode: 'yes' },
       enabled: { providerId: 'openai-official', modelId: 'gpt-6-sol', effortLevel: 'high', openAIFastMode: true },
     }))
     vi.resetModules()
     const { useSessionRuntimeStore: loadedStore } = await import('./sessionRuntimeStore')
     expect(loadedStore.getState().selections.legacy?.openAIFastMode).toBeUndefined()
-    expect(loadedStore.getState().selections.invalid?.openAIFastMode).toBeUndefined()
+    expect(loadedStore.getState().selections.saved?.openAIFastMode).toBe(true)
+    expect(loadedStore.getState().selections.claudeOfficial?.openAIFastMode).toBeUndefined()
+    expect(loadedStore.getState().selections.invalidType?.openAIFastMode).toBeUndefined()
     expect(loadedStore.getState().selections.enabled?.openAIFastMode).toBe(true)
-    expect(JSON.parse(localStorage.getItem('cc-haha-session-runtime')!).invalid.openAIFastMode).toBeUndefined()
+    const persisted = JSON.parse(localStorage.getItem('cc-haha-session-runtime')!)
+    expect(persisted.claudeOfficial.openAIFastMode).toBeUndefined()
+    expect(persisted.invalidType.openAIFastMode).toBeUndefined()
   })
 
   it('keeps Fast through stale session-list refreshes and accepts an explicit remote disable', () => {

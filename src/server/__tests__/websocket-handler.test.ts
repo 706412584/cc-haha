@@ -5720,6 +5720,38 @@ describe('WebSocket handler session isolation', () => {
     expect(sessionService.appendSessionMetadata).toHaveBeenCalledWith(sessionId, expect.objectContaining({ openAIFastMode: false }))
   })
 
+  it('keeps the per-session Fast flag for a saved OpenAI-format provider (fork feature)', async () => {
+    spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({
+      activeId: 'qiandao',
+      providerOrder: ['qiandao'],
+      providers: [{
+        id: 'qiandao',
+        name: 'Test OpenAI Responses provider',
+        apiKey: 'test-openai-key',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiFormat: 'openai_responses',
+        models: { main: 'gpt-6-astra', haiku: 'gpt-6-astra', sonnet: 'gpt-6-astra', opus: 'gpt-6-astra' },
+      }],
+    } as any)
+    const sessionId = `fast-openai-format-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    spyOn(sessionService, 'getSessionLaunchInfo').mockResolvedValue({
+      filePath: '/tmp/fast-openai-format.jsonl', projectDir: '/tmp', workDir: '/tmp', transcriptMessageCount: 0,
+      customTitle: null, runtimeProviderId: 'qiandao', runtimeModelId: 'gpt-6-astra',
+    })
+    spyOn(sessionService, 'appendSessionMetadata').mockResolvedValue()
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'hasSession').mockReturnValue(false)
+    handleWebSocket.open(ws)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'set_runtime_config', providerId: 'qiandao', modelId: 'gpt-6-astra', openAIFastMode: true }))
+    for (let attempt = 0; attempt < 30 && !ws.sent.some(payload => JSON.parse(payload).type === 'runtime_config_applied'); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(await getRuntimeSettings(sessionId)).toMatchObject({ providerId: 'qiandao', openAIFastMode: true })
+    expect(ws.sent.map(payload => JSON.parse(payload)).find(message => message.type === 'runtime_config_applied')?.openAIFastMode).toBe(true)
+    expect(sessionService.appendSessionMetadata).toHaveBeenCalledWith(sessionId, expect.objectContaining({ openAIFastMode: true }))
+  })
+
   it('preserves effort through a same-provider model-only plan approval and session restoration', async () => {
     mockSavedDeepSeekProvider()
     const sessionId = `plan-same-provider-${crypto.randomUUID()}`

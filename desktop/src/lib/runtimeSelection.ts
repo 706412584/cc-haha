@@ -212,8 +212,16 @@ export function normalizeRuntimeSelection(
   apiFormat?: ModelReasoningApiFormat,
   providerKind?: ModelReasoningProviderKind,
 ): RuntimeSelection {
+  // Fork feature — the per-session Fast toggle also applies to saved
+  // OpenAI-format providers (the local proxy sends `service_tier: priority`).
+  // Without a known apiFormat (store-level normalization) a saved provider
+  // keeps the flag; the server only honours it for openai_responses/openai_chat.
+  const fastModeEligible =
+    selection.providerId === OPENAI_OFFICIAL_PROVIDER_ID ||
+    (typeof selection.providerId === 'string' && selection.providerId.length > 0 &&
+      (apiFormat === undefined || apiFormat === 'openai_responses' || apiFormat === 'openai_chat'))
   if (selection.openAIFastMode !== undefined && (
-    selection.providerId !== OPENAI_OFFICIAL_PROVIDER_ID ||
+    !fastModeEligible ||
     typeof selection.openAIFastMode !== 'boolean'
   )) {
     const { openAIFastMode: _ignoredFastMode, ...runtime } = selection

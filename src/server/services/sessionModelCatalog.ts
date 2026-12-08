@@ -124,7 +124,10 @@ export function resolveSessionRuntimeFromCatalog(input: SessionRuntimeInput, par
     if (!input.runtime && input.model === undefined && input.providerId === undefined) delete selection.effortLevel
     else throw new ApiError(400, 'Unsupported reasoning effort for the selected model', 'SESSION_MODEL_EFFORT_INVALID')
   }
-  if (selection.openAIFastMode && selection.providerId !== 'openai-official') throw ApiError.badRequest('Fast mode requires ChatGPT Official')
+  // Fork feature — Fast (`service_tier: priority`) is also offered for saved
+  // OpenAI-format providers; the session env build decides from apiFormat
+  // whether it takes effect. Claude Official keeps its own fast-mode setting.
+  if (selection.openAIFastMode && typeof selection.providerId !== 'string') throw ApiError.badRequest('Fast mode requires ChatGPT Official or a saved OpenAI-format provider')
   return selection
 }
 

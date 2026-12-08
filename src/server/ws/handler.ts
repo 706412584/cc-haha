@@ -2863,7 +2863,7 @@ async function handlePlanApprovalWithRuntimeOverride(
   const prevOverride = runtimeOverrides.get(sessionId)
   // Older ExitPlanMode clients only supply a model. Preserve the existing
   // process-scoped OAuth tier when the approval does not explicitly change it.
-  if (isOpenAIOfficialProviderId(nextOverride.providerId) && message.runtimeOverride!.openAIFastMode === undefined) {
+  if (isSessionFastModeProviderId(nextOverride.providerId) && message.runtimeOverride!.openAIFastMode === undefined) {
     nextOverride = { ...nextOverride, openAIFastMode: prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false }
   }
   const currentProviderId = prevOverride?.providerId ?? launchInfo?.runtimeProviderId ?? null
@@ -3346,10 +3346,35 @@ async function normalizeRuntimeOverrideInput(
       providerId: input.providerId ?? null,
       modelId,
       ...(effortResolution.effort ? { effort: effortResolution.effort } : {}),
-      ...(isOpenAIOfficialProviderId(input.providerId) && typeof input.openAIFastMode === 'boolean'
+      ...(typeof input.openAIFastMode === 'boolean' && await isFastModeEligibleProvider(input.providerId)
         ? { openAIFastMode: input.openAIFastMode } : {}),
     },
   }
+}
+
+/**
+ * Fork feature — the per-session Fast toggle (`openAIFastMode`) is accepted for
+ * OpenAI Official and for saved openai_responses/openai_chat providers, whose
+ * requests go through the local proxy that turns it into
+ * `service_tier: priority`. Everything else (Claude Official, Grok Official,
+ * anthropic-format and cloud providers) drops the flag here, so it is never
+ * persisted or broadcast for a provider it cannot apply to.
+ */
+async function isFastModeEligibleProvider(providerId: string | null | undefined): Promise<boolean> {
+  if (isOpenAIOfficialProviderId(providerId)) return true
+  if (!isSessionFastModeProviderId(providerId) || isGrokOfficialProviderId(providerId)) return false
+  const { providers } = await providerService.listProviders()
+  const provider = providers.find((entry) => entry.id === providerId)
+  return provider?.apiFormat === 'openai_responses' || provider?.apiFormat === 'openai_chat'
+}
+
+/**
+ * Fast state stored on an override was already gated by
+ * isFastModeEligibleProvider at normalization; downstream readers only need to
+ * exclude Claude Official (`null`), which keeps its own Claude fast-mode setting.
+ */
+function isSessionFastModeProviderId(providerId: string | null | undefined): providerId is string {
+  return typeof providerId === 'string' && providerId.length > 0
 }
 
 async function handleSetRuntimeConfig(
@@ -3672,7 +3697,7 @@ async function persistSessionRuntimeConfig(
     runtimeModelId: runtime.modelId,
     ...(runtime.effort ? { effortLevel: runtime.effort } : {}),
     ...(runtime.thinkingEnabled !== undefined ? { thinkingEnabled: runtime.thinkingEnabled } : {}),
-    openAIFastMode: isOpenAIOfficialProviderId(runtime.providerId) && runtime.openAIFastMode === true,
+    openAIFastMode: isSessionFastModeProviderId(runtime.providerId) && runtime.openAIFastMode === true,
   })
 }
 
@@ -3685,8 +3710,12 @@ function broadcastAppliedRuntimeConfig(sessionId: string): void {
     providerId: runtime.providerId,
     modelId: runtime.modelId,
     ...(runtime.effort ? { effortLevel: runtime.effort } : {}),
+    // OpenAI Official always reports its tier; a saved provider only reports an
+    // enabled Fast toggle (clients compare with `?? false`, so absence = off).
     ...(isOpenAIOfficialProviderId(runtime.providerId)
-      ? { openAIFastMode: runtime.openAIFastMode === true } : {}),
+      ? { openAIFastMode: runtime.openAIFastMode === true }
+      : isSessionFastModeProviderId(runtime.providerId) && runtime.openAIFastMode === true
+        ? { openAIFastMode: true } : {}),
   })
 }
 
@@ -7504,7 +7533,7 @@ export async function getRuntimeSettings(sessionId?: string): Promise<RuntimeSet
       coordinatorMode,
       pipelineFlavor,
       soloPipelineMode,
-      openAIFastMode: isOpenAIOfficialProviderId(runtimeOverride.providerId) && runtimeOverride.openAIFastMode === true,
+      openAIFastMode: isSessionFastModeProviderId(runtimeOverride.providerId) && runtimeOverride.openAIFastMode === true,
       ...(handoffSystemPrompt ? { handoffSystemPrompt } : {}),
     }
   }
