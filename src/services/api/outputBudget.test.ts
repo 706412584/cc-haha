@@ -15,6 +15,22 @@ test('only the local protocol proxy receives budget provenance headers', () => {
   expect(JSON.stringify(body)).toBe('{"max_tokens":32000}')
 })
 
+test('a Fast session tells only the local protocol proxy to use the priority service tier', () => {
+  const body = markOutputBudgetSource({ max_tokens: 32000 }, 'default')
+  const proxy = 'http://127.0.0.1:3131/proxy/providers/fixture'
+  expect(getOutputBudgetHeaders(body, proxy, { CC_HAHA_OPENAI_FAST_MODE: '1' })).toEqual({
+    'x-cc-haha-output-budget-source': 'default',
+    'x-cc-haha-service-tier': 'priority',
+  })
+  expect(getOutputBudgetHeaders(body, proxy, { CC_HAHA_OPENAI_FAST_MODE: '0' })).toEqual({
+    'x-cc-haha-output-budget-source': 'default',
+  })
+  expect(getOutputBudgetHeaders(body, proxy, {})).toEqual({
+    'x-cc-haha-output-budget-source': 'default',
+  })
+  expect(getOutputBudgetHeaders(body, 'https://api.openai.example/v1', { CC_HAHA_OPENAI_FAST_MODE: '1' })).toEqual({})
+})
+
 test('explicit provenance is not guessed from the default numeric value', () => {
   const body = markOutputBudgetSource({ max_tokens: 32000 }, 'explicit')
   expect(getOutputBudgetHeaders(body, 'http://[::1]:3131/proxy/providers/test')).toEqual({

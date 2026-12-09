@@ -1116,6 +1116,48 @@ describe('Media-gen provider config API', () => {
     expect(JSON.stringify(body)).not.toContain('super-secret')
   })
 
+  it('reads old v2/v3 media configs without rewriting missing image defaults or unknown settings', async () => {
+    for (const schemaVersion of [2, 3]) {
+      const original = JSON.stringify({ customSetting: { keep: true }, pluginConfigs: {
+        'media-gen@cc-haha-builtin': { options: { unrelatedOption: 'preserved', mediaProviderConfig: JSON.stringify({
+          schemaVersion, providers: [{ id: 'old', name: 'Old', apiFormat: 'openai_compatible', baseUrl: 'https://old.example/v1', models: { imageGeneration: 'image-2.6' } }],
+        }) } },
+      } })
+      await fs.writeFile(path.join(tmpDir, 'settings.json'), original)
+      resetSettingsCache()
+      const get = makeRequest('GET', '/api/plugins/media-gen/config')
+      const response = await handlePluginsApi(get.req, get.url, get.segments)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ schemaVersion: 3, providers: [{ id: 'old', name: 'Old', enabled: true, apiFormat: 'openai_compatible', baseUrl: 'https://old.example/v1', models: { imageGeneration: 'image-2.6' }, apiKeyConfigured: false }] })
+      expect(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf8')).toBe(original)
+    }
+  })
+
+  it('round-trips image defaults with keep credentials and preserves unknown settings', async () => {
+    await fs.writeFile(path.join(tmpDir, 'settings.json'), JSON.stringify({ customSetting: { keep: true }, pluginConfigs: {
+      'media-gen@cc-haha-builtin': { options: { unrelatedOption: 'preserved' } },
+    } }))
+    const provider = { id: 'lupi', name: 'Lupi', enabled: true, apiFormat: 'openai_compatible', baseUrl: 'https://lupi.example/v1',
+      models: { imageGeneration: 'gpt-image-2.6-sunburst 原生 4k' }, imageProtocol: 'lupi', imageResponseFormat: 'url' }
+    for (const apiKey of [{ action: 'replace', value: 'private-secret' }, { action: 'keep' }]) {
+      const put = makeRequest('PUT', '/api/plugins/media-gen/config', { schemaVersion: 3, providers: [{ ...provider, apiKey }] })
+      const response = await handlePluginsApi(put.req, put.url, put.segments)
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body).toEqual({ schemaVersion: 3, providers: [{ ...provider, apiKeyConfigured: true }] })
+      expect(JSON.stringify(body)).not.toContain('private-secret')
+    }
+    const settings = JSON.parse(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf8'))
+    expect(settings.customSetting).toEqual({ keep: true })
+    expect(settings.pluginConfigs['media-gen@cc-haha-builtin'].options.unrelatedOption).toBe('preserved')
+    const before = await fs.readFile(path.join(tmpDir, '.credentials.json'), 'utf8')
+    for (const invalid of [{ imageProtocol: 'other' }, { imageProtocol: null }, { imageResponseFormat: 'raw' }, { imageResponseFormat: 1 }]) {
+      const put = makeRequest('PUT', '/api/plugins/media-gen/config', { schemaVersion: 3, providers: [{ ...provider, ...invalid, apiKey: { action: 'keep' } }] })
+      expect((await handlePluginsApi(put.req, put.url, put.segments)).status).toBe(400)
+    }
+    expect(await fs.readFile(path.join(tmpDir, '.credentials.json'), 'utf8')).toBe(before)
+  })
+
   it('GET migrates legacy media-gen and renamed image-gen P1-P3 options while preferring v2', async () => {
     await fs.writeFile(path.join(tmpDir, 'settings.json'), JSON.stringify({ pluginConfigs: {
       'image-gen@cc-haha-builtin': { options: { PROVIDER_1_NAME: 'Old', PROVIDER_1_BASE_URL: 'https://old.example/v1', PROVIDER_1_MODEL: 'old-model' } },

@@ -573,13 +573,17 @@ ws.addEventListener('message', (event) => {
           continue
         }
         if (text.includes('trigger api error')) {
+          // Keep the simulated error text outside the fork's auto-compact
+          // trigger set ("Prompt is too long" / context-window refusals get
+          // rewritten into a quiet auto-compact notice, which would swallow
+          // the error this fixture exists to surface).
           emit(ws, {
             type: 'assistant',
             error: 'invalid_request',
             isApiErrorMessage: true,
             message: {
               role: 'assistant',
-              content: [{ type: 'text', text: 'Prompt is too long' }],
+              content: [{ type: 'text', text: 'Simulated upstream API rejection' }],
             },
             session_id: sessionId,
           })
@@ -594,7 +598,7 @@ ws.addEventListener('message', (event) => {
             type: 'result',
             subtype: 'success',
             is_error: true,
-            result: 'Prompt is too long',
+            result: 'Simulated upstream API rejection',
             usage: { input_tokens: 0, output_tokens: 0 },
             session_id: sessionId,
           })

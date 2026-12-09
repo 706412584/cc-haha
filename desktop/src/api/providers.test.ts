@@ -90,7 +90,9 @@ const apiPutMock = vi.hoisted(() => vi.fn())
 
 // Partial mock: keep the real module so the fetchModels tests above can use
 // setBaseUrl/getDefaultBaseUrl, and only intercept api.get/api.put for
-// authStatus.
+// authStatus. `post` must stay real — the fetchModels group above drives the
+// real request path through a fetch spy, and Antigravity post routes are
+// covered by local vi.spyOn(api, 'post') spies instead.
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
   return {
@@ -136,6 +138,41 @@ describe('providersApi.authStatus', () => {
     try {
       providersApi.discoverAntigravity()
       expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/discover')
+    } finally {
+      post.mockRestore()
+    }
+  })
+
+  it('routes Antigravity CLI update check, update, login, and logout calls', () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({})
+    try {
+      providersApi.checkAntigravityUpdate()
+      expect(apiGetMock).toHaveBeenCalledWith('/api/providers/antigravity-acp/update-check')
+
+      providersApi.checkAntigravityUpdate({ force: true })
+      expect(apiGetMock).toHaveBeenCalledWith('/api/providers/antigravity-acp/update-check?force=1')
+
+      providersApi.updateAntigravityCli()
+      expect(post).toHaveBeenCalledWith(
+        '/api/providers/antigravity-acp/update',
+        undefined,
+        { timeout: 300_000 },
+      )
+
+      providersApi.startAntigravityLogin()
+      expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/login/start')
+
+      providersApi.completeAntigravityLogin('flow-1', 'code-abc')
+      expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/login/complete', {
+        flowId: 'flow-1',
+        code: 'code-abc',
+      })
+
+      providersApi.cancelAntigravityLogin('flow-1')
+      expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/login/cancel', { flowId: 'flow-1' })
+
+      providersApi.logoutAntigravity()
+      expect(post).toHaveBeenCalledWith('/api/providers/antigravity-acp/logout')
     } finally {
       post.mockRestore()
     }

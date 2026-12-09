@@ -8,7 +8,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { copyFile, mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -19,19 +20,34 @@ const SERVER_PATH = join(__dirname, 'media-gen-server.mjs')
 function callServer(messages, env = {}, serverPath = SERVER_PATH) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [serverPath], {
-      env: { ...process.env, ...env },
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('MEDIA_GEN_'))), ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
     let stdout = ''
-    child.stdout.on('data', (d) => { stdout += d.toString() })
+    let buffer = ''
+    let next = 0
+    const sendNext = () => {
+      while (next < messages.length) {
+        const message = messages[next++]
+        child.stdin.write(JSON.stringify(message) + '\n')
+        if (message.id !== undefined) return
+      }
+      child.stdin.end()
+    }
+    child.stdout.on('data', d => {
+      const text = d.toString()
+      stdout += text
+      buffer += text
+      let newline
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline)
+        buffer = buffer.slice(newline + 1)
+        try { if (JSON.parse(line).id !== undefined) sendNext() } catch {}
+      }
+    })
     child.stderr.on('data', () => {})
-
-    // Write messages with small delays to ensure readline processes each line
-    const input = messages.map(m => JSON.stringify(m)).join('\n') + '\n'
-    child.stdin.write(input)
-    // Delay stdin close to allow readline to process all lines before 'close' event
-    setTimeout(() => child.stdin.end(), 100)
+    sendNext()
 
     const timer = setTimeout(() => {
       child.kill()
@@ -90,6 +106,405 @@ async function callAndGetResult(messages, env) {
   return results[results.length - 1]
 }
 
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG0kAAAAASUVORK5CYII='
+
+async function withImageGateway(handle, run, overrides = {}) {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const raw = Buffer.concat(chunks).toString()
+    const body = req.headers['content-type']?.includes('application/json') && raw ? JSON.parse(raw) : raw
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body })
+    res.setHeader('content-type', 'application/json')
+    handle(requests.at(-1), res, requests)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const env = {
+    MEDIA_GEN_PROVIDERS_JSON: JSON.stringify({ schemaVersion: 3, providers: [{
+      id: 'fixture', name: 'Fixture', enabled: true, apiFormat: 'openai_compatible',
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+      models: { imageGeneration: 'image-2.6', imageEditing: 'image-2.6' }, ...overrides,
+    }] }),
+    MEDIA_GEN_PROVIDER_SECRETS_JSON: JSON.stringify({ fixture: 'fixture-key' }),
+  }
+  try { await run(env, requests) } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+}
+
+function imageTask(id, status = 'success', results = [{ url: 'https://example.com/generated.png' }]) {
+  return { id, status, terminal: !['queued', 'running'].includes(status), results,
+    requested_count: 1, succeeded_count: results.length, failed_count: status === 'failed' ? 1 : 0,
+    cancelled_count: 0, pending_count: ['queued', 'running'].includes(status) ? 1 : 0, public_error: '' }
+}
+
+// 真实 stdio + loopback HTTP；不读取用户配置，不调用付费网关。
+describe('dynamic image protocol regressions', () => {
+  it('negotiates an explicit URL-only rejection without dropping creative parameters', async () => {
+    await withImageGateway((req, res) => {
+      if (req.body.response_format !== 'url') {
+        res.writeHead(400)
+        res.end(JSON.stringify({ error: '站点用户 API 目前仅支持 response_format=url' }))
+      } else res.end(JSON.stringify({ data: [{ url: 'https://example.com/generated.png' }] }))
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '  原始提示词  ', size: '1536x1024', transparent: true })], env)
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      assert.equal(requests.length, 2)
+      assert.equal(requests[1].body.response_format, 'url')
+      for (const req of requests) {
+        assert.equal(req.body.prompt, '  原始提示词  ')
+        assert.equal(req.body.size, '1536x1024')
+        assert.equal(req.body.background, 'transparent')
+      }
+      assert.equal(res.result.structuredContent.actual_parameters.response_format, 'url')
+    })
+  })
+
+  it('polls an accepted 202 task and never creates it twice', async () => {
+    await withImageGateway((req, res) => {
+      if (req.method === 'POST') { res.writeHead(202); res.end(JSON.stringify({ task_id: 'api_gen_fixture', status: 'queued' })) }
+      else res.end(JSON.stringify({ items: [imageTask('api_gen_fixture')], missing_ids: [] }))
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原始提示词', image_protocol: 'lupi' })], env)
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+      assert.equal(requests[0].body.async, true)
+      assert.equal(requests[0].body.response_format, 'url')
+      assert.ok(requests[0].headers['idempotency-key'])
+      assert.equal(requests[1].url, '/api/image-tasks?ids=api_gen_fixture')
+      assert.equal(res.result.structuredContent.task_id, 'api_gen_fixture')
+    })
+  })
+
+  it('advertises adjustable parameters and the query-only tool', async () => {
+    const res = await callAndGetResult([INIT, listTools()])
+    for (const name of ['generate_image', 'edit_image']) {
+      const schema = res.result.tools.find(t => t.name === name).inputSchema.properties
+      for (const key of ['response_format', 'image_protocol', 'async', 'quality', 'background', 'output_format', 'output_compression', 'seed', 'negative_prompt', 'timeout_seconds', 'extra_body', 'omit_parameters', 'parameter_fallback']) assert.ok(schema[key], key)
+    }
+    assert.ok(res.result.tools.some(t => t.name === 'query_image_task'))
+  })
+
+  it('passes advanced parameters without rewriting prompt, model or count', async () => {
+    await withImageGateway((_req, res) => res.end(JSON.stringify({ data: [{ b64_json: PNG }, { b64_json: PNG }] })), async (env, requests) => {
+      const args = { prompt: ' 原文 ', provider_id: 'fixture', model: 'gpt-image-2.6-sunburst 原生 4k', n: 2,
+        quality: 'gateway-native-4k', background: 'transparent', output_format: 'webp', output_compression: 81,
+        seed: 17, negative_prompt: ' 原始负面 ', extra_body: { steps: 23, tuning: { strength: 0.4 }, tags: ['one', 'two'] } }
+      const res = await callAndGetResult([INIT, tool('generate_image', args)], env)
+      assert.equal(res.result.isError, false)
+      const { provider_id: _id, extra_body, ...body } = args
+      assert.deepEqual(requests[0].body, { ...body, size: '1024x1024', response_format: 'b64_json', ...extra_body })
+      assert.equal(res.result.content.filter(c => c.type === 'image').length, 2)
+      assert.equal(res.result.content.find(c => c.type === 'image').mimeType, 'image/webp')
+    })
+  })
+
+  it('shares multipart parameters and permits an explicitly configured generic edit model', async () => {
+    await withImageGateway((_req, res) => res.end(JSON.stringify({ data: [{ b64_json: PNG }] })), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('edit_image', { prompt: ' 原样编辑 ', image_url: `data:image/png;base64,${PNG}`,
+        quality: 'native', seed: 7, response_format: 'url', extra_body: { tuning: { strength: 0.4 } } })], env)
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      const req = requests[0]
+      assert.equal(req.url, '/v1/images/edits')
+      assert.match(req.headers['content-type'], /multipart\/form-data/)
+      const fields = Object.fromEntries([...req.body.matchAll(/name="([^"]+)"\r\n\r\n([^\r]*)/g)].map(match => [match[1], match[2]]))
+      assert.equal(fields.model, 'image-2.6')
+      assert.equal(fields.prompt, ' 原样编辑 ')
+      assert.equal(fields.response_format, 'url')
+      assert.equal(fields.quality, 'native')
+      assert.equal(fields.tuning, '{"strength":0.4}')
+      assert.match(req.body, /name="image"; filename="reference.png"/)
+    })
+  })
+
+  it('omits only requested default fields and does not invent Grok size/aspect/resolution', async () => {
+    await withImageGateway((_req, res) => res.end(JSON.stringify({ data: [{ url: 'https://example.com/a.png' }] })), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文', omit_parameters: ['size', 'response_format', 'n'] }),
+        tool('generate_image', { prompt: 'grok', provider_id: 'fixture', model: 'grok-imagine-image' }, 3)], env)
+      assert.equal(res.result.isError, false)
+      assert.deepEqual(requests[0].body, { model: 'image-2.6', prompt: '原文' })
+      assert.deepEqual(requests[1].body, { model: 'grok-imagine-image', prompt: 'grok', n: 1, response_format: 'url' })
+    })
+  })
+
+  it('rejects conflicting, unsafe and excessive arguments before submitting', async () => {
+    const invalid = [
+      { transparent: true, background: 'opaque' }, { transparent: false, background: 'transparent' },
+      { size: '1536x1024', omit_parameters: ['size'] }, { transparent: true, omit_parameters: ['background'] },
+      { omit_parameters: ['model'] }, { n: 11 }, { n: 1.5 }, { timeout_seconds: 0 }, { output_compression: 101 },
+      { extra_body: { prompt: 'overridden' } }, { extra_body: { authorization: 'secret' } },
+      { extra_body: { nested: { callback_url: 'https://example.com' } } },
+      { extra_body: JSON.parse('{"__proto__":{"polluted":true}}') }, { extra_body: { output_dir: 'elsewhere' } },
+      { extra_body: { tags: Array(129).fill(0) } }, { extra_body: { custom: 'x'.repeat(16_385) } },
+      { extra_body: { a: { b: { c: { d: { e: { f: 1 } } } } } } }, { extra_body: [] },
+      { async: true, image_protocol: 'openai' }, { image_protocol: 'unknown' }, { response_format: 'raw' },
+    ]
+    await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+      const results = await callServer([INIT, ...invalid.map((args, index) => tool('generate_image', { prompt: '原文', ...args }, index + 2))], env)
+      for (const res of results.slice(1)) assert.equal(res.result.isError, true, JSON.stringify(res))
+      assert.equal(requests.length, 0)
+    })
+  })
+
+  it('respects off and returns structured suggestions instead of removing quality or transparency', async () => {
+    for (const args of [{ response_format: 'b64_json', parameter_fallback: 'off' }, { quality: 'high', transparent: true }]) {
+      await withImageGateway((_req, res) => {
+        res.writeHead(422)
+        res.end(JSON.stringify({ error: { message: 'unsupported parameter', param: args.quality ? 'quality' : 'response_format', supported_values: [args.quality ? 'medium' : 'url'] } }))
+      }, async (env, requests) => {
+        const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文', ...args })], env)
+        assert.equal(res.result.isError, true)
+        assert.equal(requests.length, 1)
+        assert.equal(res.result.structuredContent.rejected_parameter, args.quality ? 'quality' : 'response_format')
+        assert.deepEqual(res.result.structuredContent.suggested_arguments, args.quality ? { quality: 'medium' } : { response_format: 'url' })
+      })
+    }
+  })
+
+  it('learns observed formats only for the same provider, exact model and operation', async () => {
+    await withImageGateway((req, res) => {
+      if (req.method === 'POST' && req.body.response_format === 'b64_json') { res.writeHead(400); res.end(JSON.stringify({ error: 'only supports response_format=url' })) }
+      else res.end(JSON.stringify({ data: [{ url: 'https://example.com/a.png' }] }))
+    }, async (env, requests) => {
+      const results = await callServer([INIT, tool('generate_image', { prompt: 'first' }), tool('generate_image', { prompt: 'second' }, 3),
+        tool('list_providers', {}, 4), tool('generate_image', { prompt: 'third', model: 'other-image', provider_id: 'fixture' }, 5)], env)
+      assert.deepEqual(requests.map(r => r.body.response_format), ['b64_json', 'url', 'url', 'b64_json', 'url'])
+      assert.match(results.find(r => r.id === 4).result.content[0].text, /observed/)
+      assert.equal(results.at(-1).result.isError, false)
+    })
+  })
+
+  it('negotiates no more than once even when the gateway contradicts itself', async () => {
+    await withImageGateway((req, res) => {
+      res.writeHead(400)
+      res.end(JSON.stringify({ error: `only supports response_format=${req.body.response_format === 'url' ? 'b64_json' : 'url'}` }))
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], env)
+      assert.equal(res.result.isError, true)
+      assert.equal(requests.length, 2)
+    })
+  })
+
+  it('honors persisted protocol and response-format defaults with explicit per-call precedence', async () => {
+    await withImageGateway((_req, res) => res.end(JSON.stringify({ data: [{ url: 'https://example.com/a.png' }] })), async (env, requests) => {
+      const results = await callServer([INIT, tool('generate_image', { prompt: 'first' }), tool('generate_image', { prompt: 'second', image_protocol: 'openai', response_format: 'b64_json' }, 3)], env)
+      assert.equal(results.at(-1).result.isError, false)
+      assert.equal(requests[0].body.async, true)
+      assert.equal(requests[0].body.response_format, 'url')
+      assert.equal(requests[1].body.async, undefined)
+      assert.equal(requests[1].body.response_format, 'b64_json')
+    }, { imageProtocol: 'lupi', imageResponseFormat: 'url' })
+  })
+
+  for (const scenario of ['missing-id', 'bad-json', 'wrong-id', 'missing-task', 'unknown-status', 'invalid-terminal', 'get-503', 'connection-reset', 'body-timeout', 'post-500']) {
+    it(`never re-submits or falls back after acceptance/uncertainty: ${scenario}`, async () => {
+      let backup = 0
+      await withImageGateway((req, res) => {
+        if (req.url.startsWith('/backup')) { backup++; res.end(JSON.stringify({ data: [{ b64_json: PNG }] })); return }
+        if (req.method === 'POST') {
+          if (scenario === 'connection-reset') { res.destroy(); return }
+          if (scenario === 'post-500') { res.writeHead(500); res.end(JSON.stringify({ error: 'temporary failure' })); return }
+          res.writeHead(202)
+          if (scenario === 'body-timeout') { res.flushHeaders(); res.write('{'); return }
+          res.end(scenario === 'bad-json' ? '{' : JSON.stringify(scenario === 'missing-id' ? {} : { task_id: 'task-one' }))
+          return
+        }
+        if (scenario === 'get-503') { res.writeHead(503); res.end('{}'); return }
+        const task = imageTask(scenario === 'wrong-id' ? 'another-task' : 'task-one', scenario === 'unknown-status' ? 'completed' : 'success')
+        if (scenario === 'invalid-terminal') task.terminal = false
+        res.end(JSON.stringify({ items: scenario === 'missing-task' ? [] : [task], missing_ids: scenario === 'missing-task' ? ['task-one'] : [] }))
+      }, async (env, requests) => {
+        const config = JSON.parse(env.MEDIA_GEN_PROVIDERS_JSON)
+        config.providers.push({ ...config.providers[0], id: 'backup', name: 'Backup', baseUrl: config.providers[0].baseUrl.replace('/v1', '/backup') })
+        const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文', image_protocol: 'lupi', timeout_seconds: scenario.includes('timeout') || scenario === 'get-503' ? 0.15 : 3 })], {
+          ...env, MEDIA_GEN_PROVIDERS_JSON: JSON.stringify(config), MEDIA_GEN_PROVIDER_SECRETS_JSON: JSON.stringify({ fixture: 'fixture-key', backup: 'backup-key' }),
+        })
+        assert.equal(res.result.isError, true)
+        assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+        assert.equal(backup, 0)
+        assert.ok(['accepted', 'unknown'].includes(res.result.structuredContent.acceptance))
+        if (!['missing-id', 'bad-json', 'connection-reset', 'body-timeout', 'post-500'].includes(scenario)) {
+          assert.equal(res.result.structuredContent.task_id, 'task-one')
+          assert.equal(res.result.structuredContent.next_action.tool, 'query_image_task')
+        }
+      })
+    })
+  }
+
+  it('handles asynchronous multipart editing without treating the generic model name as a rejection', async () => {
+    await withImageGateway((req, res) => {
+      if (req.method === 'POST') { res.writeHead(202); res.end(JSON.stringify({ task_id: 'edit-task' })) }
+      else res.end(JSON.stringify({ items: [imageTask('edit-task')], missing_ids: [] }))
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('edit_image', { prompt: '原样编辑', image_url: `data:image/png;base64,${PNG}`, image_protocol: 'lupi' })], env)
+      assert.equal(res.result.isError, false)
+      assert.equal(res.result.structuredContent.operation, 'edit')
+      assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+      assert.match(requests[0].body, /name="response_format"\r\n\r\nurl/)
+      assert.equal(requests[1].url, '/api/image-tasks?ids=edit-task')
+    })
+  })
+
+  it('does not invent a polling protocol after an unexpected 202', async () => {
+    await withImageGateway((_req, res) => { res.writeHead(202); res.end(JSON.stringify({ task_id: 'existing-task', status_url: 'https://attacker.example/query' })) }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], env)
+      assert.equal(res.result.isError, true)
+      assert.equal(res.result.structuredContent.task_id, 'existing-task')
+      assert.equal(res.result.structuredContent.acceptance, 'accepted')
+      assert.equal(requests.length, 1)
+    })
+  })
+
+  it('preserves all partial results and task identity when downloads fail', async () => {
+    const outputDir = await mkdtemp(join(tmpdir(), 'media-gen-task-download-'))
+    try {
+      await withImageGateway((req, res) => {
+        if (req.method === 'POST') { res.writeHead(202); res.end(JSON.stringify({ task_id: 'partial' })); return }
+        res.end(JSON.stringify({ items: [{ ...imageTask('partial', 'partial_success', [{ b64_json: PNG }, { url: 'http://127.0.0.1/private.png' }]), requested_count: 3, failed_count: 1 }], missing_ids: [] }))
+      }, async (env, requests) => {
+        const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文', n: 3, image_protocol: 'lupi', output_dir: outputDir })], env)
+        assert.equal(res.result.isError, true)
+        assert.equal(res.result.structuredContent.task_id, 'partial')
+        assert.equal(res.result.structuredContent.last_status, 'partial_success')
+        assert.equal(res.result.structuredContent.results.length, 2)
+        assert.ok(res.result.structuredContent.results[0].saved_path)
+        assert.match(res.result.structuredContent.results[1].download_error, /不允许访问内网/)
+        assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+      })
+    } finally { await rm(outputDir, { recursive: true, force: true }) }
+  })
+
+  it('uses bounded GET retries and polls queued/running with a controlled clock', async () => {
+    const source = await readFile(SERVER_PATH, 'utf8')
+    const polling = source.slice(source.indexOf('async function pollImageTask('), source.indexOf('async function runImageRequest('))
+    const provider = { baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key' }
+    const context = { task_id: 'clock-task', warnings: [] }
+    let calls = 0
+    let time = 0
+    const statuses = [429, 503, 200, 200, 200]
+    const states = ['queued', 'running', 'success']
+    const scope = { signal: new AbortController().signal, remaining: () => 10000 - time, wait: async ms => { time += ms } }
+    const result = await runInNewContext(`${polling}; pollImageTask(provider, context, scope)`, {
+      provider, context, scope, URL,
+      fetchProviderApiUrl: async () => { const status = statuses[calls++]; return { status, ok: status === 200 } },
+      readJson: async res => res.ok ? { items: [imageTask('clock-task', states.shift(), states.length ? [] : [{ url: 'https://example.com/a.png' }])], missing_ids: [] } : {},
+      publicImageError: error => String(error), pickError: (_data, fallback) => fallback,
+      imageResults: results => results,
+    })
+    assert.equal(result.last_status, 'success')
+    assert.equal(calls, 5)
+    assert.equal(time, 5000)
+  })
+
+  it('allows cross-provider fallback only for a definite rejection and never when explicitly selected', async () => {
+    await withImageGateway((req, res) => {
+      if (req.url.startsWith('/backup')) res.end(JSON.stringify({ data: [{ b64_json: PNG }] }))
+      else { res.writeHead(422); res.end(JSON.stringify({ error: { param: 'quality', message: 'quality unsupported' } })) }
+    }, async (env, requests) => {
+      const config = JSON.parse(env.MEDIA_GEN_PROVIDERS_JSON)
+      config.providers.push({ ...config.providers[0], id: 'backup', baseUrl: config.providers[0].baseUrl.replace('/v1', '/backup') })
+      const changedEnv = { ...env, MEDIA_GEN_PROVIDERS_JSON: JSON.stringify(config), MEDIA_GEN_PROVIDER_SECRETS_JSON: JSON.stringify({ fixture: 'fixture-key', backup: 'backup-key' }) }
+      const results = await callServer([INIT, tool('generate_image', { prompt: 'auto', quality: 'native' }), tool('generate_image', { prompt: 'explicit', quality: 'native', provider_id: 'fixture' }, 3)], changedEnv)
+      assert.equal(results[1].result.isError, false)
+      assert.equal(results[2].result.isError, true)
+      assert.equal(requests.length, 3)
+      assert.equal(requests.filter(r => r.url.startsWith('/backup')).length, 1)
+      assert.ok(requests.every(r => r.body.quality === 'native'))
+    })
+  })
+
+  it('does not follow a POST redirect with credentials or submit again', async () => {
+    await withImageGateway((_req, res) => { res.writeHead(307, { location: '/v1/other' }); res.end('{}') }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], env)
+      assert.equal(res.result.isError, true)
+      assert.equal(res.result.structuredContent.acceptance, 'unknown')
+      assert.equal(requests.length, 1)
+    })
+  })
+
+  it('uses one idempotency key for format negotiation and a new key for a new task', async () => {
+    await withImageGateway((req, res) => {
+      if (req.body.response_format === 'b64_json') { res.writeHead(400); res.end(JSON.stringify({ error: 'only supports response_format=url' })) }
+      else res.end(JSON.stringify({ data: [{ url: 'https://example.com/a.png' }] }))
+    }, async (env, requests) => {
+      await callServer([INIT, tool('generate_image', { prompt: 'one', image_protocol: 'lupi', response_format: 'b64_json' }), tool('generate_image', { prompt: 'two', image_protocol: 'lupi', response_format: 'b64_json' }, 3)], env)
+      assert.equal(requests.length, 4)
+      assert.equal(requests[0].headers['idempotency-key'], requests[1].headers['idempotency-key'])
+      assert.equal(requests[2].headers['idempotency-key'], requests[3].headers['idempotency-key'])
+      assert.notEqual(requests[0].headers['idempotency-key'], requests[2].headers['idempotency-key'])
+    })
+  })
+
+  it('does not treat a wrapped upstream timeout mentioning a parameter as a validation rejection', async () => {
+    await withImageGateway((_req, res) => {
+      res.writeHead(400)
+      res.end(JSON.stringify({ error: { code: 'upstream_timeout', message: 'timeout while producing response_format=b64_json', param: 'response_format', supported_values: ['url'] } }))
+    }, async (env, requests) => {
+      const config = JSON.parse(env.MEDIA_GEN_PROVIDERS_JSON)
+      config.providers.push({ ...config.providers[0], id: 'backup' })
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], { ...env,
+        MEDIA_GEN_PROVIDERS_JSON: JSON.stringify(config), MEDIA_GEN_PROVIDER_SECRETS_JSON: JSON.stringify({ fixture: 'fixture-key', backup: 'backup-key' }) })
+      assert.equal(res.result.isError, true)
+      assert.equal(res.result.structuredContent.acceptance, 'unknown')
+      assert.equal(requests.length, 1)
+    })
+  })
+
+  it('recovers an explicitly chosen model task even without configured image defaults', async () => {
+    await withImageGateway((req, res) => {
+      if (req.method === 'POST') { res.writeHead(202); res.end(JSON.stringify({ task_id: 'override-task' })) }
+      else res.end(JSON.stringify({ items: [imageTask('override-task')], missing_ids: [] }))
+    }, async (env, requests) => {
+      const results = await callServer([INIT, tool('generate_image', { prompt: '原文', provider_id: 'fixture', model: 'image-2.6', image_protocol: 'lupi' }),
+        tool('query_image_task', { task_id: 'override-task', provider_id: 'fixture', image_protocol: 'lupi' }, 3)], env)
+      assert.equal(results.at(-1).result.isError, false, JSON.stringify(results.at(-1)))
+      assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+      assert.equal(requests.filter(r => r.method === 'GET').length, 2)
+    }, { models: { videoGeneration: 'video-model' } })
+  })
+
+  it('retains GET /v1 model discovery and continues after a provider error', async () => {
+    await withImageGateway((req, res) => {
+      if (req.url === '/v1/models') res.end(JSON.stringify({ data: [{ id: 'fixture-image' }] }))
+      else { res.writeHead(req.url === '/models' ? 404 : 503); res.end(JSON.stringify({ error: 'model catalog unavailable' })) }
+    }, async (env, requests) => {
+      const config = JSON.parse(env.MEDIA_GEN_PROVIDERS_JSON)
+      const base = config.providers[0].baseUrl.replace('/v1', '')
+      config.providers = [{ ...config.providers[0], baseUrl: `${base}/unavailable` }, { ...config.providers[0], id: 'working', baseUrl: base }]
+      const res = await callAndGetResult([INIT, tool('list_models')], { ...env, MEDIA_GEN_PROVIDERS_JSON: JSON.stringify(config), MEDIA_GEN_PROVIDER_SECRETS_JSON: JSON.stringify({ fixture: 'fixture-key', working: 'working-key' }) })
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      assert.match(res.result.content[0].text, /fixture-image/)
+      assert.match(res.result.content[0].text, /model catalog unavailable/)
+      assert.deepEqual(requests.map(r => r.url), ['/unavailable/models', '/models', '/v1/models'])
+    })
+  })
+
+  it('keeps query schema errors GET-only and does not leak a reflected provider key', async () => {
+    await withImageGateway((_req, res) => { res.writeHead(400); res.end(JSON.stringify({ error: { message: 'fixture-key is secret', param: 'quality', supported_values: ['fixture-key'] } })) }, async (env) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], env)
+      assert.equal(JSON.stringify(res).includes('fixture-key'), false)
+    })
+    await withImageGateway((_req, res) => res.end('{'), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('query_image_task', { task_id: 'existing', provider_id: 'fixture', image_protocol: 'lupi' })], env)
+      assert.equal(res.result.isError, true)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, 'GET')
+      assert.equal(res.result.structuredContent.task_id, 'existing')
+    })
+  })
+
+  it('query_image_task is GET-only, encodes task IDs, and keeps terminal failures', async () => {
+    await withImageGateway((_req, res) => res.end(JSON.stringify({ items: [{ ...imageTask('id&other=bad', 'failed', []), public_error: 'review rejected' }], missing_ids: [] })), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('query_image_task', { task_id: 'id&other=bad', provider_id: 'fixture', image_protocol: 'lupi' })], env)
+      assert.equal(res.result.isError, true)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, 'GET')
+      assert.equal(new URL(requests[0].url, 'http://fixture').searchParams.get('ids'), 'id&other=bad')
+      assert.equal(res.result.structuredContent.last_status, 'failed')
+      assert.match(res.result.structuredContent.error, /review rejected/)
+    })
+  })
+})
+
 describe('media-gen MCP server', () => {
   it('responds to initialize', async () => {
     const results = await callServer([INIT])
@@ -107,7 +522,7 @@ describe('media-gen MCP server', () => {
 
       assert.equal(results[0].result.serverInfo.name, 'media-gen')
       assert.deepEqual(results[1].result.tools.map(tool => tool.name), [
-        'generate_image', 'edit_image', 'generate_video', 'edit_video',
+        'generate_image', 'edit_image', 'query_image_task', 'generate_video', 'edit_video',
         'extend_video', 'list_providers', 'list_models',
       ])
     } finally {
@@ -115,10 +530,10 @@ describe('media-gen MCP server', () => {
     }
   })
 
-  it('returns 7 tools on tools/list', async () => {
+  it('returns 8 tools on tools/list', async () => {
     const res = await callAndGetResult([INIT, NOTIFY, listTools()])
     const toolNames = res.result.tools.map(t => t.name)
-    assert.deepEqual(toolNames, ['generate_image', 'edit_image', 'generate_video', 'edit_video', 'extend_video', 'list_providers', 'list_models'])
+    assert.deepEqual(toolNames, ['generate_image', 'edit_image', 'query_image_task', 'generate_video', 'edit_video', 'extend_video', 'list_providers', 'list_models'])
   })
 
   it('exposes provider and model selection for image tools', async () => {
@@ -228,15 +643,17 @@ describe('media-gen MCP server', () => {
       assert.equal(res.result.isError, true)
     })
 
-    it('warns on unsupported size', async () => {
-      const res = await callAndGetResult([INIT, NOTIFY, tool('generate_image', { prompt: 'cat', size: '999x999' })], P1_ENV)
-      // The warning is returned as a non-error text, but the provider call will fail (connection refused in test)
-      // So the final result may be an error from the provider. Check that the warning was emitted.
-      const text = res.result.content[0].text
-      assert.ok(
-        text.includes('may not be supported') || text.includes('所有 provider 均失败'),
-        `Expected size warning or provider failure, got: ${text.slice(0, 100)}`,
-      )
+    it('reports unsupported size without silently changing it', async () => {
+      await withImageGateway((_req, res) => {
+        res.writeHead(422)
+        res.end(JSON.stringify({ error: { message: 'size may not be supported', param: 'size', supported_values: ['1024x1024'] } }))
+      }, async (env, requests) => {
+        const res = await callAndGetResult([INIT, tool('generate_image', { prompt: 'cat', size: '999x999' })], env)
+        assert.equal(res.result.isError, true)
+        assert.equal(res.result.structuredContent.rejected_parameter, 'size')
+        assert.equal(requests.length, 1)
+        assert.equal(requests[0].body.size, '999x999')
+      })
     })
   })
 
@@ -299,18 +716,13 @@ describe('media-gen MCP server', () => {
   })
 
   describe('edit_image', () => {
-    it('rejects when no provider supports editing', async () => {
-      // Use a model not in capabilities DB and without 'image' in name to get edit: undefined (not explicitly false)
-      // gpt-image-2 has edit: true, so use a text-only model
-      const env = {
-        MEDIA_GEN_P1_NAME: 'Text', MEDIA_GEN_P1_BASE_URL: 'https://example.com/v1',
-        MEDIA_GEN_P1_API_KEY: 'sk-test', MEDIA_GEN_P1_MODEL: 'text-only-model',
-      }
-      const res = await callAndGetResult([INIT, NOTIFY, tool('edit_image', { prompt: 'test', image_url: 'https://example.com/img.png' })], env)
-      // text-only-model has no capabilities (null), so capabilities.edit !== false is true
-      // The provider will be included in edit attempt and fail with connection error
-      // This is expected behavior — the edit capability check only filters out models with edit: false
-      assert.ok(res.result.isError)
+    it('rejects a precisely known non-editing model without submitting', async () => {
+      await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+        const res = await callAndGetResult([INIT, tool('edit_image', { prompt: 'test', image_url: `data:image/png;base64,${PNG}` })], env)
+        assert.equal(res.result.isError, true)
+        assert.match(res.result.content[0].text, /None of the configured providers support image editing/)
+        assert.equal(requests.length, 0)
+      }, { models: { imageGeneration: 'dall-e-3', imageEditing: 'dall-e-3' } })
     })
 
     it('rejects empty prompt', async () => {

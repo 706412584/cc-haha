@@ -12,7 +12,7 @@ import { DEEPSEEK_ACCOUNT_MODEL_CATALOG } from '../../services/deepseekAuth/mode
 import { getPresetDefaultEnv, getPresetReasoningProviderKind } from './providerRuntimeEnv.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import type { SavedProvider } from '../types/provider.js'
-import { getCachedMagpieModels, isMagpieProvider, type MagpieModel } from './magpieGateway.js'
+import { getCachedMagpieModels, isMagpieProvider, magpieRuntimeModelId, type MagpieModel } from './magpieGateway.js'
 
 const providers = new ProviderService()
 const slots = ['main', 'fable', 'opus', 'sonnet', 'haiku'] as const
@@ -73,10 +73,27 @@ export function buildSessionModelCatalog(saved: SavedProvider[], accounts: { cla
       candidate.aliases = [...(candidate.aliases ?? []), slot, ...(slot === 'main' ? ['default'] : [])]
     }
     // Every model Magpie serves can run a session, not only the mapped slots.
-    if (isMagpieProvider(provider)) for (const model of magpieModels) {
-      const profile = resolveModelReasoningProfile(model.runtimeId, provider.apiFormat,
-        getModelReasoningCapabilityOverride(model.runtimeId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
-      add(provider.id, provider.name, model.runtimeId, model.displayName, false, profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
+    if (isMagpieProvider(provider)) {
+      for (const model of magpieModels) {
+        const profile = resolveModelReasoningProfile(model.runtimeId, provider.apiFormat,
+          getModelReasoningCapabilityOverride(model.runtimeId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
+        add(provider.id, provider.name, model.runtimeId, model.displayName, false, profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
+      }
+      // On cold start before the first /v1/models fetch, fall back to the
+      // per-model limits already persisted on the Magpie provider so sessions
+      // targeting non-slot Magpie models are not rejected as unavailable.
+      for (const [rawId, contextWindow] of Object.entries(provider.modelContextWindows ?? {})) {
+        const runtimeId = magpieRuntimeModelId(rawId, contextWindow)
+        const profile = resolveModelReasoningProfile(runtimeId, provider.apiFormat,
+          getModelReasoningCapabilityOverride(runtimeId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
+        add(provider.id, provider.name, runtimeId, rawId, false, profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
+      }
+      for (const rawId of Object.keys(provider.modelMaxOutputTokens ?? {})) {
+        const runtimeId = magpieRuntimeModelId(rawId, provider.modelContextWindows?.[rawId])
+        const profile = resolveModelReasoningProfile(runtimeId, provider.apiFormat,
+          getModelReasoningCapabilityOverride(runtimeId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
+        add(provider.id, provider.name, runtimeId, rawId, false, profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
+      }
     }
   }
   const identitiesByName = new Map<string, Set<string>>()
@@ -124,7 +141,10 @@ export function resolveSessionRuntimeFromCatalog(input: SessionRuntimeInput, par
     if (!input.runtime && input.model === undefined && input.providerId === undefined) delete selection.effortLevel
     else throw new ApiError(400, 'Unsupported reasoning effort for the selected model', 'SESSION_MODEL_EFFORT_INVALID')
   }
-  if (selection.openAIFastMode && selection.providerId !== 'openai-official') throw ApiError.badRequest('Fast mode requires ChatGPT Official')
+  // Fork feature — Fast (`service_tier: priority`) is also offered for saved
+  // OpenAI-format providers; the session env build decides from apiFormat
+  // whether it takes effect. Claude Official keeps its own fast-mode setting.
+  if (selection.openAIFastMode && typeof selection.providerId !== 'string') throw ApiError.badRequest('Fast mode requires ChatGPT Official or a saved OpenAI-format provider')
   return selection
 }
 

@@ -3984,7 +3984,7 @@ describe('WebSocket Chat Integration', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatchObject({
       code: 'invalid_request',
-      message: 'Prompt is too long',
+      message: 'Simulated upstream API rejection',
     })
     expect(messages.some((m) => m.type === 'message_complete')).toBe(true)
     expect(messages.at(-1)?.type).toBe('message_complete')
@@ -4010,7 +4010,7 @@ describe('WebSocket Chat Integration', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatchObject({
       code: 'invalid_request',
-      message: 'Prompt is too long',
+      message: 'Simulated upstream API rejection',
     })
     expect(messages.some((m) => m.type === 'message_complete')).toBe(true)
     expect(messages.at(-1)?.type).toBe('message_complete')

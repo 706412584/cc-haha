@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildModelsUrlCandidates, fetchProviderModels } from './providerModelCatalog.js'
 import { PROVIDER_PRESETS } from '../config/providerPresets.js'
+import { getClaudeCliUserAgent } from '../../utils/userAgent.js'
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -354,6 +355,18 @@ describe('fetchProviderModels', () => {
     expect(headers.get('user-agent')).toBe('codex_cli_rs/0.20.0 (external; cli)')
     // The probe credential is written after the declared headers and wins.
     expect(headers.get('authorization')).toBe('Bearer sk-test-key-123456')
+  })
+
+  test('presents the CLI as the client when the provider declares no headers', async () => {
+    // Without it the probe arrives as `Bun/x.y.z`, which a gateway that only
+    // serves programming clients refuses.
+    stubFetchSequence([() => jsonResponse({ data: [{ id: 'gpt-6.1-sol' }] })])
+
+    await fetchProviderModels({ baseUrl: 'https://xingchiapi.example', apiKey: 'sk-test-key-123456' })
+
+    const headers = new Headers(calls[0].init?.headers)
+    expect(headers.get('user-agent')).toBe(getClaudeCliUserAgent())
+    expect(headers.get('x-app')).toBe('cli')
   })
 
   test('does not let customHeaders replace the probe credential', async () => {

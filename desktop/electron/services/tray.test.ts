@@ -75,8 +75,7 @@ describe('Electron tray service', () => {
       expect(template.map(item => item.label ?? item.type)).toEqual([
         'Show Code Council',
         'separator',
-        'Quit Code Council',
-      ])
+        'Quit Code Council',      ])
 
       template[0]?.click?.()
       template[2]?.click?.()

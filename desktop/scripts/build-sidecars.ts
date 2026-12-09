@@ -22,6 +22,20 @@ const desktopRoot = path.resolve(import.meta.dir, '..')
 const repoRoot = path.resolve(desktopRoot, '..')
 const binariesDir = path.join(desktopRoot, 'src-tauri', 'binaries')
 
+// Bun compile inlines the build-time NODE_ENV into the sidecar binary. A
+// NODE_ENV=test build silently ships a sidecar whose sessionStorage skips all
+// transcript writes and whose API client answers every request from VCR
+// fixtures — the 2026-11-30 (c30dbbfa5) and 2026-12-04 (0.9.11) bad-package
+// incidents. Release packaging must never inherit a test environment.
+if (process.env.NODE_ENV === 'test') {
+  throw new Error(
+    '[build-sidecars] Refusing to compile sidecars with NODE_ENV=test: ' +
+    'Bun build --compile inlines it into the binary, which disables session ' +
+    'persistence and enables VCR fixture recording at runtime. Build from a ' +
+    'clean environment (no NODE_ENV, or a production value).',
+  )
+}
+
 // The SwiftPM resource bundle the cu-helper binary loads at runtime via
 // `Bundle.module`. It MUST travel next to the binary or the LensSequence
 // overlay assets fail to load. Declared up here (BEFORE the top-level
@@ -219,7 +233,7 @@ async function compileExecutable({
 }) {
   const result = await Bun.build({
     entrypoints: [entrypoint],
-    features: ['TRANSCRIPT_CLASSIFIER'],
+    features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE'],
     // minify whitespace + identifiers + dead-code 大概能省 5-15% 的二进制大小，
     // 代价是 stack trace 里的函数名变成短名 —— 终端用户场景可接受。
     minify: { whitespace: true, identifiers: true, syntax: true },

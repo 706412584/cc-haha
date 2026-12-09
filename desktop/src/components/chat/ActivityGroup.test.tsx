@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { ActivityGroup } from './ActivityGroup'
 import { buildActivitySegments, formatActivitySummary, type ActivityStep } from './activityGroupModel'
+import { clearDisclosureMemory } from '../../lib/disclosureMemory'
+import { useActivityDisplayModeStore } from '../../stores/activityDisplayModeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { translate } from '../../i18n'
 import type { UIMessage } from '../../types/chat'
@@ -44,6 +46,12 @@ const t = (key: Parameters<typeof translate>[1], params?: Record<string, string 
 describe('ActivityGroup', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
+  })
+
+  afterEach(() => {
+    cleanup()
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
   })
 
   const readCall = toolCall({
@@ -65,13 +73,12 @@ describe('ActivityGroup', () => {
     const steps: ActivityStep[] = [{ kind: 'tool', toolCall: bashCall }]
     const props = { steps, resultMap: new Map(), childToolCallsByParent: new Map(), isStreaming: true, isLive: true }
     const view = render(<ActivityGroup {...props} />)
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
     expect(view.container.querySelector('[data-chat-anchor-id="use-bash"]')).not.toBeNull()
     view.rerender(<ActivityGroup {...props} steps={[{ kind: 'tool', toolCall: readCall }, ...steps]} />)
     expect(view.container.querySelector('[data-chat-anchor-id="use-bash"]')).not.toBeNull()
   })
 
-  it('defaults collapsed with a shimmer live step while running, expands on click, and settles into a borderless summary', () => {
+  it('plays open while live, then folds itself into a counted summary', () => {
     const steps: ActivityStep[] = [
       thinkingStep('think-1', '- Locate the five call sites first.\nThen patch each file.', 500),
       thinkingStep('think-2', 'Then check the retry path.', 800),
@@ -90,21 +97,18 @@ describe('ActivityGroup', () => {
       <ActivityGroup steps={steps} resultMap={inFlight} childToolCallsByParent={new Map()} isLive isStreaming />,
     )
     let group = screen.getByTestId('activity-group')
-    // Defaults collapsed even while live (zero live-to-collapsed layout cliff).
-    expect(group.getAttribute('data-expanded')).toBe('false')
+    // Opens on its own while live, so the reader can watch the work.
+    expect(group.getAttribute('data-expanded')).toBe('true')
     expect(group.className).not.toContain('v6c-glass-card')
-    expect(group.querySelector('[data-activity-live-label="true"]')).not.toBeNull()
-    expect(group.querySelector('.codex-shimmer-text')).not.toBeNull()
-    expect(within(group).getByText('bun run lint')).toBeTruthy()
-    expect(within(group).queryByText('MessageList.tsx')).toBeNull()
+    expect(within(group).getByText('MessageList.tsx')).toBeTruthy()
+    // Each step is one line until the reader opens it.
+    expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(0)
+    // The rows name the steps, so the header does not repeat the live one.
+    expect(group.querySelector('[data-activity-live-label="true"]')).toBeNull()
+    expect(within(group).getAllByText('bun run lint')).toHaveLength(1)
 
-    // Reader can click to inspect live steps at any time.
-    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
-    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
-    expect(within(screen.getByTestId('activity-group')).getByText('MessageList.tsx')).toBeTruthy()
-
-    // Fold back, then settle the turn: calm borderless counted digest.
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    // The turn moves on: rows fold away and the counted digest stands in for
+    // them, so finished machinery stops competing with the prose around it.
     rerender(
       <ActivityGroup steps={steps} resultMap={settled} childToolCallsByParent={new Map()} isLive={false} />,
     )
@@ -112,6 +116,7 @@ describe('ActivityGroup', () => {
     expect(group.getAttribute('data-expanded')).toBe('false')
     expect(within(group).queryByText('MessageList.tsx')).toBeNull()
 
+    // Counted per family, thinking included — scale is the point of the line.
     const summary = group.querySelector('[data-chat-disclosure="true"]')!
     expect(summary.className).toContain('codex-work-row')
     expect(summary.textContent).toContain('Thought 2 times')
@@ -119,7 +124,43 @@ describe('ActivityGroup', () => {
     expect(summary.textContent).toContain('ran a command')
   })
 
-  it('stays collapsed calmly across the gaps between one tool resolving and the next starting', () => {
+  it('lets the reader fold a live run down to its shimmer line, and keeps it folded', () => {
+    const steps: ActivityStep[] = [
+      { kind: 'tool', toolCall: readCall },
+      { kind: 'tool', toolCall: bashCall },
+    ]
+    const inFlight = resultsOf([
+      toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 2_400 }),
+    ])
+    const settled = resultsOf([
+      toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 2_400 }),
+      toolResult({ id: 'res-bash', toolUseId: 'bash-1', timestamp: 5_700 }),
+    ])
+    const { rerender } = render(
+      <ActivityGroup steps={steps} resultMap={inFlight} childToolCallsByParent={new Map()} isLive />,
+    )
+
+    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
+    let group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('false')
+    expect(group.querySelector('[data-activity-live-label="true"]')).not.toBeNull()
+    expect(group.querySelector('.codex-shimmer-text')).not.toBeNull()
+    expect(within(group).getByText('bun run lint')).toBeTruthy()
+    expect(within(group).queryByText('MessageList.tsx')).toBeNull()
+
+    // Settling must not undo the reader's choice either way.
+    rerender(
+      <ActivityGroup steps={steps} resultMap={settled} childToolCallsByParent={new Map()} isLive={false} />,
+    )
+    group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('false')
+    expect(group.textContent).toContain('Read 1 file')
+  })
+
+  it('stays open across the gaps between one tool resolving and the next starting', () => {
+    // The bug this pins: a live run folds and reopens on every step boundary,
+    // because "a tool is executing right now" goes false in each gap. Six tools
+    // meant six open/shut cycles under a reader trying to watch the work.
     const steps: ActivityStep[] = [
       { kind: 'tool', toolCall: readCall },
       { kind: 'tool', toolCall: bashCall },
@@ -129,22 +170,50 @@ describe('ActivityGroup', () => {
     )
 
     const { rerender } = render(renderWith(resultsOf([])))
-    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('false')
-
-    // Reader opens it once; it must stay pinned open across step boundaries.
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
     expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
 
     for (const resultMap of [
+      // Everything resolved — the lull the group used to collapse into.
       resultsOf([
         toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 2_400 }),
         toolResult({ id: 'res-bash', toolUseId: 'bash-1', timestamp: 5_700 }),
       ]),
+      // The next step starts, and the cycle would have repeated.
       resultsOf([toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 2_400 })]),
     ]) {
       rerender(renderWith(resultMap))
       expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
     }
+  })
+
+  it('keeps the lone step of a live run as one line, but opens a lone step with its details once the reader opens the run', () => {
+    const lone = {
+      steps: [{ kind: 'tool' as const, toolCall: bashCall }],
+      resultMap: resultsOf([toolResult({ id: 'res-bash', toolUseId: 'bash-1', content: 'ok', timestamp: 3_000 })]),
+      childToolCallsByParent: new Map(),
+    }
+
+    const live = render(<ActivityGroup {...lone} isLive />)
+    let group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-single-step')).toBe('true')
+    // Opened on its own because it is live: a single line, nothing spilling open.
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(0)
+
+    // Folded and reopened by the reader: the lone step now shows its detail.
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(1)
+
+    // A settled run opens onto the lone step's detail, as before.
+    live.unmount()
+    render(<ActivityGroup {...lone} />)
+    group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('false')
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(1)
   })
 
   it('keeps the reader\'s choice once they open a settled run', () => {
@@ -405,8 +474,7 @@ describe('ActivityGroup', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!)
-
+    // Live, so it is already open.
     const rail = container.querySelector('[data-tool-timeline]')!
     expect(rail).toBeTruthy()
     // Each tool is a node on the rail, led by its verb, never its raw name.
@@ -434,7 +502,7 @@ describe('ActivityGroup', () => {
 
     const group = screen.getByTestId('activity-group')
     expect(group.querySelector('[data-chat-disclosure="true"]')?.textContent).toContain(t('permission.awaitingApproval'))
-    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    // Live, so the rows are already open.
     const waiting = group.querySelector('[data-tool-status="waiting"]')
     expect(waiting?.closest('[data-chat-anchor-id]')?.getAttribute('data-chat-anchor-id')).toBe('use-bash')
     expect(group.querySelector('[data-tool-status="done"]')?.closest('[data-chat-anchor-id]')?.getAttribute('data-chat-anchor-id')).toBe('use-read')
@@ -451,23 +519,143 @@ describe('ActivityGroup', () => {
     }
     const { rerender } = render(<ActivityGroup {...props} isLive />)
     let group = screen.getByTestId('activity-group')
-    expect(group.querySelector('[data-activity-live-label="true"]')).toBeTruthy()
-    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    // Open on its own while live, so the running row is on screen.
+    expect(group.getAttribute('data-expanded')).toBe('true')
     expect(group.querySelector('[data-tool-status="running"]')).toBeTruthy()
+
+    // Folded, the header names the step that is still going.
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    group = screen.getByTestId('activity-group')
+    expect(group.querySelector('[data-activity-live-label="true"]')).toBeTruthy()
 
     // A replayed transcript whose last call never got a result is not running —
     // the process that would have produced it is gone.
     rerender(<ActivityGroup {...props} isLive={false} />)
     group = screen.getByTestId('activity-group')
     expect(group.querySelector('[data-activity-live-label="true"]')).toBeNull()
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
     expect(group.querySelector('[data-tool-status="running"]')).toBeNull()
     expect(group.querySelector('[data-tool-status="idle"]')).toBeTruthy()
+  })
+
+  it('auto-expands multi-step runs with live step progress and detailed targets in detailed mode, and stays open when settled', () => {
+    clearDisclosureMemory()
+    useActivityDisplayModeStore.setState({ mode: 'detailed' })
+    const describedBash = toolCall({
+      id: 'use-bash-desc',
+      toolUseId: 'bash-desc-1',
+      toolName: 'Bash',
+      input: { description: 'Run desktop unit tests', command: 'bun run test -- ActivityGroup' },
+      timestamp: 2_000,
+    })
+    const steps: ActivityStep[] = [
+      thinkingStep('think-detailed-1', 'Inspect the call sites first.\nNow running the test suite.', 500),
+      { kind: 'tool', toolCall: readCall },
+      { kind: 'tool', toolCall: describedBash },
+    ]
+    const inFlight = resultsOf([
+      toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 1_500 }),
+    ])
+    const settled = resultsOf([
+      toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 1_500 }),
+      toolResult({ id: 'res-bash', toolUseId: 'bash-desc-1', timestamp: 3_500 }),
+    ])
+
+    const { rerender } = render(
+      <ActivityGroup
+        steps={steps}
+        resultMap={inFlight}
+        childToolCallsByParent={new Map()}
+        isLive
+        isStreaming
+        disclosureKey="detailed-run-1"
+      />,
+    )
+
+    let group = screen.getByTestId('activity-group')
+    // Expanded automatically without clicking.
+    expect(group).toHaveAttribute('data-expanded', 'true')
+    expect(group.querySelector('[data-activity-step-progress]')).toHaveTextContent('2/3 steps')
+    // Header surfaces both the Bash description and its command summary.
+    const liveHeader = group.querySelector('[data-activity-live-label="true"]')!
+    expect(liveHeader).toHaveTextContent('Run desktop unit tests')
+    expect(liveHeader).toHaveTextContent('bun run test -- ActivityGroup')
+    // Timeline rows show parent-relative file paths and settled thinking previews.
+    expect(group.querySelector('[data-thinking-preview]')).toHaveTextContent('Inspect the call sites first.')
+    expect(within(group).getByText('src/MessageList.tsx')).toBeInTheDocument()
+
+    // Settling the turn keeps the timeline open (no sudden collapse cliff).
+    rerender(
+      <ActivityGroup
+        steps={steps}
+        resultMap={settled}
+        childToolCallsByParent={new Map()}
+        isLive={false}
+        disclosureKey="detailed-run-1"
+      />,
+    )
+    group = screen.getByTestId('activity-group')
+    expect(group).toHaveAttribute('data-expanded', 'true')
+    expect(group.querySelector('[data-activity-step-progress]')).toBeNull()
+
+    // Manual click pins the group collapsed and persists in disclosure memory.
+    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    expect(screen.getByTestId('activity-group')).toHaveAttribute('data-expanded', 'false')
+  })
+
+  it('shows live thinking tail preview in the header while thinking is active in detailed mode', () => {
+    useActivityDisplayModeStore.setState({ mode: 'detailed' })
+    const steps: ActivityStep[] = [
+      { kind: 'tool', toolCall: readCall },
+      thinkingStep('think-live', 'First line\nChecking the persistence upgrade path', 2_000),
+    ]
+    render(
+      <ActivityGroup
+        steps={steps}
+        resultMap={resultsOf([toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 1_500 })])}
+        childToolCallsByParent={new Map()}
+        activeThinkingId="think-live"
+        isLive
+      />,
+    )
+
+    const group = screen.getByTestId('activity-group')
+    expect(group).toHaveAttribute('data-expanded', 'true')
+    expect(group.querySelector('[data-activity-live-label="true"]')).toHaveTextContent(
+      'Checking the persistence upgrade path',
+    )
+    expect(group.querySelector('[data-activity-step-progress]')).toHaveTextContent('1/2 steps')
+    expect(group.querySelector('[data-thinking-content="expanded"]')).not.toBeNull()
+  })
+
+  it('renders a single-step inline run directly on the timeline rail without a duplicate header in detailed mode', () => {
+    useActivityDisplayModeStore.setState({ mode: 'detailed' })
+    render(
+      <ActivityGroup
+        steps={[{ kind: 'tool', toolCall: readCall }]}
+        resultMap={resultsOf([toolResult({ id: 'res-read', toolUseId: 'read-1', timestamp: 2_400 })])}
+        childToolCallsByParent={new Map()}
+      />,
+    )
+
+    const group = screen.getByTestId('activity-group')
+    expect(group).toHaveAttribute('data-single-step', 'true')
+    expect(group).toHaveAttribute('data-expanded', 'true')
+    expect(group.querySelectorAll('[data-tool-call-chrome="row"]')).toHaveLength(1)
+    expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(0)
+    expect(within(group).getByText('src/MessageList.tsx')).toBeInTheDocument()
   })
 })
 
 describe('buildActivitySegments', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
+  })
+
+  afterEach(() => {
+    cleanup()
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
   })
 
   it('keeps families in first-appearance order and counts repeats', () => {
@@ -557,6 +745,12 @@ describe('buildActivitySegments', () => {
 describe('ActivityGroup on a phone', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
+  })
+
+  afterEach(() => {
+    cleanup()
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
   })
 
   const read = toolCall({ id: 'use-read', toolUseId: 'read-1', toolName: 'Read', input: { file_path: '/repo/src/todo.ts' }, timestamp: 1_000 })
@@ -666,5 +860,31 @@ describe('ActivityGroup on a phone', () => {
     expect(group).toHaveAttribute('data-presentation', 'sheet')
     expect(within(group).getByRole('button')).toHaveClass('codex-work-row', 'min-h-11')
     expect(within(group).getByText('bun test')).toBeTruthy()
+  })
+
+  it('keeps the phone sheet closed in detailed mode while showing detailed live targets and step progress on the trigger row', () => {
+    useActivityDisplayModeStore.setState({ mode: 'detailed' })
+    const describedBash = toolCall({
+      id: 'use-bash-sheet',
+      toolUseId: 'bash-sheet-1',
+      toolName: 'Bash',
+      input: { description: 'Verify tests', command: 'bun test desktop' },
+      timestamp: 2_000,
+    })
+    render(
+      <ActivityGroup
+        presentation="sheet"
+        steps={[{ kind: 'tool', toolCall: read }, { kind: 'tool', toolCall: describedBash }]}
+        resultMap={resultsOf([toolResult({ id: 'r1', toolUseId: 'read-1', timestamp: 1_500 })])}
+        childToolCallsByParent={new Map()}
+        isLive
+      />,
+    )
+
+    const group = screen.getByTestId('activity-group')
+    expect(screen.queryByTestId('activity-timeline-sheet')).toBeNull()
+    expect(group.querySelector('[data-activity-live-label="true"]')).toHaveTextContent('Verify tests')
+    expect(group.querySelector('[data-activity-live-label="true"]')).toHaveTextContent('bun test desktop')
+    expect(group.querySelector('[data-activity-step-progress]')).toHaveTextContent('1/2 steps')
   })
 })

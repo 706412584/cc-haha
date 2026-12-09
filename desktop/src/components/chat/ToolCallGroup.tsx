@@ -21,6 +21,7 @@ import {
   type ToolErrorSeverity,
 } from './activityGroupModel'
 import { ImageGenerationGroup, type ImageGenerationItem } from './ImageGenerationBlock'
+import { InlineImageGallery } from './InlineImageGallery'
 import { isImageGenerationToolName } from './imageGenerationTools'
 import { BrowserActivityCard } from './BrowserActivityCard'
 import { useAgentRunActivity } from './useAgentRunActivity'
@@ -32,9 +33,15 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Modal } from '@/components/ui/Modal'
 import { useTranslation } from '../../i18n'
 import type { TranslationKey } from '../../i18n'
+import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import { SETTINGS_TAB_ID, useTabStore } from '../../stores/tabStore'
+import { useActivityDisplayModeStore } from '@/stores/activityDisplayModeStore'
 import { listPendingPermissions, useChatStore } from '../../stores/chatStore'
 import { useUIStore } from '../../stores/uiStore'
+import { useWorkspaceContentStore } from '../../stores/workspaceContentStore'
+import { getServerBaseUrl } from '../../lib/desktopRuntime'
+import { createAssistantMarkdownImageResolver } from '../../lib/markdownImages'
+import { getSideChatWorkDir, resolveWorkspaceSessionId } from '@/lib/sideChatSessions'
 import type { AgentTaskNotification, BackgroundAgentTask, UIMessage } from '../../types/chat'
 import { AGENT_LIFECYCLE_TYPES } from '../../types/team'
 
@@ -655,6 +662,7 @@ function AgentToolGroup({
   showOpenRun = true,
   isStreaming,
 }: Props) {
+  const isDetailed = useActivityDisplayModeStore((state) => state.mode === 'detailed')
   const t = useTranslation()
   const statuses = toolCalls.map((toolCall) =>
     getAgentStatus({
@@ -687,7 +695,9 @@ function AgentToolGroup({
     ) || !!notification?.result?.trim() || !!notification?.summary?.trim()
   })
   const shouldAutoOpen = !!isStreaming || hasNestedToolCalls || hasVisibleResult
-  const initiallyExpanded = !!isStreaming
+  // Detailed activity mode (#2119) starts the card open as well; the edge
+  // auto-open hook keeps its fork semantics on top of that initial value.
+  const initiallyExpanded = !!isStreaming || isDetailed
   const { expanded, toggleExpanded } = useEdgeAutoExpanded(initiallyExpanded, shouldAutoOpen)
   const groupStatus: AgentStatus = statuses.some((status) => status === 'running' || status === 'starting')
     ? 'running'
@@ -797,7 +807,24 @@ function AgentCallCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const previewScrollFade = useScrollEdgeFade<HTMLDivElement>()
   const t = useTranslation()
+  const workspaceSessionId = sessionId ? resolveWorkspaceSessionId(sessionId) : undefined
+  const workDir = useWorkspaceContentStore((s) => (
+    sessionId
+      ? (s.statusBySession[workspaceSessionId!]?.workDir ?? s.statusBySession[sessionId]?.workDir)
+      : undefined
+  )) ?? (sessionId ? getSideChatWorkDir(sessionId) : undefined)
+  const resolvePreviewImageSrc = useMemo(
+    () => (workspaceSessionId
+      ? createAssistantMarkdownImageResolver({
+          baseUrl: getServerBaseUrl(),
+          sessionId: workspaceSessionId,
+          workDir,
+        })
+      : undefined),
+    [workspaceSessionId, workDir],
+  )
   const input = toolCall.input && typeof toolCall.input === 'object'
     ? toolCall.input as Record<string, unknown>
     : {}
@@ -1056,13 +1083,27 @@ function AgentCallCard({
         title={description || t('agentStatus.resultTitle')}
         width={900}
       >
-        <div className="scrollbar-autohide scroll-edge-fade max-h-[70vh] overflow-y-auto">
+        <div
+          ref={previewScrollFade.ref}
+          {...previewScrollFade.fadeProps}
+          className="scrollbar-autohide scroll-edge-fade max-h-[70vh] overflow-y-auto">
           {(() => {
             const body = previewText || errorText
             const { text, truncated } = truncateAgentPreview(body)
             return (
               <>
-                <MarkdownRenderer content={text} />
+                <MarkdownRenderer
+                  content={text}
+                  resolveImageSrc={resolvePreviewImageSrc}
+                />
+                {!truncated && (
+                  <InlineImageGallery
+                    text={body}
+                    sessionId={workspaceSessionId}
+                    workDir={workDir}
+                    deduplicateMarkdownImages={Boolean(resolvePreviewImageSrc)}
+                  />
+                )}
                 {truncated && (
                   <div className="mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-3 py-2 text-[12px] text-[var(--color-text-secondary)]">
                     <span>

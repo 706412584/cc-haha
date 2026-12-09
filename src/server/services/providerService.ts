@@ -66,10 +66,15 @@ import {
 } from './claudeOfficialRuntime.js'
 import { SettingsService } from './settingsService.js'
 import {
+  MAGPIE_DEFAULT_PORT,
   fetchMagpieModels,
+  isLoopbackMagpieBaseUrl,
   isMagpieProvider,
+  magpieBaseUrl,
   magpieModelLimits,
+  normalizeMagpieBaseUrl,
   probeMagpie,
+  resolveMagpieBaseUrl,
   type MagpieModel,
   type MagpieStatus,
 } from './magpieGateway.js'
@@ -94,7 +99,7 @@ import {
   resolveProviderApiKey,
 } from './providerRuntimeEnv.js'
 import { resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
-import { applyUpstreamHeaders, parseCustomHeaderLines, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
+import { applyUpstreamHeaders, parseCustomHeaderLines, probeClientHeaders, probeSystemBlocks, resolveUpstreamHeaders, UPSTREAM_SESSION_ID_PLACEHOLDER } from '../proxy/upstreamHeaders.js'
 import {
   getNetworkProxyFetchOptions,
   loadNetworkSettings,
@@ -196,6 +201,7 @@ function buildSavedProvider(input: ImportProviderInput): SavedProvider {
     models: normalizeModelMapping(input.models),
     ...(input.model1mSupport !== undefined && { model1mSupport: input.model1mSupport }),
     ...(input.autoCompactWindow !== undefined && { autoCompactWindow: input.autoCompactWindow }),
+    ...(input.autoCompactPercent !== undefined && { autoCompactPercent: input.autoCompactPercent }),
     ...(input.modelContextWindows !== undefined && { modelContextWindows: input.modelContextWindows }),
     ...(input.modelMaxOutputTokens !== undefined && { modelMaxOutputTokens: input.modelMaxOutputTokens }),
     toolSearchEnabled: input.toolSearchEnabled ?? false,
@@ -207,6 +213,7 @@ function buildSavedProvider(input: ImportProviderInput): SavedProvider {
     ...(input.notes !== undefined && { notes: input.notes }),
     ...(input.customHeaders?.trim() ? { customHeaders: input.customHeaders.trim() } : {}),
     ...(input.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
+    ...(input.autoCompactOnTurnLimit !== undefined && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
     ...(input.usageScript !== undefined && { usageScript: input.usageScript }),
   }
 }
@@ -293,7 +300,8 @@ export class ProviderService {
     try {
       // snapshot:true keeps the previous index recoverable if this write is
       // ever interrupted (power loss / hard reset) — see atomicWrite.ts.
-      await writeJsonFileAtomic(filePath, index, { snapshot: true })
+      // mode 0o600: the index carries provider API keys (upstream pin).
+      await writeJsonFileAtomic(filePath, index, { snapshot: true, mode: 0o600 })
     } catch (err) {
       throw ApiError.internal(`Failed to write providers index: ${err}`)
     }
@@ -564,6 +572,7 @@ export class ProviderService {
         ...(input.models !== undefined && { models: normalizeModelMapping(input.models) }),
         ...(input.model1mSupport !== undefined && input.model1mSupport !== null && { model1mSupport: input.model1mSupport }),
         ...(typeof input.autoCompactWindow === 'number' && { autoCompactWindow: input.autoCompactWindow }),
+        ...(typeof input.autoCompactPercent === 'number' && { autoCompactPercent: input.autoCompactPercent }),
         ...(input.modelContextWindows !== undefined && input.modelContextWindows !== null && { modelContextWindows: input.modelContextWindows }),
         ...(input.modelMaxOutputTokens !== undefined && input.modelMaxOutputTokens !== null && { modelMaxOutputTokens: input.modelMaxOutputTokens }),
         ...(input.toolSearchEnabled !== undefined && { toolSearchEnabled: input.toolSearchEnabled }),
@@ -578,6 +587,8 @@ export class ProviderService {
           : {}),
         ...(input.turnLimitTrimBytes !== undefined && input.turnLimitTrimBytes !== null
           && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
+        ...(input.autoCompactOnTurnLimit !== undefined && input.autoCompactOnTurnLimit !== null
+          && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
       }
       if (input.proxy === null) {
         delete updated.proxy
@@ -588,11 +599,17 @@ export class ProviderService {
       if (input.turnLimitTrimBytes === null) {
         delete updated.turnLimitTrimBytes
       }
+      if (input.autoCompactOnTurnLimit === null) {
+        delete updated.autoCompactOnTurnLimit
+      }
       if (input.model1mSupport === null) {
         delete updated.model1mSupport
       }
       if (input.autoCompactWindow === null) {
         delete updated.autoCompactWindow
+      }
+      if (input.autoCompactPercent === null) {
+        delete updated.autoCompactPercent
       }
       if (input.modelContextWindows === null) {
         delete updated.modelContextWindows
@@ -760,15 +777,60 @@ export class ProviderService {
   // --- Magpie (local gateway) ---
 
   /**
-   * Magpie as this computer runs it now, with its catalog. Saved Magpie
-   * providers follow it: a moved port and each model's window and reply limit
-   * are written back to them, so every session, settings sync and Agent route
-   * built from the saved provider sees the same limits.
+   * Magpie as this computer runs it now, with its catalog. Loopback Magpie
+   * providers follow a moved local port and each model's limits; non-loopback
+   * or explicitly configured Magpie providers keep their own baseUrl and use
+   * their saved apiKey when probing and fetching /v1/models.
    */
-  async getMagpieState(options?: { force?: boolean }): Promise<{ status: MagpieStatus; models: MagpieModel[] | null }> {
-    const status = await probeMagpie()
-    const models = status.running ? await fetchMagpieModels(status.baseUrl, { force: options?.force }) : null
-    if (status.running) await this.syncMagpieProviders(status.baseUrl, models)
+  async getMagpieState(
+    options?: { force?: boolean; providerId?: string },
+  ): Promise<{ status: MagpieStatus; models: MagpieModel[] | null }> {
+    const index = await this.readIndex()
+    const targetProvider = options?.providerId
+      ? index.providers.find((candidate) => candidate.id === options.providerId && isMagpieProvider(candidate))
+      : (index.providers.find((candidate) => candidate.id === index.activeId && isMagpieProvider(candidate))
+        ?? index.providers.find((candidate) => isMagpieProvider(candidate)))
+
+    const defaultBaseUrl = resolveMagpieBaseUrl()
+    const defaultPortUrl = magpieBaseUrl(MAGPIE_DEFAULT_PORT)
+    const providerBaseUrl = normalizeMagpieBaseUrl(targetProvider?.baseUrl)
+    const providerApiKey = targetProvider?.apiKey?.trim() || undefined
+
+    // Non-loopback Magpie providers (e.g. LAN / WSL via MAGPIE_ADDR) must be
+    // probed at their configured address and never overwritten with 127.0.0.1.
+    if (providerBaseUrl && !isLoopbackMagpieBaseUrl(providerBaseUrl)) {
+      const status = await probeMagpie({ baseUrl: providerBaseUrl, apiKey: providerApiKey })
+      const models = status.running
+        ? await fetchMagpieModels(status.baseUrl, { force: options?.force, apiKey: providerApiKey })
+        : null
+      if (status.running) {
+        await this.syncMagpieProviders(status.baseUrl, models, { targetProviderId: targetProvider?.id })
+      }
+      return { status, models }
+    }
+
+    // A saved loopback Magpie provider pinned to a non-default custom port
+    // (such as MAGPIE_ADDR=127.0.0.1:4199) is probed first so a separate local
+    // :3425 instance does not overwrite it.
+    if (providerBaseUrl && providerBaseUrl !== defaultBaseUrl && providerBaseUrl !== defaultPortUrl) {
+      const pinnedStatus = await probeMagpie({ baseUrl: providerBaseUrl, apiKey: providerApiKey })
+      if (pinnedStatus.running) {
+        const models = await fetchMagpieModels(pinnedStatus.baseUrl, { force: options?.force, apiKey: providerApiKey })
+        await this.syncMagpieProviders(pinnedStatus.baseUrl, models, { targetProviderId: targetProvider?.id })
+        return { status: pinnedStatus, models }
+      }
+    }
+
+    const status = await probeMagpie({ baseUrl: defaultBaseUrl, apiKey: providerApiKey })
+    const models = status.running
+      ? await fetchMagpieModels(status.baseUrl, { force: options?.force, apiKey: providerApiKey })
+      : null
+    if (status.running) {
+      await this.syncMagpieProviders(status.baseUrl, models, {
+        loopbackOnly: isLoopbackMagpieBaseUrl(status.baseUrl),
+        exactBaseUrlOnly: !isLoopbackMagpieBaseUrl(status.baseUrl),
+      })
+    }
     return { status, models }
   }
 
@@ -778,20 +840,36 @@ export class ProviderService {
     const provider = index.providers.find((candidate) => candidate.id === (id ?? index.activeId))
     if (!isMagpieProvider(provider)) return
     try {
-      await this.getMagpieState()
+      await this.getMagpieState({ providerId: provider.id })
     } catch {
       // Not running: the session reports that itself; the last limits stay.
     }
   }
 
-  private async syncMagpieProviders(baseUrl: string, models: MagpieModel[] | null): Promise<void> {
+  private async syncMagpieProviders(
+    baseUrl: string,
+    models: MagpieModel[] | null,
+    options?: { targetProviderId?: string; loopbackOnly?: boolean; exactBaseUrlOnly?: boolean },
+  ): Promise<void> {
+    const normalizedTarget = normalizeMagpieBaseUrl(baseUrl) ?? baseUrl
     const active = await this.withIndexMutation(async () => {
       const index = await this.readIndex()
       const limits = models ? magpieModelLimits(models) : null
       const changed: SavedProvider[] = []
       index.providers = index.providers.map((provider) => {
         if (!isMagpieProvider(provider)) return provider
-        const next: SavedProvider = { ...provider, baseUrl }
+        const normalizedProviderUrl = normalizeMagpieBaseUrl(provider.baseUrl)
+        if (options?.targetProviderId) {
+          if (provider.id !== options.targetProviderId && normalizedProviderUrl !== normalizedTarget) {
+            return provider
+          }
+        } else if (options?.exactBaseUrlOnly) {
+          if (normalizedProviderUrl !== normalizedTarget) return provider
+        } else if (options?.loopbackOnly && normalizedProviderUrl && !isLoopbackMagpieBaseUrl(normalizedProviderUrl)) {
+          // Never rewrite a non-loopback Magpie provider back to 127.0.0.1.
+          return provider
+        }
+        const next: SavedProvider = { ...provider, baseUrl: normalizedTarget }
         if (limits) {
           delete next.modelContextWindows
           delete next.modelMaxOutputTokens
@@ -873,6 +951,19 @@ export class ProviderService {
     return env
   }
 
+  /**
+   * Ensures cc-haha/settings.json is owned by and synced with `activeId` when
+   * providers.json was switched externally (for example by Magpie) before an
+   * explicit Desktop model selection writes to managed settings.
+   */
+  async ensureManagedSettingsOwner(activeId: string): Promise<void> {
+    const index = await this.readIndex()
+    if (index.activeId !== activeId) return
+    const provider = this.resolveProviderFromIndex(index, activeId)
+    if (!provider) return
+    await this.syncToSettings(provider)
+  }
+
   private async syncToSettings(provider: SavedProvider): Promise<void> {
     await this.managedSettingsService.updateSettings(async (settings) => {
       const index = await this.readIndex()
@@ -908,6 +999,13 @@ export class ProviderService {
       ) {
         nextSettings.model = currentProvider.models.main
         delete nextSettings.modelContext
+      } else if (
+        settings.providerEnvOwner !== currentProvider.id ||
+        (typeof existingEnv.ANTHROPIC_MODEL === 'string' &&
+          existingEnv.ANTHROPIC_MODEL !== providerEnv.ANTHROPIC_MODEL)
+      ) {
+        delete nextSettings.model
+        delete nextSettings.modelContext
       }
 
       return {
@@ -930,6 +1028,8 @@ export class ProviderService {
         ...settings,
       }
       delete nextSettings.providerEnvOwner
+      delete nextSettings.model
+      delete nextSettings.modelContext
 
       if (Object.keys(env).length === 0) {
         delete nextSettings.env
@@ -1073,6 +1173,8 @@ export class ProviderService {
     authStrategy: ProviderAuthStrategy
     modelApiFormats: ModelApiFormatRule<ModelApiFormat>[]
     upstreamHeaders: Record<string, string>
+    /** Saved per-provider custom headers; the proxy checks them for $SESSION_ID. */
+    customHeaders?: string
     requestCompatibility?: RequestCompatibility
     proxy?: ProviderProxyConfig
     /** See SavedProviderSchema.turnLimitTrimBytes. */
@@ -1090,6 +1192,7 @@ export class ProviderService {
         authStrategy: provider.authStrategy ?? getPresetAuthStrategy(provider.presetId),
         modelApiFormats: getPresetModelApiFormats(provider.presetId),
         upstreamHeaders: getPresetUpstreamHeaders(provider.presetId),
+        ...(provider.customHeaders !== undefined && { customHeaders: provider.customHeaders }),
         ...(provider.requestCompatibility !== undefined && { requestCompatibility: provider.requestCompatibility }),
         ...(provider.proxy !== undefined && { proxy: provider.proxy }),
         ...(provider.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: provider.turnLimitTrimBytes }),
@@ -1177,15 +1280,26 @@ export class ProviderService {
     // would. Keeps the probe honest without accepting rule data over HTTP.
     const presetId = input.presetId ?? ''
     const modelApiFormats = presetId ? getPresetModelApiFormats(presetId) : []
-    // The user's own headers win over the preset's: they typed them for this
-    // endpoint, and a case-insensitive replace avoids sending one header twice.
+    // The CLI's own identity underneath, then the preset's headers, then the
+    // user's: each is more specific to this endpoint than the one before it,
+    // and a case-insensitive replace avoids sending one header twice. A user
+    // header may carry the `$SESSION_ID` placeholder (the Codex template's id
+    // lines do): outside a conversation there is no inbound id to derive from,
+    // so the probe substitutes its own per-probe id — a gateway that requires
+    // the header gets a well-formed value instead of the literal placeholder.
     const declaredHeaders = applyUpstreamHeaders<Record<string, string>>(
-      presetId ? { ...getPresetUpstreamHeaders(presetId) } : {},
+      applyUpstreamHeaders(probeClientHeaders(), presetId ? getPresetUpstreamHeaders(presetId) : {}),
       parseCustomHeaderLines(input.customHeaders),
     )
+    const probeSessionId = connectivityProbeSessionId()
     const upstreamHeaders = resolveUpstreamHeaders(
-      declaredHeaders,
-      { sessionId: connectivityProbeSessionId() },
+      Object.fromEntries(Object.entries(declaredHeaders).map(([name, value]) => [
+        name,
+        value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER)
+          ? value.split(UPSTREAM_SESSION_ID_PLACEHOLDER).join(probeSessionId)
+          : value,
+      ])),
+      { sessionId: probeSessionId },
     )
     // Same resolution the proxy performs, so the probe reaches what production
     // would. Whether the *provider* needs local request handling is independent of
@@ -1269,7 +1383,7 @@ export class ProviderService {
     // client identity (agentrouter, xingchiapi) needs the provider's own
     // headers here too. Credentials are written after, so they always win.
     const headers = applyUpstreamHeaders<Record<string, string>>(
-      { Accept: 'application/json' },
+      { Accept: 'application/json', ...probeClientHeaders() },
       resolveUpstreamHeaders(parseCustomHeaderLines(input.customHeaders)),
     )
     if (format === 'anthropic') {
@@ -1348,7 +1462,7 @@ export class ProviderService {
         method: 'POST',
         headers,
         body: serializedBody ?? JSON.stringify(body),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
+        signal: AbortSignal.timeout(CONNECTIVITY_PROBE_TIMEOUT_MS),
         ...proxyOptions,
       })
 
@@ -1375,7 +1489,7 @@ export class ProviderService {
     } catch (err: unknown) {
       const latencyMs = Date.now() - start
       if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Request timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
+        return { success: false, latencyMs, error: `Request timed out (${CONNECTIVITY_PROBE_TIMEOUT_MS / 1000}s)`, modelUsed: modelId }
       }
       return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
     }
@@ -1468,7 +1582,12 @@ export class ProviderService {
           baseHeaders,
         })
       } else {
-        transformedBody = hoistNestedMedia ? hoistToolResultMediaForCompatibility(anthropicReq) : anthropicReq
+        // Sent in Anthropic's own shape, so it needs the client-identifying system
+        // block a real request carries, same as the direct probe above.
+        transformedBody = {
+          ...(hoistNestedMedia ? hoistToolResultMediaForCompatibility(anthropicReq) : anthropicReq),
+          system: probeSystemBlocks(),
+        }
         upstreamUrl = `${normalizeAnthropicBaseUrl(base)}/v1/messages`
         headers = {
           ...applyUpstreamHeaders({}, upstreamHeaders),
@@ -1484,7 +1603,7 @@ export class ProviderService {
         method: 'POST',
         headers,
         body: rawBody ?? JSON.stringify(payload),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
+        signal: AbortSignal.timeout(CONNECTIVITY_PROBE_TIMEOUT_MS),
         ...proxyOptions,
       })
       const response = await post(transformedBody, serializedBody)
@@ -1524,7 +1643,7 @@ export class ProviderService {
     } catch (err: unknown) {
       const latencyMs = Date.now() - start
       if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Proxy pipeline timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
+        return { success: false, latencyMs, error: `Proxy pipeline timed out (${CONNECTIVITY_PROBE_TIMEOUT_MS / 1000}s)`, modelUsed: modelId }
       }
       return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
     }
@@ -1532,6 +1651,14 @@ export class ProviderService {
 }
 
 // ─── Helpers ───────────────────────────────────────────────
+
+/**
+ * A connectivity probe asks for a few tokens; a real completion asks for a
+ * whole turn. So the probe does not get networkSettings' aiRequestTimeoutMs
+ * (the "wait for the first token" budget, default 600s), but the same 15s the
+ * "fetch models" probe allows. Applies to each step of a test on its own.
+ */
+const CONNECTIVITY_PROBE_TIMEOUT_MS = 15_000
 
 /**
  * A connectivity probe is not part of a conversation, but gateways that bind the
@@ -1654,7 +1781,7 @@ async function buildDirectTestRequest(
       'anthropic-version': '2023-06-01',
       ...buildAnthropicAuthHeaders(apiKey, authStrategy),
     },
-    body: { model: modelId, max_tokens: 16, messages: [{ role: 'user', content: prompt }] },
+    body: { model: modelId, max_tokens: 16, system: probeSystemBlocks(), messages: [{ role: 'user', content: prompt }] },
   }
 }
 

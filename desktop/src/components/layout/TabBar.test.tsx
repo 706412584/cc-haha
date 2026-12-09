@@ -4340,5 +4340,289 @@ describe('TabBar', () => {
         )
       }
     })
+
+    it('closes a background tab on middle-click without activating or dragging it', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-a', title: 'Session A', type: 'session', status: 'idle' },
+          { sessionId: 'tab-b', title: 'Session B', type: 'session', status: 'idle' },
+          { sessionId: 'tab-c', title: 'Session C', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'tab-a',
+        closedSessionTabs: [],
+      })
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const targetTab = screen.getByText('Session B').closest('.tab-strip-item') as HTMLElement
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
+      const up = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1 })
+      const aux = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+
+      act(() => {
+        targetTab.dispatchEvent(down)
+        targetTab.dispatchEvent(up)
+        targetTab.dispatchEvent(aux)
+      })
+
+      expect(down.defaultPrevented).toBe(true)
+      expect(up.defaultPrevented).toBe(true)
+      expect(aux.defaultPrevented).toBe(true)
+      expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-a', 'tab-c'])
+      expect(useTabStore.getState().activeTabId).toBe('tab-a')
+    })
+
+    it('opens the running-session close confirmation dialog on middle-click', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+      const { useChatStore } = await import('../../stores/chatStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-a', title: 'Session A', type: 'session', status: 'idle' },
+          { sessionId: 'tab-running', title: 'Running Session', type: 'session', status: 'running' },
+        ],
+        activeTabId: 'tab-a',
+        closedSessionTabs: [],
+      })
+      useChatStore.setState({
+        sessions: {
+          'tab-running': makeChatSession('streaming'),
+        },
+      } as Partial<ReturnType<typeof useChatStore.getState>>)
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const runningTab = screen.getByText('Running Session').closest('.tab-strip-item') as HTMLElement
+      act(() => {
+        runningTab.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+      })
+
+      expect(screen.getByRole('dialog', { name: 'Session Running' })).toBeInTheDocument()
+      expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-a', 'tab-running'])
+      expect(useTabStore.getState().activeTabId).toBe('tab-a')
+    })
+
+    it('does not close a tab on non-middle auxclick buttons', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-a', title: 'Session A', type: 'session', status: 'idle' },
+          { sessionId: 'tab-b', title: 'Session B', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'tab-a',
+        closedSessionTabs: [],
+      })
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const targetTab = screen.getByText('Session B').closest('.tab-strip-item') as HTMLElement
+      act(() => {
+        for (const button of [0, 2]) {
+          targetTab.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button }))
+        }
+      })
+
+      expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-a', 'tab-b'])
+      expect(useTabStore.getState().activeTabId).toBe('tab-a')
+    })
+
+    it('scrolls the overflowing tab strip horizontally on mouse wheel and keeps user scroll position across resizes', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-1', title: 'Session 1', type: 'session', status: 'idle' },
+          { sessionId: 'tab-2', title: 'Session 2', type: 'session', status: 'idle' },
+          { sessionId: 'tab-3', title: 'Session 3', type: 'session', status: 'idle' },
+          { sessionId: 'tab-4', title: 'Session 4', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'tab-1',
+      })
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const strip = screen.getByTestId('tab-bar-scroll-region')
+      const activeTab = strip.querySelector('[data-active="true"]') as HTMLElement
+      let scrollLeft = 0
+      stubRect(strip, 0, 300)
+      stubRect(activeTab, -40, 100)
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, get: () => 300 })
+      Object.defineProperty(strip, 'scrollWidth', { configurable: true, get: () => 900 })
+      Object.defineProperty(strip, 'scrollLeft', {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => { scrollLeft = value },
+      })
+
+      const wheelRight = new WheelEvent('wheel', { deltaY: 140, bubbles: true, cancelable: true })
+      act(() => { strip.dispatchEvent(wheelRight) })
+
+      expect(wheelRight.defaultPrevented).toBe(true)
+      expect(scrollLeft).toBe(140)
+      expect(screen.getByRole('button', { name: 'Scroll tabs left' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Scroll tabs right' })).toBeInTheDocument()
+
+      // A chevron mounting narrows the strip and fires ResizeObserver; wheel
+      // scrolling marks the strip user-driven so it must not snap back.
+      scrollIntoViewMock.mockClear()
+      fireStripResize()
+      expect(scrollIntoViewMock).not.toHaveBeenCalled()
+
+      // Fork pin: trackpad horizontal swipes pass through natively (the
+      // strip is overflow-x-auto) — only vertical wheel motion is translated.
+      const swipeLeft = new WheelEvent('wheel', { deltaX: -60, deltaY: 0, bubbles: true, cancelable: true })
+      act(() => { strip.dispatchEvent(swipeLeft) })
+      expect(swipeLeft.defaultPrevented).toBe(false)
+
+      // Zoom gestures (Ctrl+wheel) are left alone.
+      const zoomWheel = new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true })
+      act(() => { strip.dispatchEvent(zoomWheel) })
+      expect(zoomWheel.defaultPrevented).toBe(false)
+      expect(scrollLeft).toBe(140)
+    })
+
+    it('pans the overflowing tab strip on middle-button drag without closing the tab', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-a', title: 'Session A', type: 'session', status: 'idle' },
+          { sessionId: 'tab-b', title: 'Session B', type: 'session', status: 'idle' },
+          { sessionId: 'tab-c', title: 'Session C', type: 'session', status: 'idle' },
+        ],
+        activeTabId: 'tab-a',
+        closedSessionTabs: [],
+      })
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const strip = screen.getByTestId('tab-bar-scroll-region')
+      let scrollLeft = 40
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, get: () => 300 })
+      Object.defineProperty(strip, 'scrollWidth', { configurable: true, get: () => 900 })
+      Object.defineProperty(strip, 'scrollLeft', {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => { scrollLeft = value },
+      })
+
+      const targetTab = screen.getByText('Session B').closest('.tab-strip-item') as HTMLElement
+      act(() => {
+        targetTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, clientX: 200 }))
+        window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 110 }))
+        targetTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: 110 }))
+        targetTab.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+      })
+
+      expect(scrollLeft).toBe(130)
+      expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-a', 'tab-b', 'tab-c'])
+
+      // A plain middle-click afterwards still closes the tab.
+      act(() => {
+        targetTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, clientX: 200 }))
+        targetTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: 200 }))
+        targetTab.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+      })
+      expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-a', 'tab-c'])
+    })
+
+    it('surfaces session project name and directory in the top tab hover tooltip', async () => {
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+      const { useSessionStore } = await import('../../stores/sessionStore')
+
+      useTabStore.setState({
+        tabs: [
+          { sessionId: 'tab-1', title: 'Fix scrollbar', type: 'session', status: 'idle' },
+          { sessionId: 'settings', title: 'Settings', type: 'settings', status: 'idle' },
+        ],
+        activeTabId: 'tab-1',
+      })
+      useSessionStore.setState({
+        sessions: [{
+          id: 'tab-1',
+          title: 'Fix scrollbar',
+          createdAt: '2026-05-13T00:00:00.000Z',
+          modifiedAt: '2026-05-13T00:00:00.000Z',
+          messageCount: 3,
+          projectPath: '/Users/dev/cc-haha',
+          workDir: '/Users/dev/cc-haha',
+          workDirExists: true,
+        }],
+        activeSessionId: 'tab-1',
+      })
+
+      await act(async () => {
+        render(<TabBar />)
+      })
+
+      const sessionTab = screen.getByText('Fix scrollbar').closest('.tab-strip-item') as HTMLElement
+      const settingsTab = screen.getByText('Localized Settings').closest('.tab-strip-item') as HTMLElement
+      expect(sessionTab).toHaveAttribute('title', 'Fix scrollbar\ncc-haha · /Users/dev/cc-haha')
+      expect(settingsTab).toHaveAttribute('title', 'Localized Settings')
+    })
+
+    it('reserves macOS traffic-light space, omits Windows controls, and mirrors workspace controls when the sidebar is docked right', async () => {
+      const previousPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+      const { TabBar } = await import('./TabBar')
+      const { useTabStore } = await import('../../stores/tabStore')
+      const { useUIStore } = await import('../../stores/uiStore')
+
+      useTabStore.setState({
+        tabs: [{ sessionId: 'tab-right', title: 'Right Sidebar Tab', type: 'session', status: 'idle' }],
+        activeTabId: 'tab-right',
+      })
+      useUIStore.setState({ sidebarPosition: 'right', sidebarOpen: true })
+      windowControlsMock.show = true
+
+      try {
+        Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'MacIntel' })
+        const { rerender } = render(<TabBar />)
+
+        const macSpacer = screen.getByTestId('tab-bar-macos-traffic-light-spacer')
+        expect(macSpacer).toHaveAttribute('data-desktop-drag-region')
+        expect(macSpacer.style.width).toBe('calc(88px / var(--app-zoom, 1))')
+        expect(screen.queryByTestId('window-controls')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('tab-bar-window-controls-spacer')).not.toBeInTheDocument()
+        expect(screen.getByTestId('workspace-toggle-side')).toHaveAttribute('data-workspace-side', 'left')
+
+        // On Windows when collapsed to the 72px rail, reserve the remaining 66px so
+        // top-right window controls never overlap TabBar's workspace controls.
+        Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'Win32' })
+        act(() => {
+          useUIStore.setState({ sidebarOpen: false })
+        })
+        rerender(<TabBar />)
+        expect(screen.queryByTestId('tab-bar-macos-traffic-light-spacer')).not.toBeInTheDocument()
+        expect(screen.getByTestId('tab-bar-window-controls-spacer')).toHaveClass('w-[66px]')
+        expect(screen.getByTestId('tab-bar-window-controls-spacer')).toHaveAttribute('data-desktop-drag-region')
+      } finally {
+        useUIStore.setState({ sidebarPosition: 'left', sidebarOpen: true })
+        windowControlsMock.show = false
+        if (previousPlatform) {
+          Object.defineProperty(window.navigator, 'platform', previousPlatform)
+        } else {
+          Reflect.deleteProperty(window.navigator, 'platform')
+        }
+      }
+    })
   })
 })

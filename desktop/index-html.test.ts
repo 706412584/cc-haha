@@ -6,8 +6,7 @@ const html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
 
 describe('desktop index startup diagnostics', () => {
   it('uses the Code Council document title', () => {
-    expect(html).toContain('<title>Code Council</title>')
-  })
+    expect(html).toContain('<title>Code Council</title>')  })
 
   it('installs a non-module startup watchdog before the app module loads', () => {
     const watchdogIndex = html.indexOf('__CC_HAHA_SHOW_STARTUP_ERROR__')
@@ -67,21 +66,26 @@ describe('desktop index startup diagnostics', () => {
     }
   })
 
-  it('lets the renderer play local and inline audio/video without opening remote media hosts', () => {
+  it('allows remote server media/socket schemes in the baseline meta envelope while keeping restrictive directives locked', () => {
     const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)?.[1] ?? ''
     const directives = new Map(csp.split(';').map(part => part.trim()).filter(Boolean).map((part) => {
       const [name, ...sources] = part.split(/\s+/)
       return [name, sources] as const
     }))
 
-    // Without media-src, <audio> / <video> fall back to default-src 'self' and are blocked
-    // for blob: recordings, inline data: audio, and loopback sidecar media streams.
-    expect(directives.get('media-src')).toEqual(["'self'", 'data:', 'blob:', 'http://127.0.0.1:*', 'http://localhost:*'])
-    expect(directives.get('media-src')).not.toContain('https:')
-    // Only media playback was opened up: the restrictive directives stay as they were.
+    // Fork: the baseline stays tightened to loopback origins (see the meta
+    // comment in index.html) instead of upstream's scheme-wide envelope;
+    // remote-desktop mode only needs wss: (connect-src) and https:
+    // (media-src) to survive Chromium's CSP intersection with Electron
+    // Main's dynamic exact-origin CSP header.
+    expect(directives.get('media-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http://127.0.0.1:*', 'http://localhost:*'])
+    expect(directives.get('connect-src')).toEqual(["'self'", 'blob:', 'https:', 'wss:', 'http://127.0.0.1:*', 'http://localhost:*', 'ws://127.0.0.1:*', 'ws://localhost:*'])
+    expect(directives.get('img-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http://127.0.0.1:*', 'http://localhost:*'])
+    // Restrictive directives stay locked down.
     expect(directives.get('default-src')).toEqual(["'self'"])
     expect(directives.get('object-src')).toEqual(["'none'"])
     expect(directives.get('worker-src')).toEqual(["'self'", 'blob:'])
+    expect(directives.get('base-uri')).toEqual(["'self'"])
   })
 
   it('marks the floating usage widget window transparent before first paint', () => {

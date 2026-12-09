@@ -1,5 +1,7 @@
 import { ApiError } from '../api/client'
 import { openSideChat } from '@/lib/workspace/openSideChat'
+import { workspaceOpen } from '@/lib/workspace/openTarget'
+import { registerSideChatSession, unregisterSideChatSession } from '@/lib/sideChatSessions'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
@@ -136,6 +138,7 @@ import { useTeamStore } from '../stores/teamStore'
 import { useTeamPlanStore } from '../stores/teamPlanStore'
 import type { TeamPlanRecord } from '../../../src/shared/teamPlan'
 import { useActivityPanelStore } from '../stores/activityPanelStore'
+import { useUIStore } from '../stores/uiStore'
 import { useSessionDelegationStore } from '../stores/sessionDelegationStore'
 import { sessionCollaborationApi, type SessionDelegationSnapshot } from '../api/sessionCollaboration'
 import { useTrajectoryViewStore } from '../stores/trajectoryViewStore'
@@ -195,6 +198,7 @@ afterEach(() => {
   useActivityPanelStore.setState(useActivityPanelStore.getInitialState(), true)
   useCLITaskStore.setState(useCLITaskStore.getInitialState(), true)
   useTrajectoryViewStore.setState({ modes: {}, opened: {}, nav: null })
+  useUIStore.setState({ sidebarPosition: 'left' })
 })
 
 describe('partial history message count', () => {
@@ -358,6 +362,29 @@ describe('workspace split sizing', () => {
     pointer('pointermove', 700)
     expect(useWorkspaceStore.getState().sideWidth).toBe(960)
     expect(document.body.style.userSelect).toBe('')
+  })
+
+  it('mirrors the workspace side panel to the left and reverses resize directions when the primary sidebar is docked right', () => {
+    useUIStore.setState({ sidebarPosition: 'right' })
+    const { handle, pointer } = fixture()
+
+    const row = screen.getByTestId('active-session-content-row')
+    const panel = screen.getByTestId('workbench-panel')
+    expect(row).toHaveAttribute('data-side-panel-side', 'left')
+    expect(row).toHaveClass('flex-row-reverse')
+    expect(panel).toHaveAttribute('data-workspace-side', 'left')
+
+    // Dragging the left-docked panel's right edge rightward grows the panel.
+    pointer('pointerdown', 1000)
+    pointer('pointermove', 1100)
+    act(() => { window.dispatchEvent(new Event('pointerup')) })
+    expect(useWorkspaceStore.getState().sideWidth).toBe(960)
+
+    // Keyboard arrows follow the mirrored edge: ArrowRight widens, ArrowLeft shrinks.
+    act(() => { fireEvent.keyDown(handle(), { key: 'ArrowRight' }) })
+    expect(useWorkspaceStore.getState().sideWidth).toBe(992)
+    act(() => { fireEvent.keyDown(handle(), { key: 'ArrowLeft' }) })
+    expect(useWorkspaceStore.getState().sideWidth).toBe(960)
   })
 })
 
@@ -586,6 +613,34 @@ describe('ActiveSession task polling', () => {
     expect(screen.queryByTestId('workbench-panel')).not.toBeInTheDocument()
     expect(useWorkspaceStore.getState().getTab(id, tabId)).not.toBeNull()
     expect(screen.getByTestId('active-session-chat-column')).not.toHaveClass('hidden')
+  })
+
+  it('keeps the mobile workbench open on file preview when a file is opened from a mobile side chat', () => {
+    viewportMocks.isMobile = true
+    const id = 'mobile-side-file-parent'
+    const sideChatId = 'side-mobile-file'
+    registerSideChatSession(sideChatId, id, '/repo')
+    try {
+      useTabStore.setState({ activeTabId: id, tabs: [{ sessionId: id, title: 'Main', type: 'session', status: 'idle' }] })
+      useSessionStore.setState({ sessions: [{ id, title: 'Main', messageCount: 1, createdAt: '', modifiedAt: '', projectPath: '/repo', workDir: '/repo', workDirExists: true }] })
+      useChatStore.setState({ sessions: { [id]: { ...createDefaultSessionState(), connectionState: 'connected', historyStatus: 'ready', historyHydrated: true } } })
+      useWorkspaceStore.getState().openTarget(id, { kind: 'side-chat', sideChatId })
+      render(<ActiveSession sessionId={id} />)
+      expect(screen.getByTestId('workbench-panel')).toHaveAttribute('data-workspace-layout', 'full')
+
+      act(() => {
+        workspaceOpen.file(sideChatId, 'Step5-三平台发布文案.md')
+      })
+
+      expect(screen.getByTestId('workbench-panel')).toHaveAttribute('data-workspace-layout', 'full')
+      expect(screen.getByRole('button', { name: 'Hide Workspace' })).toBeInTheDocument()
+      expect(useWorkspaceStore.getState().getActiveTab(id, 'side')).toMatchObject({
+        kind: 'file',
+        path: 'Step5-三平台发布文案.md',
+      })
+    } finally {
+      unregisterSideChatSession(sideChatId)
+    }
   })
 
   it('keeps the same message list bound to its session while settings is selected', () => {
@@ -3724,7 +3779,7 @@ describe('ActiveSession delegated sessions', () => {
     expect(useActivityPanelStore.getState().isOpen(sessionId)).toBe(panelStaysOpen)
   })
 
-  it('hides Side Chat action for Antigravity ACP sessions', () => {
+  it('shows Side Chat action for Antigravity ACP sessions', () => {
     const agId = 'ag-active-session'
     useSettingsStore.setState({ locale: 'en' })
     useTabStore.setState({ activeTabId: agId, tabs: [{ sessionId: agId, title: 'AG', type: 'session', status: 'idle' }] })
@@ -3755,7 +3810,7 @@ describe('ActiveSession delegated sessions', () => {
     })
 
     render(<ActiveSession />)
-    expect(screen.queryByRole('button', { name: /side chat/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /side chat/i })).toBeInTheDocument()
   })
 
   it('uses a 44px touch target for the mobile side-chat button and shows the workspace-unavailable banner on mobile', () => {

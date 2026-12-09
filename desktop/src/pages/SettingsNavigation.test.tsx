@@ -240,4 +240,25 @@ describe('Settings section navigation', () => {
     fireEvent.change(search, { target: { value: 'computer use' } })
     expect(screen.getByRole('button', { name: '操作电脑' })).toBeInTheDocument()
   })
+
+  it('exposes the Server & Cloud entry in settings navigation, supports keyword search, and renders its panel when selected', async () => {
+    useUIStore.setState({ activeSettingsTab: 'serverConnection', pendingSettingsTab: null })
+    render(<Settings />)
+
+    expect(screen.getByRole('button', { name: 'Server & Cloud', current: 'page' })).toBeInTheDocument()
+    expect(screen.getByTestId('server-connection-settings')).toBeInTheDocument()
+    expect(useUIStore.getState().activeSettingsTab).toBe('serverConnection')
+
+    const search = screen.getByTestId('settings-nav-search')
+    fireEvent.change(search, { target: { value: 'ubuntu' } })
+    expect(screen.getByRole('button', { name: 'Server & Cloud' })).toBeInTheDocument()
+
+    useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
+    act(() => useUIStore.getState().setPendingSettingsTab('serverConnection'))
+    await waitFor(() => {
+      expect(useUIStore.getState().pendingSettingsTab).toBeNull()
+    })
+    expect(useUIStore.getState().activeSettingsTab).toBe('serverConnection')
+    expect(screen.getByTestId('server-connection-settings')).toBeInTheDocument()
+  })
 })

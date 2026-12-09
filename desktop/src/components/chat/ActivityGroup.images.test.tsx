@@ -288,8 +288,7 @@ describe('ActivityGroup · pictures in an open run', () => {
     renderGroup(steps, results, { isLive: true })
     const group = groupOf()
 
-    expect(group).toHaveAttribute('data-expanded', 'false')
-    fireEvent.click(summaryOf(group))
+    // Live, so the run is already open.
     expect(group).toHaveAttribute('data-expanded', 'true')
     const strips = stripsIn(group)
     expect(strips).toHaveLength(2)
@@ -305,12 +304,7 @@ describe('ActivityGroup · pictures in an open run', () => {
     const group = groupOf()
     const imagesShown = () => within(group).getAllByRole('img').length
 
-    expect(group).toHaveAttribute('data-expanded', 'false')
-    expect(stripsIn(group)).toHaveLength(2)
-    expect(stripsIn(group).every((strip) => strip.parentElement === group)).toBe(true)
-    expect(imagesShown()).toBe(3)
-
-    fireEvent.click(summaryOf(group))
+    // Live, so the run starts open and each picture sits in its own row.
     expect(group).toHaveAttribute('data-expanded', 'true')
     expect(stripsIn(group)).toHaveLength(2)
     expect(stripsIn(group).every((strip) => strip.parentElement !== group)).toBe(true)
@@ -321,17 +315,23 @@ describe('ActivityGroup · pictures in an open run', () => {
     expect(stripsIn(group)).toHaveLength(2)
     expect(stripsIn(group).every((strip) => strip.parentElement === group)).toBe(true)
     expect(imagesShown()).toBe(3)
+
+    fireEvent.click(summaryOf(group))
+    expect(group).toHaveAttribute('data-expanded', 'true')
+    expect(stripsIn(group)).toHaveLength(2)
+    expect(stripsIn(group).every((strip) => strip.parentElement !== group)).toBe(true)
+    expect(imagesShown()).toBe(3)
   })
 
-  it('shows the pictures of a collapsed live run under the summary', () => {
+  it('moves the pictures of a live run under the summary once the reader folds it', () => {
     renderGroup(steps, results, { isLive: true, isStreaming: true })
+    expect(groupOf()).toHaveAttribute('data-expanded', 'true')
+    expect(stripsIn(groupOf()).every((strip) => strip.closest('[data-tool-call-chrome="row"]'))).toBe(true)
+
+    fireEvent.click(summaryOf(groupOf()))
     expect(groupOf()).toHaveAttribute('data-expanded', 'false')
     expect(stripsIn(groupOf())).toHaveLength(2)
     expect(stripsIn(groupOf()).every((strip) => strip.parentElement === groupOf())).toBe(true)
-
-    fireEvent.click(summaryOf(groupOf()))
-    expect(groupOf()).toHaveAttribute('data-expanded', 'true')
-    expect(stripsIn(groupOf()).every((strip) => strip.closest('[data-tool-call-chrome="row"]'))).toBe(true)
   })
 })
 

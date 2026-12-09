@@ -4,6 +4,7 @@ import * as os from 'os'
 import * as path from 'path'
 
 import { applyConfigEnvironmentVariables, applySafeConfigEnvironmentVariables } from './managedEnv.js'
+import { resetSettingsCache } from './settings/settingsCache.js'
 
 let tmpDir: string
 const originalEnv = {
@@ -14,9 +15,15 @@ const originalEnv = {
   CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
   CC_HAHA_LOCAL_ACCESS_TOKEN: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
   ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+  ANTHROPIC_CUSTOM_HEADERS: process.env.ANTHROPIC_CUSTOM_HEADERS,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
   ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
   ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
+  ANTHROPIC_DEFAULT_OPUS_MODEL: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL,
+  CC_HAHA_OPENAI_OAUTH_PROVIDER: process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER,
+  OPENAI_CODEX_OAUTH_FILE: process.env.OPENAI_CODEX_OAUTH_FILE,
+  CC_HAHA_GROK_OAUTH_PROVIDER: process.env.CC_HAHA_GROK_OAUTH_PROVIDER,
+  CC_HAHA_DEEPSEEK_OAUTH_PROVIDER: process.env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER,
   CLAUDE_CODE_SUBAGENT_MODEL: process.env.CLAUDE_CODE_SUBAGENT_MODEL,
   CC_HAHA_IMAGE_PROVIDER_KIND: process.env.CC_HAHA_IMAGE_PROVIDER_KIND,
   CC_HAHA_IMAGE_PROVIDER_ID: process.env.CC_HAHA_IMAGE_PROVIDER_ID,
@@ -41,6 +48,7 @@ async function writeJson(filePath: string, value: unknown): Promise<void> {
 
 describe('managedEnv', () => {
   beforeEach(async () => {
+    resetSettingsCache()
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-env-'))
     process.env.CLAUDE_CONFIG_DIR = tmpDir
     delete process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
@@ -49,9 +57,15 @@ describe('managedEnv', () => {
     process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
     delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
     delete process.env.ANTHROPIC_BASE_URL
+    delete process.env.ANTHROPIC_CUSTOM_HEADERS
     delete process.env.ANTHROPIC_API_KEY
     delete process.env.ANTHROPIC_AUTH_TOKEN
     delete process.env.ANTHROPIC_MODEL
+    delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL
+    delete process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER
+    delete process.env.OPENAI_CODEX_OAUTH_FILE
+    delete process.env.CC_HAHA_GROK_OAUTH_PROVIDER
+    delete process.env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER
     delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
     delete process.env.CC_HAHA_IMAGE_PROVIDER_KIND
     delete process.env.CC_HAHA_IMAGE_PROVIDER_ID
@@ -61,6 +75,7 @@ describe('managedEnv', () => {
   })
 
   afterEach(async () => {
+    resetSettingsCache()
     await import('../server/proxy/standaloneProviderProxy.js')
       .then((mod) => mod.stopStandaloneProviderProxyForTests?.())
       .catch(() => {})
@@ -72,9 +87,15 @@ describe('managedEnv', () => {
     restoreEnv('CC_HAHA_AGENT_TEAMS_DEFAULT')
     restoreEnv('CLAUDE_CODE_ENTRYPOINT')
     restoreEnv('ANTHROPIC_BASE_URL')
+    restoreEnv('ANTHROPIC_CUSTOM_HEADERS')
     restoreEnv('ANTHROPIC_API_KEY')
     restoreEnv('ANTHROPIC_AUTH_TOKEN')
     restoreEnv('ANTHROPIC_MODEL')
+    restoreEnv('ANTHROPIC_DEFAULT_OPUS_MODEL')
+    restoreEnv('CC_HAHA_OPENAI_OAUTH_PROVIDER')
+    restoreEnv('OPENAI_CODEX_OAUTH_FILE')
+    restoreEnv('CC_HAHA_GROK_OAUTH_PROVIDER')
+    restoreEnv('CC_HAHA_DEEPSEEK_OAUTH_PROVIDER')
     restoreEnv('CLAUDE_CODE_SUBAGENT_MODEL')
     restoreEnv('CC_HAHA_IMAGE_PROVIDER_KIND')
     restoreEnv('CC_HAHA_IMAGE_PROVIDER_ID')
@@ -169,6 +190,25 @@ describe('managedEnv', () => {
     expect(process.env.CC_HAHA_IMAGE_PROTOCOL).toBe('xai_images')
   })
 
+  test('does not let settings replace host-owned provider custom headers', async () => {
+    // The shared settings.json env mirrors the *active* provider. A session
+    // pinned to another saved provider carries its own ANTHROPIC_CUSTOM_HEADERS
+    // in the spawn env; applying the active provider's stale value here silently
+    // replaced the session's headers (zzzcoding kept rejecting with 403).
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: 'user-agent: stale-active-provider',
+      },
+    })
+    process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
+    process.env.ANTHROPIC_CUSTOM_HEADERS = 'originator: codex_cli_rs'
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
+    applyConfigEnvironmentVariables()
+    expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
+  })
+
   test.each(['active', 'previous'])('loads the subagent override only from its matching settings owner %s', async (owner) => {
     await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
       schemaVersion: 10, activeId: 'active', providers: [{
@@ -184,5 +224,137 @@ describe('managedEnv', () => {
     expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe(expected)
     applyConfigEnvironmentVariables()
     expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe(expected)
+  })
+
+  test('does not leak active ChatGPT Official or custom provider env into Claude Official desktop sessions (#2054)', async () => {
+    await writeJson(path.join(tmpDir, 'settings.json'), {
+      env: { CLAUDE_CODE_SUBAGENT_MODEL: 'official-user-subagent' },
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 10,
+      activeId: 'openai-official',
+      providers: [],
+      officialProviderModels: {
+        'openai-official': {
+          main: 'gpt-6.2-astra',
+          fable: 'gpt-6.2-astra',
+          haiku: 'gpt-6.2-sol',
+          sonnet: 'gpt-6.2-sol',
+          opus: 'gpt-6.2-sol',
+        },
+      },
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      providerEnvOwner: 'openai-official',
+      model: 'gpt-6.2-astra',
+      env: {
+        CC_HAHA_OPENAI_OAUTH_PROVIDER: '1',
+        OPENAI_CODEX_OAUTH_FILE: path.join(tmpDir, 'cc-haha', 'openai-oauth.json'),
+        ANTHROPIC_MODEL: 'gpt-6.2-astra',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-6.2-sol',
+      },
+    })
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop'
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBeUndefined()
+    expect(process.env.OPENAI_CODEX_OAUTH_FILE).toBeUndefined()
+    expect(process.env.ANTHROPIC_MODEL).toBeUndefined()
+    expect(process.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeUndefined()
+    expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('official-user-subagent')
+
+    applyConfigEnvironmentVariables()
+    expect(process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBeUndefined()
+    expect(process.env.OPENAI_CODEX_OAUTH_FILE).toBeUndefined()
+    expect(process.env.ANTHROPIC_MODEL).toBeUndefined()
+    expect(process.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeUndefined()
+    expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('official-user-subagent')
+  })
+
+  test('does not start standalone proxy or leak custom OpenAI provider env into Claude Official desktop sessions (#2054)', async () => {
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 10,
+      activeId: 'custom-openai',
+      providers: [
+        {
+          id: 'custom-openai',
+          presetId: 'custom',
+          name: 'Custom OpenAI',
+          apiKey: 'sk-custom',
+          authStrategy: 'api_key',
+          baseUrl: 'https://api.custom.invalid',
+          apiFormat: 'openai_chat',
+          models: {
+            main: 'custom-main',
+            haiku: 'custom-small',
+            sonnet: 'custom-medium',
+            opus: 'custom-large',
+          },
+        },
+      ],
+    })
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop'
+
+    applySafeConfigEnvironmentVariables()
+    applyConfigEnvironmentVariables()
+
+    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(process.env.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(process.env.ANTHROPIC_MODEL).toBeUndefined()
+    expect(process.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeUndefined()
+  })
+
+  test.each([
+    { activeId: 'grok-official', flag: 'CC_HAHA_GROK_OAUTH_PROVIDER' },
+    { activeId: 'deepseek-account', flag: 'CC_HAHA_DEEPSEEK_OAUTH_PROVIDER' },
+  ] as const)('does not leak active $activeId env into Claude Official desktop sessions (#2054)', async ({ activeId, flag }) => {
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 10,
+      activeId,
+      providers: [],
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      providerEnvOwner: activeId,
+      env: {
+        [flag]: '1',
+        ANTHROPIC_BASE_URL: 'https://other-account.invalid',
+        ANTHROPIC_MODEL: 'other-account-model',
+      },
+    })
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop'
+
+    applySafeConfigEnvironmentVariables()
+    applyConfigEnvironmentVariables()
+
+    expect(process.env[flag]).toBeUndefined()
+    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(process.env.ANTHROPIC_MODEL).toBeUndefined()
+  })
+
+  test('strips all stale provider-managed env when providers.json has activeId: null and settings.json still has providerEnvOwner', async () => {
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 11,
+      activeId: null,
+      providers: [],
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      providerEnvOwner: 'deleted-glm',
+      env: {
+        ANTHROPIC_BASE_URL: 'https://stale-glm.invalid/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'sk-stale-glm',
+        ANTHROPIC_MODEL: 'glm-5.1',
+        CLAUDE_CODE_SUBAGENT_MODEL: 'glm-4.5-air',
+        CUSTOM_USER_ENV: 'keep-me',
+      },
+    })
+
+    applySafeConfigEnvironmentVariables()
+    applyConfigEnvironmentVariables()
+
+    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(process.env.ANTHROPIC_MODEL).toBeUndefined()
+    expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined()
+    expect(process.env.CUSTOM_USER_ENV).toBe('keep-me')
   })
 })

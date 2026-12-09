@@ -142,6 +142,7 @@ export type ServerMessage =
       antigravityToolName?: string
       subagentName?: string
       supportsAllowAlways?: boolean
+      allowAlwaysLabel?: string
       /** Server epoch milliseconds; null cancels a previously announced automatic-answer timer. */
       autoAnswerDeadline?: number | null
     }
@@ -171,7 +172,7 @@ export type ServerMessage =
    * the renderer to guess from content.
    */
   | { type: 'thinking'; text: string; complete?: boolean }
-  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number } }
+  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number }; flushStream?: boolean }
   | {
       type: typeof RUNTIME_CONFIG_APPLIED_EVENT
       requestedConfig?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
@@ -237,6 +238,7 @@ export type ServerMessage =
   | { type: 'prompt_suggestion'; suggestion: string }
   | { type: 'browser_use_activity'; activity: BrowserUseActivityEvent }
   | { type: 'browser_use_takeover'; takeover: BrowserTakeoverState }
+  | { type: 'theme_state_updated'; snapshot: import('../services/themeSpec.js').ThemeStateSnapshot }
 
 export type AgentRunStreamMessage =
   | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
@@ -244,7 +246,7 @@ export type AgentRunStreamMessage =
   | { type: 'tool_use_complete'; toolName: string; toolUseId: string; originalToolUseId?: string; input: unknown; parentToolUseId?: string }
   | { type: 'tool_result'; toolUseId: string; originalToolUseId?: string; content: unknown; isError: boolean; parentToolUseId?: string; durationMs?: number }
   | { type: 'thinking'; text: string; complete?: boolean }
-  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number } }
+  | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number }; flushStream?: boolean }
   | { type: 'api_retry'; attempt: number; maxRetries: number; retryDelayMs: number; errorStatus: number | null; errorType?: string; errorMessage?: string; requestId?: string }
   | { type: 'streaming_fallback'; cause: StreamingFallbackCause }
   | { type: 'error'; message: string; code: string; retryable?: boolean; businessErrorCode?: string }

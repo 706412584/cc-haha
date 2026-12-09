@@ -125,7 +125,7 @@ describe('StreamingIndicator', () => {
     expect(screen.queryByText('network error')).toBeNull()
   })
 
-  it('draws the live line as a calm borderless shimmer verb and monospaced meta without inline styles', () => {
+  it('draws the live line with a running ring, a rule and a shimmer verb, without inline styles', () => {
     useChatStore.setState({
       sessions: {
         [ACTIVE_TAB]: makeSession({ chatState: 'thinking', elapsedSeconds: 12, streamingResponseChars: 8976 }),
@@ -137,6 +137,11 @@ describe('StreamingIndicator', () => {
     const status = screen.getByTestId('turn-status-indicator')
     expect(status.querySelector('svg.lucide-sparkles')).toBeNull()
     expect(status.textContent).not.toContain('✦')
+    // The ring and the rule are what read as "still working" at a glance: a
+    // dim shimmer on its own looked like an idle turn.
+    expect(status.querySelector('svg[class*="animate-spin"]')).not.toBeNull()
+    expect(status.className).toContain('border-b')
+    expect(status.className).toContain('border-[var(--color-info-container)]')
     expect(screen.getByText('Thinking...')).toHaveClass('codex-shimmer-text')
     // Elapsed time and tokens are numbers that tick: mono, tabular, tertiary.
     const tokens = screen.getByText(/↓ 2\.2k tokens/)

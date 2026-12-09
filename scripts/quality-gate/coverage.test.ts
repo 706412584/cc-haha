@@ -27,7 +27,7 @@ import {
 } from './coverage'
 
 describe('coverage gate helpers', () => {
-  test('collects isolated root coverage with the transcript classifier and an explicit target-root preload', () => {
+  test('collects isolated root coverage with auto-mode features and an explicit target-root preload', () => {
     const root = join(tmpdir(), 'cc-haha-coverage-command-fixture')
     expect(buildRootCoverageCommand('/tmp/coverage', ['src/example.test.ts'], root)).toEqual([
       'bun',
@@ -35,7 +35,7 @@ describe('coverage gate helpers', () => {
       '--feature=TRANSCRIPT_CLASSIFIER',
       '--feature=VERIFICATION_AGENT',
       '--feature=FORK_SUBAGENT',
-      'test',
+      '--feature=POWERSHELL_AUTO_MODE',      'test',
       '--isolate',
       '--preload',
       resolve(root, 'preload.ts'),

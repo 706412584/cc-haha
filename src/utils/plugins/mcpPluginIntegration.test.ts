@@ -9,6 +9,8 @@ let providers: Array<{
   baseUrl: string
   models: { imageGeneration: string }
   apiKeyConfigured: boolean
+  imageProtocol?: 'auto' | 'openai' | 'lupi'
+  imageResponseFormat?: 'auto' | 'b64_json' | 'url'
 }> = []
 const credentialResults = new Map<string, string | Error>()
 
@@ -98,6 +100,24 @@ describe('media-gen MCP runtime environment', () => {
       expect(JSON.parse(env?.MEDIA_GEN_PROVIDER_SECRETS_JSON ?? '')).toEqual({ valid: 'valid-secret' })
       expect(env?.MEDIA_GEN_P1_API_KEY).toBeUndefined()
       expect(env?.MEDIA_GEN_P3_MODEL).toBeUndefined()
+    }
+  })
+
+  it('passes optional image defaults through both loaders without mixing secrets into provider JSON', async () => {
+    providers = [{ ...provider('lupi'), imageProtocol: 'lupi', imageResponseFormat: 'url' }, provider('legacy')]
+    credentialResults.set('lupi', 'lupi-secret')
+    credentialResults.set('legacy', 'legacy-secret')
+    const direct = await getPluginMcpServers(mediaPlugin())
+    const aggregated = await extractMcpServersFromPlugins([mediaPlugin()])
+    for (const servers of [direct, aggregated]) {
+      const env = servers?.['plugin:media-gen:media-gen']?.env
+      const config = JSON.parse(env?.MEDIA_GEN_PROVIDERS_JSON ?? '')
+      expect(config.providers[0]).toMatchObject({ imageProtocol: 'lupi', imageResponseFormat: 'url' })
+      expect(config.providers[1].imageProtocol).toBeUndefined()
+      expect(config.providers[1].imageResponseFormat).toBeUndefined()
+      expect(env?.MEDIA_GEN_PROVIDERS_JSON).not.toContain('lupi-secret')
+      expect(env?.MEDIA_GEN_PROVIDERS_JSON).not.toContain('apiKeyConfigured')
+      expect(JSON.parse(env?.MEDIA_GEN_PROVIDER_SECRETS_JSON ?? '')).toEqual({ lupi: 'lupi-secret', legacy: 'legacy-secret' })
     }
   })
 

@@ -13,7 +13,7 @@ import {
   isVisibleSessionBackgroundTask,
 } from '../../lib/backgroundTasks'
 import { toAgentIdRef } from '../../api/subagents'
-import type { WorkflowAgentEvent, WorkflowRun } from '../../types/workflow'
+import { isUncertainRunningWorkflow, type WorkflowAgentEvent, type WorkflowRun } from '../../types/workflow'
 import {
   parseOrchestrationMetadata,
   type OrchestrationMetadata,
@@ -1171,6 +1171,7 @@ function buildWorkflowRows(run: WorkflowRun): ActivityRow[] {
     agentsByPhase.set(phaseIndex, bucket)
   }
 
+  const uncertain = isUncertainRunningWorkflow(run)
   const rows: ActivityRow[] = []
   for (const [phaseIndex, title] of [...phaseTitles.entries()].sort(([a], [b]) => a - b)) {
     const agents = (agentsByPhase.get(phaseIndex) ?? [])
@@ -1190,7 +1191,7 @@ function buildWorkflowRows(run: WorkflowRun): ActivityRow[] {
       id: `${run.taskId}-phase-${phaseIndex}`,
       section: 'workflow',
       label: groupLabel,
-      status: workflowPhaseStatus(agents),
+      status: workflowPhaseStatus(agents, uncertain),
       groupProgress: { done, total: agents.length },
       workflowName: run.workflowName,
       openable: false,
@@ -1201,7 +1202,7 @@ function buildWorkflowRows(run: WorkflowRun): ActivityRow[] {
         id: `${run.taskId}-agent-${agent.index}`,
         section: 'workflow',
         label: agent.label,
-        status: workflowAgentStatus(agent),
+        status: workflowAgentStatus(agent, uncertain),
         cached: agent.cached,
         group: groupLabel,
         summary: agent.resultPreview,
@@ -1217,19 +1218,27 @@ function buildWorkflowRows(run: WorkflowRun): ActivityRow[] {
   return rows
 }
 
-function workflowAgentStatus(agent: WorkflowAgentEvent): ActivityStatus {
+function workflowAgentStatus(
+  agent: WorkflowAgentEvent,
+  uncertain = false,
+): ActivityStatus {
   if (agent.state === 'done') return 'completed'
   if (agent.state === 'error') return 'failed'
+  if (uncertain) return 'idle'
   if (agent.state === 'progress') return 'running'
   return 'pending'
 }
 
-function workflowPhaseStatus(agents: WorkflowAgentEvent[]): ActivityStatus {
-  if (agents.length === 0) return 'pending'
-  if (agents.some(agent => agent.state === 'progress')) return 'running'
+function workflowPhaseStatus(
+  agents: WorkflowAgentEvent[],
+  uncertain = false,
+): ActivityStatus {
+  if (agents.length === 0) return uncertain ? 'idle' : 'pending'
   if (agents.every(agent => agent.state === 'done' || agent.state === 'error')) {
     return agents.some(agent => agent.state === 'error') ? 'failed' : 'completed'
   }
+  if (uncertain) return 'idle'
+  if (agents.some(agent => agent.state === 'progress')) return 'running'
   return agents.some(agent => agent.state === 'done' || agent.state === 'error')
     ? 'running'
     : 'pending'

@@ -9,12 +9,15 @@ import {
 } from './runtime'
 
 describe('package runtime smoke args', () => {
-  test('requires the explicit LSP case', () => {
+  test('requires the explicit case', () => {
     expect(() => parseRuntimeArgs([])).toThrow('--case is required')
-    expect(() => parseRuntimeArgs(['--case', 'electron'])).toThrow('--case must be lsp')
+    expect(() => parseRuntimeArgs(['--case', 'electron'])).toThrow('--case must be lsp or session-persistence')
     expect(parseRuntimeArgs(['--case', 'lsp', '--artifacts-dir', 'artifacts'])).toEqual({
       case: 'lsp',
       artifactsDir: 'artifacts',
+    })
+    expect(parseRuntimeArgs(['--case', 'session-persistence'])).toEqual({
+      case: 'session-persistence',
     })
   })
 

@@ -28,6 +28,7 @@ import {
   MessagesSquare,
   Network,
   Plus,
+  RefreshCw,
   Route,
   Search,
   SearchX,
@@ -60,9 +61,20 @@ import { ModelBrandIcon, resolveModelBrand } from '@/components/composite/ModelB
 import type { SavedProvider, UpdateProviderInput, ProviderTestResult, ProviderTestStepResult, ModelMapping, Model1mSupport, ApiFormat, ModelApiFormat, ProviderAuthStrategy, ProviderModelInfo, ProviderModelsErrorCode, ProviderProxyMode } from '../../types/provider'
 import { groupProviderModels, providerModelsErrorKey } from '../../lib/providerModels'
 import { resolveModelApiFormat } from '../../../../src/shared/modelApiFormats'
+import {
+  CLAUDE_CODE_IDENTITY_HEADERS,
+  codexIdentityHeaders,
+  detectIdentityTemplate,
+  findStaleIdentityTemplate,
+  mergeIdentityHeaders,
+  opencodeIdentityHeaders,
+  rotateCodexSessionId,
+  type IdentityTemplate,
+} from '../../../../src/shared/clientIdentityTemplates'
 import { SegmentedControl } from '../../components/ui/SegmentedControl'
+import { SelectField } from '@/components/ui/SelectField'
 import { isValidHttpProxyUrl } from './shared'
-import { apply1mSupportToContextInput, apply1mSupportToContextInputs, getAutoCompactWindowErrorKey, getModelContextWindowErrorKey, MODEL_SLOTS, parseAutoCompactWindowInput, parseModelContextWindowsInput, type ModelContextInputs, type ModelSlot } from '../../lib/providerModelContext'
+import { apply1mSupportToContextInput, apply1mSupportToContextInputs, getAutoCompactPercentErrorKey, getAutoCompactWindowErrorKey, getModelContextWindowErrorKey, MODEL_SLOTS, parseAutoCompactPercentInput, parseAutoCompactWindowInput, parseModelContextWindowsInput, type ModelContextInputs, type ModelSlot } from '../../lib/providerModelContext'
 import type { ProviderPreset } from '../../types/providerPreset'
 import { normalizeProviderBaseUrl, presetMatchesBaseUrl, selectableProviderPresets } from '../../config/providerPresets'
 import { AntigravityProviderCard } from './AntigravityProviderCard'
@@ -102,7 +114,7 @@ import { cx } from '@/lib/cx'
 const SPONSOR_LOGOS: Record<string, string> = {
   aruhub: aruhubLogo,
   modelflare: modelflareLogo,
-}
+  }
 
 /** Section label inside the provider dialog — the same 13px label as a settings section. */
 const FORM_SECTION_LABEL = 'block text-[13px] font-semibold text-[var(--color-text-secondary)]'
@@ -110,6 +122,24 @@ const FORM_SECTION_LABEL = 'block text-[13px] font-semibold text-[var(--color-te
 const FORM_FIELD_LABEL = 'text-sm font-medium text-[var(--color-text-primary)]'
 /** 11px helper line under a field. */
 const FORM_HINT = 'text-[11px] leading-[1.5] text-[var(--color-text-tertiary)]'
+
+const VERTEX_OFFICIAL_HOST_RE = /^(?:[a-z0-9-]+-)?aiplatform(?:\.[a-z0-9-]+)*\.googleapis\.com$/i
+const VERTEX_PROJECT_LOCATION_PATH_RE =
+  /^\/v\d+(?:alpha|beta\d*)?\/projects\/[^/]+\/locations\/[^/]+(?:\/publishers\/[^/]+(?:\/models(?:\/.+:(?:generateContent|streamGenerateContent|rawPredict|streamRawPredict))?)?)?$/i
+
+function isVertexBaseUrlMissingProjectPath(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim()
+  if (!trimmed) return false
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (!VERTEX_OFFICIAL_HOST_RE.test(parsed.hostname)) return false
+  const pathname = parsed.pathname.replace(/\/+$/, '')
+  return !VERTEX_PROJECT_LOCATION_PATH_RE.test(pathname)
+}
 
 /**
  * API-key placeholders the runtime injects for the CLI, never real credentials.
@@ -1084,6 +1114,7 @@ function requirePreset(preset: ProviderPreset | undefined): ProviderPreset {
 }
 
 const AUTO_COMPACT_WINDOW_ENV_KEY = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
+const AUTO_COMPACT_PERCENT_ENV_KEY = 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'
 const MODEL_CONTEXT_WINDOWS_ENV_KEY = 'CLAUDE_CODE_MODEL_CONTEXT_WINDOWS'
 const DISABLE_EXPERIMENTAL_BETAS_ENV_KEY = 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'
 const DEFAULT_MODEL_1M_SUPPORT: Model1mSupport = {
@@ -1102,6 +1133,10 @@ function formatContextWindow(value: number): string {
 
 function getPresetAutoCompactWindow(preset: ProviderPreset): string {
   return preset.defaultEnv?.[AUTO_COMPACT_WINDOW_ENV_KEY] ?? ''
+}
+
+function getPresetAutoCompactPercent(preset: ProviderPreset): string {
+  return preset.defaultEnv?.[AUTO_COMPACT_PERCENT_ENV_KEY] ?? ''
 }
 
 function getPresetAuthStrategy(preset: ProviderPreset): ProviderAuthStrategy {
@@ -1438,6 +1473,26 @@ function updateSettingsJsonAutoCompactWindow(raw: string, value: string): string
   }
 }
 
+function updateSettingsJsonAutoCompactPercent(raw: string, value: string): string {
+  try {
+    const parsed = JSON.parse(raw || '{}') as { env?: Record<string, unknown> }
+    const existingEnv = parsed.env && typeof parsed.env === 'object' && !Array.isArray(parsed.env)
+      ? parsed.env
+      : {}
+    const env = { ...existingEnv }
+    const trimmed = value.trim()
+    if (trimmed) {
+      env[AUTO_COMPACT_PERCENT_ENV_KEY] = trimmed
+    } else {
+      delete env[AUTO_COMPACT_PERCENT_ENV_KEY]
+    }
+    parsed.env = env
+    return JSON.stringify(parsed, null, 2)
+  } catch {
+    return raw
+  }
+}
+
 function updateSettingsJsonModelContextWindows(
   raw: string,
   modelContextWindows: Record<string, number>,
@@ -1546,8 +1601,11 @@ function buildFallbackPreset(provider?: SavedProvider): ProviderPreset {
     authStrategy: provider?.authStrategy,
     defaultModels: provider?.models ?? { main: '', haiku: '', sonnet: '', opus: '' },
     modelContextWindows: provider?.modelContextWindows,
-    defaultEnv: provider?.autoCompactWindow !== undefined
-      ? { [AUTO_COMPACT_WINDOW_ENV_KEY]: String(provider.autoCompactWindow) }
+    defaultEnv: provider?.autoCompactWindow !== undefined || provider?.autoCompactPercent !== undefined
+      ? {
+          ...(provider?.autoCompactWindow !== undefined && { [AUTO_COMPACT_WINDOW_ENV_KEY]: String(provider.autoCompactWindow) }),
+          ...(provider?.autoCompactPercent !== undefined && { [AUTO_COMPACT_PERCENT_ENV_KEY]: String(provider.autoCompactPercent) }),
+        }
       : undefined,
     needsApiKey: true,
     websiteUrl: '',
@@ -1629,6 +1687,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       ? String(provider.autoCompactWindow)
       : getPresetAutoCompactWindow(initialPreset),
   )
+  const [autoCompactPercent, setAutoCompactPercent] = useState(
+    provider?.autoCompactPercent !== undefined
+      ? String(provider.autoCompactPercent)
+      : getPresetAutoCompactPercent(initialPreset),
+  )
   const [toolSearchEnabled, setToolSearchEnabled] = useState(provider?.toolSearchEnabled ?? false)
   const [toolSearchConfirmOpen, setToolSearchConfirmOpen] = useState(false)
   const [disableExperimentalBetas, setDisableExperimentalBetas] = useState(provider?.disableExperimentalBetas ?? false)
@@ -1641,6 +1704,22 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     apiKey: provider?.imageGeneration?.apiKey ?? '',
   })
   const [showContextSettings, setShowContextSettings] = useState(false)
+  const [showCustomHeaders, setShowCustomHeaders] = useState(false)
+  // App version for identity templates that bake it in (OpenCode's UA). Fetched
+  // once per form mount; stays null in the browser host, where the version
+  // placeholder reports 'dev' instead.
+  const [appVersionForIdentity, setAppVersionForIdentity] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    getDesktopHost().app.getVersion()
+      .then((version) => {
+        if (!cancelled && typeof version === 'string' && version.trim()) setAppVersionForIdentity(version.trim())
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [credentialRequired, setCredentialRequired] = useState(false)
@@ -1674,6 +1753,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     model1mSupport,
     modelContextInputs,
     autoCompactWindow,
+    autoCompactPercent,
     toolSearchEnabled,
     disableExperimentalBetas,
     supportsNestedToolResultMedia,
@@ -1705,17 +1785,24 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           model1mSupport,
           modelContextInputs,
           autoCompactWindow,
+          autoCompactPercent,
           toolSearchEnabled,
           disableExperimentalBetas,
           supportsNestedToolResultMedia,
         } = providerSettingsRef.current
         const needsProxy = providerNeedsProxy(apiFormat, supportsNestedToolResultMedia)
         const autoCompactWindowEnv = autoCompactWindow.trim()
+        const autoCompactPercentEnv = autoCompactPercent.trim()
         const modelContextWindows = buildModelContextWindows(models, modelContextInputs)
         const normalizedModels = normalizeModelMapping(models)
         const runtimeModels = applyModel1mSupportMapping(normalizedModels, model1mSupport)
         const existingEnv = (settings.env as Record<string, string>) || {}
         const cleanedEnv = stripProviderSettingsJsonEnv(existingEnv, presetDefaultEnvKeys)
+        // ANTHROPIC_CUSTOM_HEADERS in the shared settings.json is the active
+        // provider's. Only that provider's form may carry it over: in any other
+        // form it fills the headers textarea as if it were that provider's, and
+        // saving copies it there.
+        if (!writesManagedSettings) delete cleanedEnv.ANTHROPIC_CUSTOM_HEADERS
         const mergedEnv: Record<string, unknown> = {
           ...cleanedEnv,
           ...omitAuthEnv(selectedPreset.defaultEnv),
@@ -1723,6 +1810,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             ? { CLAUDE_CODE_SUBAGENT_MODEL: existingEnv.CLAUDE_CODE_SUBAGENT_MODEL }
             : {}),
           ...(autoCompactWindowEnv ? { [AUTO_COMPACT_WINDOW_ENV_KEY]: autoCompactWindowEnv } : {}),
+          ...(autoCompactPercentEnv ? { [AUTO_COMPACT_PERCENT_ENV_KEY]: autoCompactPercentEnv } : {}),
           ...(Object.keys(modelContextWindows).length > 0
             ? { [MODEL_CONTEXT_WINDOWS_ENV_KEY]: JSON.stringify(modelContextWindows) }
             : {}),
@@ -1809,6 +1897,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setModel1mSupport(nextModel1mSupport)
     setModelContextInputs(nextModelContextInputs)
     setAutoCompactWindow(getPresetAutoCompactWindow(preset))
+    setAutoCompactPercent(getPresetAutoCompactPercent(preset))
     setToolSearchEnabled(false)
     setToolSearchConfirmOpen(false)
     setDisableExperimentalBetas(false)
@@ -1821,10 +1910,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     apiFormat === 'google_vertex' || apiFormat === 'bedrock_converse'
   const requiresApiKey = selectedPreset.needsApiKey !== false && !allowsAmbientCloudCredential
   const autoCompactWindowErrorKey = getAutoCompactWindowErrorKey(autoCompactWindow)
+  const autoCompactPercentErrorKey = getAutoCompactPercentErrorKey(autoCompactPercent)
   const modelContextWindowErrorSlots = MODEL_SLOTS.filter((slot) => getModelContextWindowErrorKey(modelContextInputs[slot]))
   const compatibilityInvalid = invalidCompatibilityNumber(compatibility.maxOutputTokens)
     || (apiFormat !== 'anthropic' && invalidCompatibilityNumber(compatibility.outputTokenLimit))
-  const canSubmit = !compatibilityInvalid && !(!keepRemoteProxy && proxyMode === 'manual' && !isValidHttpProxyUrl(proxyUrl.trim())) && name.trim() && baseUrl.trim() && (mode === 'edit' || !requiresApiKey || apiKey.trim()) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && modelContextWindowErrorSlots.length === 0
+  const canSubmit = !compatibilityInvalid && !(!keepRemoteProxy && proxyMode === 'manual' && !isValidHttpProxyUrl(proxyUrl.trim())) && name.trim() && baseUrl.trim() && (mode === 'edit' || !requiresApiKey || apiKey.trim()) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && !autoCompactPercentErrorKey && modelContextWindowErrorSlots.length === 0
   const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl)
   const isPresetDefaultEndpoint = normalizedBaseUrl === normalizeProviderBaseUrl(selectedPreset.baseUrl)
   const apiKeyUrl = isPresetDefaultEndpoint ? selectedPreset.apiKeyUrl?.trim() : undefined
@@ -1833,10 +1923,47 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     ? settingsJson
     : maskSettingsJsonSecrets(settingsJson)
   // Single source of truth: the textarea reads/writes ANTHROPIC_CUSTOM_HEADERS
-  // inside settingsJson. On save we ALSO submit that value to the provider
-  // record so a non-default provider persists it too (the shared settings.json
-  // only reflects the active provider).
+  // inside settingsJson. For the active provider that value is the shared
+  // settings.json's; any other provider's form is seeded from its own record
+  // instead (see the merge below). On save we ALSO submit that value to the
+  // provider record so a non-default provider persists it too.
   const customHeadersValue = useMemo(() => readCustomHeadersFromSettingsJson(settingsJson), [settingsJson])
+  // Same shape the server parses (parseCustomHeaderLines): a line counts when it has a colon.
+  const customHeaderCount = customHeadersValue.split(/\r?\n/).filter((line) => line.trim().includes(':')).length
+  // Echoes which template (if any) produced the current headers text. Falls
+  // back to "custom" the moment the text no longer matches a template set;
+  // extra user lines (added by hand or kept by a merge) still count.
+  const identityTemplate: IdentityTemplate = detectIdentityTemplate(customHeadersValue)
+  // A template set baked by an older build still detects as its template but
+  // reports the stale version, so the UI can offer a refresh (the gateway may
+  // reject outdated client versions even when the header set is complete).
+  const staleIdentity = useMemo(
+    () => findStaleIdentityTemplate(customHeadersValue, appVersionForIdentity ?? undefined),
+    [customHeadersValue, appVersionForIdentity],
+  )
+  const handleIdentityTemplateChange = (template: IdentityTemplate) => {
+    if (template === 'custom') return
+    // The Codex set carries the $SESSION_ID placeholder: the proxy derives the
+    // id per cc-haha conversation on its way upstream, so there is nothing to
+    // bake at apply time. OpenCode keeps its persisted per-provider UUID.
+    const headers = template === 'codex'
+      ? codexIdentityHeaders()
+      : template === 'opencode'
+        ? opencodeIdentityHeaders(appVersionForIdentity ?? 'dev', crypto.randomUUID())
+        : CLAUDE_CODE_IDENTITY_HEADERS
+    // Merge, don't replace: same-named lines take the template's value, other
+    // hand-added headers survive (they were the user's choice; a template is
+    // only an identity, not the whole header set).
+    setSettingsJson((current) => updateSettingsJsonCustomHeaders(
+      current,
+      mergeIdentityHeaders(readCustomHeadersFromSettingsJson(current), headers),
+    ))
+  }
+  const handleRotateSessionId = () => {
+    const rotated = rotateCodexSessionId(customHeadersValue, crypto.randomUUID())
+    if (rotated === null) return
+    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, rotated))
+  }
   const regionalEndpointItems = (selectedPreset.regionalEndpoints ?? []).map((endpoint) => ({
     value: endpoint.baseUrl,
     label: endpoint.region === 'cn_zh'
@@ -1943,18 +2070,33 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     .filter(([model], index, entries) => entries.findIndex(([candidate]) => candidate === model) === index)
     .map(([model, value]) => `${model}: ${formatContextWindow(value)}`)
   const parsedFallbackContextWindow = parseAutoCompactWindowInput(autoCompactWindow)
+  const parsedAutoCompactPercentSummary = parseAutoCompactPercentInput(autoCompactPercent)
   const fallbackContextSummary = parsedFallbackContextWindow !== undefined
     ? t('settings.providers.contextFallbackSummary', {
       tokens: formatContextWindow(parsedFallbackContextWindow),
     })
     : t('settings.providers.contextFallbackAuto')
-  const contextSummary = configuredContextSummary.length > 0
-    ? [...configuredContextSummary, fallbackContextSummary].join(' · ')
+  const percentContextSummary = parsedAutoCompactPercentSummary !== undefined
+    ? t('settings.providers.contextPercentSummary', {
+      percent: String(parsedAutoCompactPercentSummary),
+    })
+    : null
+  const contextSummaryParts = [
+    ...configuredContextSummary,
+    ...(configuredContextSummary.length > 0 || parsedFallbackContextWindow !== undefined ? [fallbackContextSummary] : []),
+    ...(percentContextSummary ? [percentContextSummary] : []),
+  ]
+  const contextSummary = contextSummaryParts.length > 0
+    ? contextSummaryParts.join(' · ')
     : t('settings.providers.contextSummaryAuto')
-  const shouldShowContextFields = showContextSettings || modelContextWindowErrorSlots.length > 0 || !!autoCompactWindowErrorKey
+  const shouldShowContextFields = showContextSettings || modelContextWindowErrorSlots.length > 0 || !!autoCompactWindowErrorKey || !!autoCompactPercentErrorKey
   const handleAutoCompactWindowChange = (value: string) => {
     setAutoCompactWindow(value)
     setSettingsJson((current) => updateSettingsJsonAutoCompactWindow(current, value))
+  }
+  const handleAutoCompactPercentChange = (value: string) => {
+    setAutoCompactPercent(value)
+    setSettingsJson((current) => updateSettingsJsonAutoCompactPercent(current, value))
   }
   const handleBaseUrlChange = (value: string) => {
     setBaseUrl(value)
@@ -2192,6 +2334,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     const storedCompatibility = apiFormat === 'anthropic' ? parseAnthropicBudgetForm(compatibility) : parseCompatibilityForm(compatibility)
     const normalizedModels = normalizeModelMapping(models)
     const parsedAutoCompactWindow = parseAutoCompactWindowInput(autoCompactWindow)
+    const parsedAutoCompactPercent = parseAutoCompactPercentInput(autoCompactPercent)
     const parsedModelContextWindows = buildModelContextWindows(models, modelContextInputs)
     const storedModel1mSupport = hasAnyModel1mSupport(model1mSupport)
       ? model1mSupport
@@ -2240,6 +2383,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           models: normalizedModels,
           ...(storedModel1mSupport !== undefined && { model1mSupport: storedModel1mSupport }),
           ...(parsedAutoCompactWindow !== undefined && { autoCompactWindow: parsedAutoCompactWindow }),
+          ...(parsedAutoCompactPercent !== undefined && { autoCompactPercent: parsedAutoCompactPercent }),
           ...(Object.keys(parsedModelContextWindows).length > 0 && { modelContextWindows: parsedModelContextWindows }),
           toolSearchEnabled,
           ...(disableExperimentalBetas && { disableExperimentalBetas }),
@@ -2259,6 +2403,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           models: normalizedModels,
           model1mSupport: storedModel1mSupport ?? null,
           autoCompactWindow: parsedAutoCompactWindow ?? null,
+          autoCompactPercent: parsedAutoCompactPercent ?? null,
           modelContextWindows: Object.keys(parsedModelContextWindows).length > 0
             ? parsedModelContextWindows
             : null,
@@ -2399,7 +2544,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
               {t('settings.providers.baseUrl')}
               <span className="ml-0.5 text-[var(--color-error)]">*</span>
             </label>
-            <Tooltip content={t('settings.providers.baseUrlTooltip')} placement="bottom-start">
+            <Tooltip
+              content={t(apiFormat === 'google_vertex' ? 'settings.providers.baseUrlTooltipGoogleVertex' : 'settings.providers.baseUrlTooltip')}
+              placement="bottom-start"
+              className="[overflow-wrap:anywhere]"
+            >
               <IconButton
                 icon={<Info size={12} strokeWidth={1.75} aria-hidden="true" />}
                 label={t('settings.providers.baseUrlHelp')}
@@ -2409,7 +2558,17 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
               />
             </Tooltip>
           </div>
-          <Input id={baseUrlInputId} required value={baseUrl} onChange={(e) => handleBaseUrlChange(e.target.value)} placeholder={t('settings.providers.baseUrlPlaceholder')} className="font-mono text-[13px]" />
+          <Input
+            id={baseUrlInputId}
+            required
+            value={baseUrl}
+            onChange={(e) => handleBaseUrlChange(e.target.value)}
+            placeholder={t(apiFormat === 'google_vertex' ? 'settings.providers.baseUrlPlaceholderGoogleVertex' : 'settings.providers.baseUrlPlaceholder')}
+            hint={apiFormat === 'google_vertex'
+              ? <span className="[overflow-wrap:anywhere]">{t('settings.providers.baseUrlHintGoogleVertex')}</span>
+              : undefined}
+            className="font-mono text-[13px]"
+          />
         </div>
 
         <div className="flex flex-col gap-1">
@@ -2587,6 +2746,20 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             {apiFormat !== 'anthropic' && (
               <p className={FORM_HINT}>{t('settings.providers.proxyHint')}</p>
             )}
+            {apiFormat === 'google_vertex' && (
+              isVertexBaseUrlMissingProjectPath(baseUrl) ? (
+                <p
+                  data-testid="vertex-api-format-base-url-hint"
+                  className="rounded-[var(--radius-md)] border border-[var(--color-warning)] bg-[var(--color-warning-container)] px-3 py-2 text-xs leading-5 text-[var(--color-on-warning-container)] [overflow-wrap:anywhere]"
+                >
+                  {t('settings.providers.apiFormatGoogleVertexBareUrlHint')}
+                </p>
+              ) : (
+                <p data-testid="vertex-api-format-base-url-hint" className={cx(FORM_HINT, '[overflow-wrap:anywhere]')}>
+                  {t('settings.providers.apiFormatGoogleVertexBaseUrlHint')}
+                </p>
+              )
+            )}
             {/* The preset's own endpoint is still in the field above; a custom
                 preset brings none, so there is nothing to warn about. */}
             {apiFormat !== selectedPreset.apiFormat && Boolean(selectedPreset.baseUrl) && (
@@ -2738,6 +2911,27 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                   </p>
                 )}
               </div>
+
+              <div className="mt-3">
+                <Input
+                  label={t('settings.providers.autoCompactPercent')}
+                  inputMode="numeric"
+                  value={autoCompactPercent}
+                  onChange={(e) => handleAutoCompactPercentChange(e.target.value)}
+                  placeholder={t('settings.providers.autoCompactPercentPlaceholder')}
+                />
+                {autoCompactPercentErrorKey ? (
+                  <p className="text-[11px] text-[var(--color-error)] mt-1">
+                    {autoCompactPercentErrorKey === 'number'
+                      ? t('settings.providers.autoCompactPercentNumberError')
+                      : t('settings.providers.autoCompactPercentRangeError')}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[var(--color-text-tertiary)] mt-1">
+                    {t('settings.providers.autoCompactPercentDesc')}
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -2756,21 +2950,76 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
 
         {/* Custom headers editor: a small convenience textarea that reads/writes
             env.ANTHROPIC_CUSTOM_HEADERS inside the settings JSON. Lets users
-            override User-Agent and other headers without editing JSON directly. */}
-        {!browserMode && <div>
-          <span className={cx(FORM_SECTION_LABEL, 'mb-2')}>{t('settings.providers.customHeaders')}</span>
-          <textarea
-            aria-label={t('settings.providers.customHeaders')}
-            value={customHeadersValue}
-            onChange={(e) => {
-              setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
-            }}
-            placeholder={t('settings.providers.customHeadersPlaceholder')}
-            rows={3}
-            spellCheck={false}
-            className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
-          />
-          <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
+            override User-Agent and other headers without editing JSON directly.
+            Collapsed by default — most providers need none — with the count on
+            the header so a saved set stays visible. */}
+        {!browserMode && <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+          <button
+            type="button"
+            onClick={() => setShowCustomHeaders((visible) => !visible)}
+            className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:shadow-[var(--shadow-focus-ring)]"
+            aria-expanded={showCustomHeaders}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-medium text-[var(--color-text-primary)]">
+                {t('settings.providers.customHeaders')}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-[var(--color-text-secondary)]">
+                {customHeaderCount > 0
+                  ? t('settings.providers.customHeadersCount', { count: customHeaderCount })
+                  : t('settings.providers.customHeadersNone')}
+              </span>
+            </span>
+            {showCustomHeaders
+              ? <ChevronUp size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+              : <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />}
+          </button>
+
+          {showCustomHeaders && (
+            <div className="border-t border-[var(--color-border)] px-4 pb-4 pt-3">
+              <SelectField
+                label={t('settings.providers.identityTemplate')}
+                value={identityTemplate}
+                onChange={handleIdentityTemplateChange}
+                hint={staleIdentity
+                  ? t('settings.providers.identityTemplateStale', {
+                      savedVersion: staleIdentity.savedVersion ?? '',
+                    })
+                  : t('settings.providers.identityTemplateHint')}
+                size="md"
+                options={[
+                  { value: 'custom', label: t('settings.providers.identityTemplateCustom') },
+                  { value: 'claude-code', label: t('settings.providers.identityTemplateClaudeCode') },
+                  { value: 'codex', label: t('settings.providers.identityTemplateCodex') },
+                  { value: 'opencode', label: t('settings.providers.identityTemplateOpencode') },
+                ]}
+              />
+              <div className="relative">
+                <textarea
+                  aria-label={t('settings.providers.customHeaders')}
+                  value={customHeadersValue}
+                  onChange={(e) => {
+                    setSettingsJson((current) => updateSettingsJsonCustomHeaders(current, e.target.value))
+                  }}
+                  placeholder={t('settings.providers.customHeadersPlaceholder')}
+                  rows={3}
+                  spellCheck={false}
+                  className="mt-2 w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs leading-5 text-[var(--color-text-primary)] focus:border-[var(--color-brand)] focus:outline-none"
+                />
+                {identityTemplate === 'codex' && (
+                  <button
+                    type="button"
+                    onClick={handleRotateSessionId}
+                    title={t('settings.providers.rotateSessionId')}
+                    className="absolute right-2 top-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)]"
+                  >
+                    <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.providers.customHeadersHint')}</p>
+            </div>
+          )}
         </div>}
 
         {/* Settings JSON stays on the trusted desktop. */}
@@ -2829,6 +3078,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                     setAutoCompactWindow(String(env[AUTO_COMPACT_WINDOW_ENV_KEY]))
                   } else {
                     setAutoCompactWindow('')
+                  }
+                  if (env[AUTO_COMPACT_PERCENT_ENV_KEY] !== undefined) {
+                    setAutoCompactPercent(String(env[AUTO_COMPACT_PERCENT_ENV_KEY]))
+                  } else {
+                    setAutoCompactPercent('')
                   }
                   let parsedContextWindows: Record<string, number> = {}
                   if (typeof env[MODEL_CONTEXT_WINDOWS_ENV_KEY] === 'string') {

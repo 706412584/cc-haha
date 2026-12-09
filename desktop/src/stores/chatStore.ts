@@ -25,12 +25,12 @@ import { useUIStore } from './uiStore'
 import { useBrowserUseStore } from './browserUseStore'
 import { ASK_USER_QUESTION_CLARIFY_MESSAGE } from '../../../src/constants/messages'
 import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
-import { OPENAI_OFFICIAL_PROVIDER_ID } from '../constants/openaiOfficialProvider'
 import { ANTIGRAVITY_ACP_DEFAULT_MODEL_ID, ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
 import { useTabStore } from './tabStore'
 import { useProviderCompatStore } from './providerCompatStore'
 import { randomSpinnerVerb } from '../config/spinnerVerbs'
 import { notifyDesktop } from '../lib/desktopNotifications'
+import { playCompletionSound } from '../lib/completionSound'
 import { createUnreadCompletion, recoveredUnreadCompletion, type UnreadCompletion } from '../lib/unreadCompletion'
 import { createAsyncRefreshCoalescer } from '../lib/asyncRefreshCoalescer'
 import { messageSnippet, traceSession } from '../lib/sessionTrace'
@@ -64,7 +64,6 @@ import type {
   CompactProgress,
   ComputerUsePermissionRequest,
   ComputerUsePermissionResponse,
-  DisplayAttachmentRef,
   GoalEventAction,
   MemoryEventFile,
   StreamingFallbackState,
@@ -80,6 +79,11 @@ import type {
   SlashCommandOption,
   SlashCommandSource,
 } from '../types/slashCommand'
+import { getCachedDesktopImagePreview } from '../lib/composerAttachments'
+
+export type DisplayAttachmentRef = AttachmentRef & {
+  previewUrl?: string
+}
 
 type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting'
 
@@ -136,7 +140,7 @@ export type QueuedUserMessage = {
   content: string
   attachments?: AttachmentRef[]
   displayContent: string
-  displayAttachments?: AttachmentRef[]
+  displayAttachments?: DisplayAttachmentRef[]
   createdAt: number
 }
 
@@ -173,6 +177,7 @@ export type PendingPermission = {
   antigravityToolName?: string
   subagentName?: string
   supportsAllowAlways?: boolean
+  allowAlwaysLabel?: string
   planRuntimeSubmission?: {
     previousSelection?: RuntimeSelection
     stagedSelection?: RuntimeSelection
@@ -224,6 +229,10 @@ export type PerSessionState = {
   historyStatus?: 'idle' | 'loading' | 'ready' | 'error'
   /** True once durable transcript history has been applied for this lifecycle. */
   historyHydrated?: boolean
+  /** True once history or `/clear` confirmed 0 messages; survives transient WS reconnects while empty. */
+  confirmedEmptyHistory?: boolean
+  /** Incremented when `/clear` (`session_cleared`) or `clearMessages` resets this session ID. */
+  clearGeneration?: number
   historyError?: string | null
   historyPage?: SessionHistoryPage['page']
   /** True while the server's byte budget left older rows unloaded. */
@@ -241,6 +250,14 @@ export type PerSessionState = {
   pendingPermission: PendingPermission | null
   /** Authoritative set of outstanding SDK permission requests, keyed by request id. */
   pendingPermissions?: PendingPermissions
+  /**
+   * Permission request ids already answered on the current WebSocket connection.
+   * Suppresses stale in-flight re-broadcasts (e.g. auto-question deadline updates
+   * or pre-response replays) from re-opening an already-submitted prompt. Cleared
+   * when an active socket drops so genuine post-reconnect replays still recover
+   * responses lost on a dead socket.
+   */
+  respondedPermissionRequestIds?: Record<string, true>
   /** Currently displayed Computer Use request; remaining requests stay queued. */
   pendingComputerUsePermission: PendingComputerUsePermission | null
   pendingComputerUsePermissions?: PendingComputerUsePermissions
@@ -314,6 +331,8 @@ export type PerSessionState = {
     sessionReferences?: Array<{ sessionId: string }>
     mentions?: ComposerMention[]
     mode?: ComposerPrefillMode
+    /** Explicit Agent Team armed state carried across draft materialization. */
+    agentTeamArmed?: boolean
     nonce: number
   } | null
   composerInsertion?: ComposerReferenceInsertion | null
@@ -340,6 +359,8 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   connectionSnapshotReady: false,
   historyStatus: 'idle',
   historyHydrated: false,
+  confirmedEmptyHistory: false,
+  clearGeneration: 0,
   historyError: null,
   streamingText: '',
   streamingToolInput: '',
@@ -348,6 +369,7 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   activeThinkingId: null,
   pendingPermission: null,
   pendingPermissions: {},
+  respondedPermissionRequestIds: {},
   pendingComputerUsePermission: null,
   pendingComputerUsePermissions: {},
   restoreIdleAfterPermissions: false,
@@ -546,6 +568,76 @@ export type AskUserQuestionDraft = {
   handedOff?: boolean
 }
 
+const MAX_RESPONDED_PERMISSION_REQUEST_IDS = 128
+
+function recordRespondedPermissionRequestId(
+  existing: Record<string, true> | undefined,
+  requestId: string,
+): Record<string, true> {
+  const next: Record<string, true> = { ...(existing ?? {}) }
+  delete next[requestId]
+  next[requestId] = true
+  const keys = Object.keys(next)
+  if (keys.length <= MAX_RESPONDED_PERMISSION_REQUEST_IDS) return next
+  for (const staleKey of keys.slice(0, keys.length - MAX_RESPONDED_PERMISSION_REQUEST_IDS)) {
+    delete next[staleKey]
+  }
+  return next
+}
+
+function deleteRespondedPermissionRequestId(
+  existing: Record<string, true> | undefined,
+  requestId: string,
+): Record<string, true> {
+  if (!existing || !existing[requestId]) return existing ?? {}
+  const next = { ...existing }
+  delete next[requestId]
+  return next
+}
+
+function clearAskUserQuestionDraftSubmissionFlags(
+  drafts: Record<string, Record<string, AskUserQuestionDraft>>,
+  toolUseId: string,
+): Record<string, Record<string, AskUserQuestionDraft>> | null {
+  let changed = false
+  const nextDrafts = { ...drafts }
+  for (const [draftSessionId, byTool] of Object.entries(nextDrafts)) {
+    const draft = byTool[toolUseId]
+    if (!draft || (!draft.submitted && !draft.handedOff)) continue
+    const { submitted: _s, handedOff: _h, ...rest } = draft
+    nextDrafts[draftSessionId] = { ...byTool, [toolUseId]: rest }
+    changed = true
+  }
+  return changed ? nextDrafts : null
+}
+
+function clearAskUserQuestionDraftsForToolUseIds(
+  drafts: Record<string, Record<string, AskUserQuestionDraft>>,
+  toolUseIds: string[],
+): Record<string, Record<string, AskUserQuestionDraft>> | null {
+  const targets = toolUseIds.filter(Boolean)
+  if (targets.length === 0) return null
+  let changed = false
+  const nextDrafts = { ...drafts }
+  for (const [draftSessionId, byTool] of Object.entries(nextDrafts)) {
+    let sessionChanged = false
+    let nextByTool = byTool
+    for (const toolUseId of targets) {
+      if (!(toolUseId in nextByTool)) continue
+      if (!sessionChanged) {
+        nextByTool = { ...nextByTool }
+        sessionChanged = true
+      }
+      delete nextByTool[toolUseId]
+    }
+    if (sessionChanged) {
+      nextDrafts[draftSessionId] = nextByTool
+      changed = true
+    }
+  }
+  return changed ? nextDrafts : null
+}
+
 // Rollback stash for in-flight permission responses carrying attachments. If
 // server-side image materialization fails, the pending permission is restored
 // so the user can retry without losing their AskUserQuestion draft.
@@ -647,7 +739,15 @@ type ChatStore = {
       backgroundAgentTasks?: Record<string, BackgroundAgentTask>
     },
     /** Reject errors and skipped/incomplete reloads after a destructive rewind. */
-    options?: { requireApplied?: boolean },
+    options?: {
+      requireApplied?: boolean
+      /**
+       * Preserve unpersisted live rows (e.g. startup/turn errors and
+       * unconfirmed user prompts) while reconciling durable transcript rows
+       * from disk. Leave unset for destructive reloads such as `/rewind`.
+       */
+      preserveLiveMessages?: boolean
+    },
   ) => Promise<void>
   queueComposerPrefill: (
     sessionId: string,
@@ -657,6 +757,7 @@ type ChatStore = {
       sessionReferences?: Array<{ sessionId: string }>
       mentions?: ComposerMention[]
       mode?: ComposerPrefillMode
+      agentTeamArmed?: boolean
     },
     /** Retain an edit after its committed rewind outlives the source tab. */
     options?: { restoreMissingSession?: boolean },
@@ -2644,6 +2745,86 @@ function coalesceAnchoredLiveProse(
   }
 }
 
+function mergeRestoredErrorTranscriptIds(
+  messages: UIMessage[],
+  restoredMessages: UIMessage[],
+): UIMessage[] {
+  const restoredErrors = restoredMessages.filter((
+    message,
+  ): message is Extract<UIMessage, { type: 'error' }> =>
+    message.type === 'error' &&
+    typeof message.transcriptMessageId === 'string' &&
+    message.transcriptMessageId.length > 0)
+
+  if (restoredErrors.length === 0) return messages
+
+  const claimedErrorIds = new Set(messages.flatMap((message) => (
+    message.type === 'error' && message.transcriptMessageId
+      ? [message.transcriptMessageId]
+      : []
+  )))
+  let restoredCursor = 0
+  let changed = false
+  const merged = messages.map((message) => {
+    if (message.type !== 'error') return message
+    if (message.transcriptMessageId) {
+      const anchorIndex = restoredErrors.findIndex((candidate, index) =>
+        index >= restoredCursor &&
+        candidate.transcriptMessageId === message.transcriptMessageId)
+      if (anchorIndex >= 0) restoredCursor = anchorIndex + 1
+      return message
+    }
+    const matchIndex = restoredErrors.findIndex((candidate, index) =>
+      index >= restoredCursor &&
+      !claimedErrorIds.has(candidate.transcriptMessageId!) &&
+      candidate.message.trim() === message.message.trim())
+    if (matchIndex === -1) return message
+    const transcriptMessageId = restoredErrors[matchIndex]!.transcriptMessageId!
+    restoredCursor = matchIndex + 1
+    claimedErrorIds.add(transcriptMessageId)
+    changed = true
+    return {
+      ...message,
+      transcriptMessageId,
+    }
+  })
+
+  return changed ? merged : messages
+}
+
+function mergeNonDestructiveHistoryReload(
+  restoredMessages: UIMessage[],
+  liveMessages: UIMessage[],
+  liveGoalEventsWhileLoading: UIMessage[],
+): UIMessage[] {
+  const liveGoalEventIds = new Set(liveGoalEventsWhileLoading.map((message) => message.id))
+  const matchedLive = dropDuplicateTranscriptTextMessages(
+    mergeRestoredErrorTranscriptIds(
+      mergeRestoredTranscriptMessageIds(liveMessages, restoredMessages),
+      restoredMessages,
+    ),
+  )
+  // Durable foreground output (assistant text, thinking, tool calls/results)
+  // comes from disk on an idle reload, while transient client-only rows —
+  // startup/turn errors that are never written to JSONL, unconfirmed user
+  // prompts from a failed start, stopped notices, and task summaries — must
+  // survive background refreshes instead of flashing the chat back to empty.
+  const preservedLive = matchedLive.filter((message) => {
+    if (message.type === 'error') return true
+    if (message.type === 'user_text') {
+      return message.awaitingReplay === true || Boolean(message.transcriptMessageId)
+    }
+    if (message.type === 'task_summary') return true
+    if (message.type === 'system') {
+      return message.generationStopped === true || Boolean(message.backgroundContinueTaskIds?.length)
+    }
+    if (message.type === 'goal_event') return liveGoalEventIds.has(message.id)
+    return false
+  })
+  if (preservedLive.length === 0) return restoredMessages
+  return mergeColdRestoredHistoryIntoLiveMessages(restoredMessages, preservedLive)
+}
+
 function mergeColdRestoredHistoryIntoLiveMessages(
   restoredMessages: UIMessage[],
   liveMessages: UIMessage[],
@@ -2815,10 +2996,14 @@ function scheduleCollaborationHistoryRefresh(sessionId: string): void {
     const session = store.sessions[sessionId]
     if (!session || session.chatState !== 'idle') return
     if (session.historyBootstrapDisabled === true || session.awaitingReconnectSync === true) return
-    void store.reloadHistory(sessionId, {
-      messages: session.messages,
-      backgroundAgentTasks: session.backgroundAgentTasks,
-    })
+    void store.reloadHistory(
+      sessionId,
+      {
+        messages: session.messages,
+        backgroundAgentTasks: session.backgroundAgentTasks,
+      },
+      { preserveLiveMessages: true },
+    )
   }, 1200))
 }
 
@@ -2839,10 +3024,14 @@ function reconcileCompletedTranscriptHistory(
     return
   }
 
-  void get().reloadHistory(sessionId, {
-    messages: session.messages,
-    backgroundAgentTasks: session.backgroundAgentTasks,
-  })
+  void get().reloadHistory(
+    sessionId,
+    {
+      messages: session.messages,
+      backgroundAgentTasks: session.backgroundAgentTasks,
+    },
+    { preserveLiveMessages: true },
+  )
 }
 
 function normalizeMemoryEventFiles(data: unknown): MemoryEventFile[] {
@@ -2884,10 +3073,37 @@ function buildAgentCompletionNotification(
   const lastAssistant = [...messages].reverse().find((message) => message.type === 'assistant_text')
   const suffix = preview.length > AGENT_COMPLETION_NOTIFICATION_PREVIEW_CHARS ? '...' : ''
   return {
-    title: 'Claude Code Haha 已完成回复',
+    title: 'cc-haha 已完成回复',
     body: preview.slice(0, AGENT_COMPLETION_NOTIFICATION_PREVIEW_CHARS) + suffix,
     dedupeKey: `agent-completion:${sessionId}:${lastAssistant?.id ?? Date.now()}`,
   }
+}
+
+/**
+ * Locate the latest assistant/tool output produced during the current turn so
+ * completion chimes still fire when streaming text was flushed mid-turn, a turn
+ * ended right after tool execution (including after a follow-up `attemptStart`),
+ * or the reply only contained an alt-less image.
+ */
+function findTurnCompletionOutputMessage(messages: UIMessage[]): UIMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (!message) continue
+    if (message.type === 'user_text') {
+      if (message.optimisticQueued || message.pending) continue
+      return undefined
+    }
+    if (message.type === 'error' || (message.type === 'system' && message.generationStopped)) {
+      return undefined
+    }
+    if (message.type === 'tool_use') {
+      return message
+    }
+    if (message.type === 'assistant_text' && message.content.trim().length > 0) {
+      return message
+    }
+  }
+  return undefined
 }
 
 function isScheduledTaskTurn(session: PerSessionState): boolean {
@@ -3975,6 +4191,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // were persisted while this renderer was offline. Keep the visible
           // cache, but require one lossless durable backfill for this lifecycle.
           historyHydrated: isSideChatSession(sessionId),
+          confirmedEmptyHistory: isSideChatSession(sessionId),
           ...(isSideChatSession(sessionId) ? { historyStatus: 'ready' as const } : {}),
           awaitingReconnectSync: false,
           preHydrationSocketGapPending: false,
@@ -4099,41 +4316,47 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         clearPendingToolParentUseIds(sessionId)
       }
       set((s) => ({
-        sessions: updateSessionIn(s.sessions, sessionId, (session) => ({
-          connectionState,
-          connectionSnapshotReady: false,
-          ...(automaticReconnectStarted
-            ? {
-                historyStatus: 'idle' as const,
-                historyHydrated: false,
-                historyError: null,
-                historyAllLoading: false,
-                historyPageLoading: false,
-                awaitingReconnectSync: true,
-                preHydrationSocketGapPending: false,
-                scheduledTaskTurn: undefined,
-                streamingText: '',
-                streamingToolInput: '',
-              }
-            : preHydrationSocketGapStarted
+        sessions: updateSessionIn(s.sessions, sessionId, (session) => {
+          const shouldResetRespondedPermissions =
+            connectionState === 'disconnected' ||
+            (connectionState === 'reconnecting' && session.connectionState === 'connected')
+          return {
+            connectionState,
+            connectionSnapshotReady: false,
+            ...(shouldResetRespondedPermissions ? { respondedPermissionRequestIds: {} } : {}),
+            ...(automaticReconnectStarted
               ? {
+                  historyStatus: 'idle' as const,
+                  historyHydrated: false,
+                  historyError: null,
+                  historyAllLoading: false,
+                  historyPageLoading: false,
                   awaitingReconnectSync: true,
-                  preHydrationSocketGapPending: true,
+                  preHydrationSocketGapPending: false,
+                  scheduledTaskTurn: undefined,
+                  streamingText: '',
+                  streamingToolInput: '',
                 }
-              : reconnectSnapshotGapContinued
+              : preHydrationSocketGapStarted
                 ? {
-                    // This socket also died before its authoritative snapshot.
-                    // Do not concatenate already-flushed partials with a
-                    // replay from the next transport attempt.
-                    streamingText: '',
-                    streamingToolInput: '',
+                    awaitingReconnectSync: true,
+                    preHydrationSocketGapPending: true,
                   }
-                : {}),
-          stoppingBackgroundTaskIds:
-            connectionState === 'connected' || session.stopAllSubagentsRequested
-              ? session.stoppingBackgroundTaskIds
-              : {},
-        })),
+                : reconnectSnapshotGapContinued
+                  ? {
+                      // This socket also died before its authoritative snapshot.
+                      // Do not concatenate already-flushed partials with a
+                      // replay from the next transport attempt.
+                      streamingText: '',
+                      streamingToolInput: '',
+                    }
+                  : {}),
+            stoppingBackgroundTaskIds:
+              connectionState === 'connected' || session.stopAllSubagentsRequested
+                ? session.stoppingBackgroundTaskIds
+                : {},
+          }
+        }),
       }))
     })
     wsManager.onMessage(sessionId, (msg) => {
@@ -4237,6 +4460,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     stoppedTurns.delete(sessionId)
     advanceHistoryLifecycle(sessionId)
     advanceSlashCommandGeneration(sessionId)
+    useSessionStore.getState().clearLocallyCreatedEmptySession?.(sessionId)
     wsManager.disconnect(sessionId)
     if (options?.keepTranscript) {
       // connectToSession reopens a disconnected session on top of this cache.
@@ -4246,6 +4470,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           connectionSnapshotReady: false,
           historyAllLoading: false,
           historyPageLoading: false,
+          confirmedEmptyHistory: false,
+          respondedPermissionRequestIds: {},
           elapsedTimer: null,
         })),
       }))
@@ -4284,6 +4510,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       // no bubble, no error. Refuse it before the optimistic row and the title
       // update, and say why where the reply would have appeared.
       if (rejectOversizedMessage(sessionId, outgoing)) return false
+      useSessionStore.getState().clearLocallyCreatedEmptySession?.(sessionId)
     }
     const hideDisplayContent = !isDirectAgentSession && options?.hideDisplayContent === true
     const userFacingContent =
@@ -4291,25 +4518,32 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         ? ''
         : options?.displayContent?.trim() || content.trim()
     const modelFacingContent = buildModelContent(content, attachments)
-    const visibleAttachments = options?.displayAttachments ?? attachments
+    const visibleAttachments: DisplayAttachmentRef[] | undefined = options?.displayAttachments ?? attachments
     const uiAttachments: UIAttachment[] | undefined =
       visibleAttachments && visibleAttachments.length > 0
-        ? visibleAttachments.map((a) => ({
-            type: a.type,
-            name: a.name || a.path || a.mimeType || a.type,
-            path: a.path,
-            data: a.data,
-            previewUrl: getDisplayAttachmentPreviewUrl(a),
-            mimeType: a.mimeType,
-            lineStart: a.lineStart,
-            lineEnd: a.lineEnd,
-            diffSide: a.diffSide,
-            hunkId: a.hunkId,
-            note: a.note,
-            quote: a.quote,
-            referenceKind: a.referenceKind,
-            selectionNumber: a.selectionNumber,
-          }))
+        ? visibleAttachments.map((a) => {
+            const previewUrl = a.previewUrl ?? (
+              a.type === 'image' && !a.data && a.path
+                ? getCachedDesktopImagePreview(a.path)
+                : undefined
+            )
+            return {
+              type: a.type,
+              name: a.name || a.path || a.mimeType || a.type,
+              path: a.path,
+              data: a.data,
+              ...(previewUrl ? { previewUrl } : {}),
+              mimeType: a.mimeType,
+              lineStart: a.lineStart,
+              lineEnd: a.lineEnd,
+              diffSide: a.diffSide,
+              hunkId: a.hunkId,
+              note: a.note,
+              quote: a.quote,
+              referenceKind: a.referenceKind,
+              selectionNumber: a.selectionNumber,
+            }
+          })
         : undefined
 
     const taskStore = useCLITaskStore.getState()
@@ -4375,6 +4609,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           [sessionId]: {
             ...session,
             messages: newMessages,
+            confirmedEmptyHistory: false,
             scheduledTaskTurn: false,
             historyPageLoading: false,
             chatState: 'thinking',
@@ -4580,6 +4815,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         return {
           pendingPermissions,
           pendingPermission: remainingPermissions[remainingPermissions.length - 1] ?? null,
+          respondedPermissionRequestIds: recordRespondedPermissionRequestId(
+            session.respondedPermissionRequestIds,
+            requestId,
+          ),
           awaitingStopIdle: false,
           chatState: hasRemainingPermissions
             ? 'permission_pending'
@@ -5167,6 +5406,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 historyWindowed: !historyComplete,
                 historyRecoveryStatus: historyComplete ? 'ready' : 'loading',
                 historyHydrated: true,
+                confirmedEmptyHistory: messages.length === 0,
                 historyError: null,
                 ...(shouldBackfillColdHistory ? {
                   streamAttemptStartIndex: rebaseStreamAttemptStartIndex(
@@ -5257,6 +5497,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               historyWindowed: !historyComplete,
               historyRecoveryStatus: historyComplete ? 'ready' : 'loading',
               historyHydrated: true,
+              confirmedEmptyHistory: messages.length === 0,
               historyError: null,
               ...(shouldBackfillColdHistory ? {
                 streamAttemptStartIndex: rebaseStreamAttemptStartIndex(
@@ -5365,6 +5606,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           return {
             sessions: updateSessionIn(state.sessions, sessionId, () => ({
               historyStatus: 'error',
+              confirmedEmptyHistory: false,
               historyError: describeHistoryLoadError(error),
               ...pendingFailureUpdate,
             })),
@@ -5540,9 +5782,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               uiMessages,
               session.messages === sessionAtFetchStart?.messages
                 ? dropDuplicateTranscriptTextMessages(
-                    mergeRestoredTranscriptMessageIds(session.messages, uiMessages),
+                    mergeRestoredErrorTranscriptIds(
+                      mergeRestoredTranscriptMessageIds(session.messages, uiMessages),
+                      uiMessages,
+                    ),
                   )
                 : session.messages,
+            )
+          : options?.preserveLiveMessages
+          ? mergeNonDestructiveHistoryReload(
+              uiMessages,
+              session.messages,
+              liveGoalEventsWhileLoading,
             )
           : liveGoalEventsWhileLoading.length > 0
           ? mergeColdRestoredHistoryIntoLiveMessages(
@@ -5583,6 +5834,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyWindowed: !historyComplete,
             historyRecoveryStatus: historyComplete ? 'ready' : 'loading',
             historyHydrated: true,
+            confirmedEmptyHistory: messages.length === 0,
             historyError: null,
             activeGoal: activeGoalChangedWhileLoading || !historyComplete
               ? session.activeGoal ?? null
@@ -5727,6 +5979,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               attachments: prefill.attachments,
               ...(prefill.mentions ? { mentions: prefill.mentions } : {}),
               ...(prefill.sessionReferences ? { sessionReferences: prefill.sessionReferences } : {}),
+              ...(typeof prefill.agentTeamArmed === 'boolean' ? { agentTeamArmed: prefill.agentTeamArmed } : {}),
               mode: prefill.mode,
               nonce: Date.now(),
             },
@@ -6070,7 +6323,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     activeAgentStreamIdBySession.delete(sessionId)
     retiredAgentStreamIdsBySession.delete(sessionId)
     pendingGuidedMessageStash.delete(sessionId)
-    set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({
+    set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, (session) => ({
       messages: [],
       scheduledTaskTurn: undefined,
       activeGoal: null,
@@ -6080,6 +6333,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       restoreIdleAfterPermissions: false,
       historyStatus: 'ready',
       historyHydrated: true,
+      confirmedEmptyHistory: true,
+      clearGeneration: (session.clearGeneration ?? 0) + 1,
       historyError: null,
       awaitingReconnectSync: false,
       preHydrationSocketGapPending: false,
@@ -6144,7 +6399,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
     switch (msg.type) {
       case 'connected':
-        void useTeamPlanStore.getState().refresh(sessionId)
+        void useTeamPlanStore.getState().refresh(sessionId, { force: true })
         // Team lifecycle broadcasts are transition-only. A reconnect must
         // reconcile against the durable workbench so missed update/delete or
         // same-name recreate events cannot leave a live cache authoritative.
@@ -6369,10 +6624,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           ) {
             // A terminal task event may have been persisted while this renderer
             // was offline. Reconcile it without overwriting a newly started turn.
-            void get().reloadHistory(sessionId, {
-              messages: session.messages,
-              backgroundAgentTasks: session.backgroundAgentTasks,
-            })
+            void get().reloadHistory(
+              sessionId,
+              {
+                messages: session.messages,
+                backgroundAgentTasks: session.backgroundAgentTasks,
+              },
+              { preserveLiveMessages: true },
+            )
           } else if (!historyBootstrapDisabled && shouldBackfillSessionHistory) {
             // The connection-state callback advances the lifecycle on an
             // automatic reconnect. Wait for sync_state before choosing the
@@ -6426,10 +6685,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             void get().loadHistory(sessionId, { mode: 'terminal-reconnect' })
           }
         } else if (reconciledSession && !reconciledSession.historyBootstrapDisabled) {
-          void get().reloadHistory(sessionId, {
-            messages: reconciledSession.messages,
-            backgroundAgentTasks: reconciledSession.backgroundAgentTasks,
-          })
+          void get().reloadHistory(
+            sessionId,
+            {
+              messages: reconciledSession.messages,
+              backgroundAgentTasks: reconciledSession.backgroundAgentTasks,
+            },
+            { preserveLiveMessages: true },
+          )
         }
         break
       }
@@ -6448,7 +6711,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         // A new attempt only starts once the previous one committed or was
         // retried, so its task bar change is no longer undoable.
         if (msg.attemptStart) taskBarBeforeAttemptBySession.delete(sessionId)
-        if (msg.state === 'idle' || msg.state === 'compacting') flushPendingThinkingDelta(sessionId)
+        if (msg.state === 'idle' || msg.state === 'compacting' || msg.flushStream === true) flushPendingThinkingDelta(sessionId)
         update((session) => {
           const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
           const hasPendingStreamText =
@@ -6457,8 +6720,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // streaming one markdown reply. Keep that turn intact so we do not
           // split formatting markers (for example backticks/strong markers)
           // across separate bubbles.
-          const preserveStreamingTurn = hasPendingStreamText && msg.state !== 'idle' && msg.state !== 'compacting'
-          const shouldFlush = hasPendingStreamText && (msg.state === 'idle' || msg.state === 'compacting')
+          const preserveStreamingTurn =
+            hasPendingStreamText && msg.state !== 'idle' && msg.state !== 'compacting' && msg.flushStream !== true
+          const shouldFlush =
+            hasPendingStreamText && (msg.state === 'idle' || msg.state === 'compacting' || msg.flushStream === true)
           let nextMessages = session.messages
           if (shouldFlush) {
             nextMessages = appendAssistantTextMessage(nextMessages, pendingText, Date.now())
@@ -6495,7 +6760,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               : msg.verb && msg.verb !== 'Thinking'
                 ? msg.verb
                 : '',
-            ...(msg.state === 'idle' ? { activeThinkingId: null, awaitingStopIdle: false } : {}),
+            ...(msg.state === 'idle' ? { activeThinkingId: null, awaitingStopIdle: false } : msg.flushStream === true ? { activeThinkingId: null } : {}),
             ...(msg.state === 'idle' ? { apiRetry: null, streamingFallback: null } : {}),
             // Any new model activity makes the previous turn's prediction stale.
             ...(msg.state !== 'idle' && session.promptSuggestion ? { promptSuggestion: null } : {}),
@@ -6539,7 +6804,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             useSessionRuntimeStore.getState().setSelection(sessionId, {
               providerId: msg.providerId, modelId: msg.modelId,
               ...(msg.effortLevel && isModelReasoningEffort(msg.effortLevel) ? { effortLevel: msg.effortLevel } : {}),
-              ...(msg.providerId === OPENAI_OFFICIAL_PROVIDER_ID && msg.openAIFastMode !== undefined
+              // Fork feature — saved OpenAI-format providers carry the per-session
+              // Fast toggle too; the server broadcasts it for any saved provider.
+              ...(typeof msg.providerId === 'string' && msg.providerId.length > 0 && msg.openAIFastMode !== undefined
                 ? { openAIFastMode: msg.openAIFastMode } : {}),
             })
           }
@@ -6937,16 +7204,26 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         if (editedPath && !msg.isError) {
           useWorkspaceEditorStore.getState().notifyAgentFileEdit(sessionId, editedPath)
         }
+        // Upstream #2123: a tool result settles the question card; drop its
+        // draft so a second event cannot reopen the answered card.
+        set((state) => {
+          const nextDrafts = clearAskUserQuestionDraftsForToolUseIds(
+            state.askUserQuestionDrafts,
+            [msg.toolUseId, ...(msg.originalToolUseId ? [msg.originalToolUseId] : [])],
+          )
+          return nextDrafts ? { askUserQuestionDrafts: nextDrafts } : {}
+        })
         break
       }
 
       case 'permission_request':
         if (get().sessions[sessionId]?.awaitingStopIdle) break
+        if (get().sessions[sessionId]?.respondedPermissionRequestIds?.[msg.requestId]) break
         notifyDesktop({
           dedupeKey: `permission:${msg.requestId}`,
           cooldownScope: 'permission-prompt',
           requestAttention: true,
-          title: 'Claude Code Haha 需要你的确认',
+          title: 'cc-haha 需要你的确认',
           body: msg.displayName && msg.toolName
             ? `${msg.displayName} 请求使用 ${msg.toolName}，正在等待允许。`
             : msg.toolName
@@ -6965,6 +7242,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ...(msg.antigravityToolName ? { antigravityToolName: msg.antigravityToolName } : {}),
             ...(msg.subagentName ? { subagentName: msg.subagentName } : {}),
             ...(msg.supportsAllowAlways !== undefined ? { supportsAllowAlways: msg.supportsAllowAlways } : {}),
+            ...(msg.allowAlwaysLabel ? { allowAlwaysLabel: msg.allowAlwaysLabel } : {}),
           }
           const pendingPermissions = {
             ...getPendingPermissionRecord(s),
@@ -7020,10 +7298,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                     ...(msg.antigravityToolName ? { antigravityToolName: msg.antigravityToolName } : {}),
                     ...(msg.subagentName ? { subagentName: msg.subagentName } : {}),
                     ...(msg.supportsAllowAlways !== undefined ? { supportsAllowAlways: msg.supportsAllowAlways } : {}),
+                    ...(msg.allowAlwaysLabel ? { allowAlwaysLabel: msg.allowAlwaysLabel } : {}),
                     timestamp: Date.now(),
                   }],
           }
         })
+        if (msg.toolName === 'AskUserQuestion' && msg.toolUseId) {
+          const toolUseId = msg.toolUseId
+          set((state) => {
+            const nextDrafts = clearAskUserQuestionDraftSubmissionFlags(state.askUserQuestionDrafts, toolUseId)
+            return nextDrafts ? { askUserQuestionDrafts: nextDrafts } : {}
+          })
+        }
         break
 
       case 'computer_use_permission_request': {
@@ -7032,7 +7318,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           dedupeKey: `computer-use-permission:${msg.requestId}`,
           cooldownScope: 'permission-prompt',
           requestAttention: true,
-          title: 'Claude Code Haha 需要你的确认',
+          title: 'cc-haha 需要你的确认',
           body: msg.request.reason || '操作电脑正在等待允许。',
           target: { type: 'session', sessionId },
         })
@@ -7232,7 +7518,6 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const notification = marker
           ? buildAgentCompletionNotification(sessionId, finalMessages, text)
           : null
-        const hasRunningBackgroundAgents = hasRunningBackgroundTasks(session.backgroundAgentTasks)
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
         pendingGuidedMessageStash.delete(sessionId)
         set(state => ({
@@ -7257,7 +7542,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyMutationEpoch: (current.historyMutationEpoch ?? 0) + 1,
           })),
         }))
-        useTabStore.getState().updateTabStatus(sessionId, hasRunningBackgroundAgents ? 'running' : 'idle')
+        syncIdleTabStatus(sessionId, session.backgroundAgentTasks)
         if (notification) {
           void notifyDesktop({
             dedupeKey: notification.dedupeKey,
@@ -7266,6 +7551,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             body: notification.body,
             target: { type: 'session', sessionId },
           })
+        }
+        if (wasAgentRunning && !wasScheduledTaskTurn && !session.awaitingStopIdle && !isDelegatedIdlePending(session)) {
+          const completionOutput = findTurnCompletionOutputMessage(finalMessages)
+          const soundDedupeKey = notification?.dedupeKey ??
+            (completionOutput ? `agent-completion:${sessionId}:${completionOutput.id}` : null)
+          if (soundDedupeKey) {
+            void playCompletionSound({ dedupeKey: soundDedupeKey })
+          }
         }
         reconcileCompletedTranscriptHistory(
           get,
@@ -7288,6 +7581,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           text: msg.content.replace(/\s+/g, ' ').slice(0, 60),
         })
         flushPendingThinkingDelta(sessionId)
+        useSessionStore.getState().clearLocallyCreatedEmptySession?.(sessionId)
         update((session) => {
           const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
           // Another client's prompt reaches this one only as the CLI's attempt
@@ -7314,6 +7608,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             pendingBackgroundContinue: [],
             backgroundContinueNoticeId: undefined,
             messages: nextMessages,
+            confirmedEmptyHistory: false,
             // A consumed human guide belongs to the existing scheduled turn;
             // only a new ordinary turn restores ordinary reply notifications.
             scheduledTaskTurn: validScheduledTaskTrigger(msg.scheduledTask) ||
@@ -7387,6 +7682,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 return {
                   pendingPermissions,
                   pendingPermission: stashed,
+                  respondedPermissionRequestIds: deleteRespondedPermissionRequestId(
+                    current.respondedPermissionRequestIds,
+                    stashed.requestId,
+                  ),
                   chatState: 'permission_pending',
                   restoreIdleAfterPermissions,
                 }
@@ -7394,23 +7693,24 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               if (stashed.toolUseId) {
                 const toolUseId = stashed.toolUseId
                 set((state) => {
-                  let changed = false
-                  const nextDrafts = { ...state.askUserQuestionDrafts }
-                  for (const [draftSessionId, byTool] of Object.entries(nextDrafts)) {
-                    const draft = byTool[toolUseId]
-                    if (!draft || (!draft.submitted && !draft.handedOff)) continue
-                    const { submitted: _s, handedOff: _h, ...rest } = draft
-                    nextDrafts[draftSessionId] = { ...byTool, [toolUseId]: rest }
-                    changed = true
-                  }
-                  return changed ? { askUserQuestionDrafts: nextDrafts } : {}
+                  const nextDrafts = clearAskUserQuestionDraftSubmissionFlags(state.askUserQuestionDrafts, toolUseId)
+                  return nextDrafts ? { askUserQuestionDrafts: nextDrafts } : {}
                 })
               }
             }
             useUIStore?.getState().addToast({ type: 'error', message: msg.message })
             break
           }
-          if (msg.permissionRequestId) break
+          if (msg.permissionRequestId) {
+            const rejectedRequestId = msg.permissionRequestId
+            update((current) => ({
+              respondedPermissionRequestIds: deleteRespondedPermissionRequestId(
+                current.respondedPermissionRequestIds,
+                rejectedRequestId,
+              ),
+            }))
+            break
+          }
         }
         if (msg.code === 'RUNTIME_CONFIG_INVALID' || msg.code === 'CLI_RESTART_FAILED') {
           // Let a fresh server snapshot reconcile a rejected optimistic choice.
@@ -7572,7 +7872,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }
 
       case 'team_plan_updated':
-        if (msg.sessionId === sessionId) void useTeamPlanStore.getState().refresh(sessionId)
+        if (msg.sessionId === sessionId) void useTeamPlanStore.getState().refresh(sessionId, { force: true })
         break
 
       case 'team_created':
@@ -7595,13 +7895,19 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           teamLifecycleIdentity(msg.incarnationId, msg.createdAt),
         )
         break
-      case 'team_deleted':
+      case 'team_deleted': {
+        const leadSessionId = msg.leadSessionId ?? sessionId
         useTeamStore.getState().handleTeamDeleted(
           msg.teamName,
-          msg.leadSessionId ?? sessionId,
+          leadSessionId,
           teamLifecycleIdentity(msg.incarnationId, msg.createdAt),
         )
+        // Team directory deletion removes `plan.json` without emitting
+        // `team_plan_updated`; force-reconcile so any pre-delete in-flight
+        // refresh is superseded and the deleted plan drops.
+        void useTeamPlanStore.getState().refresh(leadSessionId, { force: true })
         break
+      }
       case 'task_update':
         break
       case 'prompt_suggestion': {
@@ -7617,6 +7923,11 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         break
       case 'browser_use_takeover':
         useBrowserUseStore.getState().applyTakeoverEvent(sessionId, msg.takeover)
+        break
+      case 'theme_state_updated':
+        void import('./customThemeStore').then(({ useCustomThemeStore }) => {
+          useCustomThemeStore.getState().applySnapshot(msg.snapshot)
+        })
         break
       case 'session_title_updated':
         useSessionStore.getState().updateSessionTitle(msg.sessionId, msg.title)
@@ -7749,6 +8060,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyPage: undefined,
             historyWindowed: false,
             historyHydrated: true,
+            confirmedEmptyHistory: true,
+            clearGeneration: (session?.clearGeneration ?? 0) + 1,
             historyError: null,
           }))
           clearPendingDelta(sessionId)
@@ -7758,6 +8071,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           clearPendingFileEdits(sessionId)
                 useCLITaskStore.getState().clearTasks(sessionId)
           useWorkflowStore.getState().clearSession(sessionId)
+          useTeamPlanStore.getState().clearSession?.(sessionId)
+          useTeamStore.getState().clearSessionState?.(sessionId, { closeCompanionTabs: true })
           useSessionStore.getState().updateSessionTitle(sessionId, 'New Session')
           useSessionStore.getState().updateSessionMessageCount(sessionId, 0)
           useTabStore.getState().updateTabTitle(sessionId, 'New Session')
@@ -8034,12 +8349,6 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
   })
 })
-
-function getDisplayAttachmentPreviewUrl(attachment: AttachmentRef | DisplayAttachmentRef): string | undefined {
-  return 'previewUrl' in attachment && typeof attachment.previewUrl === 'string'
-    ? attachment.previewUrl
-    : undefined
-}
 
 function stripPreviewUrlsFromAttachments(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
   if (!attachments) return undefined
@@ -9876,7 +10185,7 @@ function appendOptimisticQueuedUserMessage(
 ): UIMessage[] {
   const displayContent = message.displayContent.trim()
   const modelContent = message.content.trim()
-  const attachments = mapQueuedDisplayAttachments(message.displayAttachments)
+  const attachments = mapQueuedDisplayAttachments(message.displayAttachments ?? message.attachments)
   if (!displayContent && !attachments) return messages
 
   return [
@@ -9894,24 +10203,32 @@ function appendOptimisticQueuedUserMessage(
   ]
 }
 
-function mapQueuedDisplayAttachments(attachments?: AttachmentRef[]): UIAttachment[] | undefined {
+function mapQueuedDisplayAttachments(attachments?: DisplayAttachmentRef[]): UIAttachment[] | undefined {
   if (!attachments?.length) return undefined
-  return attachments.map((attachment) => ({
-    type: attachment.type,
-    name: attachment.name || attachment.path || attachment.mimeType || attachment.type,
-    path: attachment.path,
-    data: attachment.data,
-    mimeType: attachment.mimeType,
-    isDirectory: attachment.isDirectory,
-    lineStart: attachment.lineStart,
-    lineEnd: attachment.lineEnd,
-    diffSide: attachment.diffSide,
-    hunkId: attachment.hunkId,
-    note: attachment.note,
-    quote: attachment.quote,
-    referenceKind: attachment.referenceKind,
-    selectionNumber: attachment.selectionNumber,
-  }))
+  return attachments.map((attachment) => {
+    const previewUrl = attachment.previewUrl ?? (
+      attachment.type === 'image' && !attachment.data && attachment.path
+        ? getCachedDesktopImagePreview(attachment.path)
+        : undefined
+    )
+    return {
+      type: attachment.type,
+      name: attachment.name || attachment.path || attachment.mimeType || attachment.type,
+      path: attachment.path,
+      data: attachment.data,
+      ...(previewUrl ? { previewUrl } : {}),
+      mimeType: attachment.mimeType,
+      isDirectory: attachment.isDirectory,
+      lineStart: attachment.lineStart,
+      lineEnd: attachment.lineEnd,
+      diffSide: attachment.diffSide,
+      hunkId: attachment.hunkId,
+      note: attachment.note,
+      quote: attachment.quote,
+      referenceKind: attachment.referenceKind,
+      selectionNumber: attachment.selectionNumber,
+    }
+  })
 }
 
 function findCurrentTurnUserMessageIndex(

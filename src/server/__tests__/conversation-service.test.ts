@@ -1705,6 +1705,34 @@ describe('ConversationService', () => {
     }
   })
 
+  test('Fast mode reaches saved OpenAI-format providers through the local proxy only (fork feature)', async () => {
+    const providerService = new ProviderService()
+    const openaiProvider = await providerService.addProvider({
+      presetId: 'custom',
+      name: 'Responses relay',
+      apiKey: 'provider-key',
+      baseUrl: 'https://api.responses.example/v1',
+      apiFormat: 'openai_responses',
+      models: { main: 'gpt-6-astra', haiku: '', sonnet: '', opus: '' },
+    })
+    const anthropicProvider = await providerService.addProvider({
+      presetId: 'custom',
+      name: 'Anthropic relay',
+      apiKey: 'provider-key',
+      baseUrl: 'https://api.anthropic-relay.example',
+      apiFormat: 'anthropic',
+      models: { main: 'claude-sonnet-x', haiku: '', sonnet: '', opus: '' },
+    })
+    const service = new ConversationService() as any
+    const build = (providerId: string, openAIFastMode?: boolean) =>
+      service.buildChildEnv('/tmp', undefined, { providerId, openAIFastMode })
+    const fastEnv = (await build(openaiProvider.id, true)) as Record<string, string>
+    expect(fastEnv.CC_HAHA_OPENAI_FAST_MODE).toBe('1')
+    expect(fastEnv.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:3456/proxy/providers/${openaiProvider.id}`)
+    expect((await build(openaiProvider.id, false)).CC_HAHA_OPENAI_FAST_MODE).toBeUndefined()
+    expect((await build(anthropicProvider.id, true)).CC_HAHA_OPENAI_FAST_MODE).toBeUndefined()
+  })
+
   test('buildChildEnv injects isolated Grok Official runtime env for session-scoped selection', async () => {
     const service = new ConversationService() as any
     const env = (await service.buildChildEnv('/tmp', undefined, {
@@ -1828,17 +1856,29 @@ describe('ConversationService', () => {
     expect(env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING).toBe('1')
   })
 
-  test('uses bun entrypoint fallback on Windows dev mode', () => {
-    const service = new ConversationService() as any
-    const args = service.resolveCliArgs(['--print'])
+  test('uses bun entrypoint fallback with auto-mode features on Windows dev mode', () => {
+    const previousCliPath = process.env.CLAUDE_CLI_PATH
+    delete process.env.CLAUDE_CLI_PATH
+    try {
+      const service = new ConversationService() as any
+      const winArgs = service.resolveCliArgs(['--print'], 'win32')
+      expect(winArgs[0]).toBe(process.execPath)
+      expect(winArgs[1]).toBe('--feature=TRANSCRIPT_CLASSIFIER')
+      expect(winArgs[2]).toBe('--feature=POWERSHELL_AUTO_MODE')
+      expect(winArgs[3]).toBe('--preload')
+      expect(winArgs[4]).toContain('preload.ts')
+      expect(winArgs[5]).toContain(path.join('src', 'entrypoints', 'cli.tsx'))
+      expect(winArgs[6]).toBe('--print')
 
-    if (process.platform === 'win32') {
-      expect(args[0]).toBe(process.execPath)
-      expect(args[1]).toBe('--preload')
-      expect(args[2]).toContain('preload.ts')
-      expect(args[3]).toContain(path.join('src', 'entrypoints', 'cli.tsx'))
-    } else {
-      expect(args[0]).toContain(path.join('bin', 'claude-haha'))
+      const unixArgs = service.resolveCliArgs(['--print'], 'darwin')
+      expect(unixArgs[0]).toContain(path.join('bin', 'claude-haha'))
+      expect(unixArgs[1]).toBe('--print')
+    } finally {
+      if (previousCliPath === undefined) {
+        delete process.env.CLAUDE_CLI_PATH
+      } else {
+        process.env.CLAUDE_CLI_PATH = previousCliPath
+      }
     }
   })
 

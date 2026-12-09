@@ -257,7 +257,7 @@ describe('PluginConfigModal dynamic contract', () => {
     fireEvent.click(within(section).getByRole('button', { name: /fetch models|获取模型|拉取模型/i }))
     await waitFor(() => expect(mocks.fetchMediaGenModels).toHaveBeenCalledWith({ providerId: 'models', baseUrl: 'https://models.example/v1', apiFormat: 'openai_compatible', apiKey: { action: 'keep' } }))
 
-    const modelInputs = within(section).getAllByRole('combobox')
+    const modelInputs = within(section).getAllByRole('combobox').filter(input => input.tagName === 'INPUT')
     expect(modelInputs).toHaveLength(5)
     for (const input of modelInputs) {
       expect(input).toHaveValue('')
@@ -280,6 +280,42 @@ describe('PluginConfigModal dynamic contract', () => {
       { id: 'second', name: 'Provider second', enabled: true, apiFormat: 'openai_compatible', baseUrl: 'https://second.example/v1', models: {}, apiKey: { action: 'keep' } },
       { id: 'first', name: 'Provider first', enabled: true, apiFormat: 'openai_compatible', baseUrl: 'https://first.example/v1', models: { imageGeneration: 'img' }, apiKey: { action: 'keep' } },
     ])
+  })
+
+  it('defaults old providers to auto without rewriting absent fields on save', async () => {
+    mocks.getMediaGenConfig.mockResolvedValue({ schemaVersion: 3, providers: [provider('old')] })
+    renderModal()
+    const section = await screen.findByText('Provider old').then(input => input.closest('section')!)
+    expand(section)
+    expect(within(section).getByLabelText(/图片协议|image protocol/i)).toHaveValue('auto')
+    expect(within(section).getByLabelText(/图片返回格式|image response format/i)).toHaveValue('auto')
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mocks.saveMediaGenConfig).toHaveBeenCalledOnce())
+    const saved = mocks.saveMediaGenConfig.mock.calls[0]![0][0]
+    expect(saved).not.toHaveProperty('imageProtocol')
+    expect(saved).not.toHaveProperty('imageResponseFormat')
+    expect(saved.apiKey).toEqual({ action: 'keep' })
+  })
+
+  it('loads and saves image protocol and response format while keeping credentials and exact model IDs', async () => {
+    mocks.getMediaGenConfig.mockResolvedValue({ schemaVersion: 3, providers: [provider('protocol', {
+      imageProtocol: 'lupi', imageResponseFormat: 'url', models: { imageGeneration: 'gpt-image-2.6-sunburst 原生 4k' },
+    })] })
+    renderModal()
+    const section = await screen.findByText('Provider protocol').then(input => input.closest('section')!)
+    expand(section)
+    const protocol = within(section).getByLabelText(/图片协议|image protocol/i)
+    const format = within(section).getByLabelText(/图片返回格式|image response format/i)
+    expect(protocol).toHaveValue('lupi')
+    expect(format).toHaveValue('url')
+    fireEvent.change(protocol, { target: { value: 'openai' } })
+    fireEvent.change(format, { target: { value: 'b64_json' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mocks.saveMediaGenConfig).toHaveBeenCalledOnce())
+    expect(mocks.saveMediaGenConfig.mock.calls[0]![0][0]).toMatchObject({
+      imageProtocol: 'openai', imageResponseFormat: 'b64_json', apiKey: { action: 'keep' },
+      models: { imageGeneration: 'gpt-image-2.6-sunburst 原生 4k' },
+    })
   })
 
   it('keeps the modal open and reports the error when saving fails', async () => {

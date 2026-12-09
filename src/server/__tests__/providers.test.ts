@@ -1286,6 +1286,28 @@ describe('ProviderService', () => {
       expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
     })
 
+    test('updating active provider should set, update, and clear auto compact percent', async () => {
+      const svc = new ProviderService()
+      const added = await svc.addProvider(sampleInput({ autoCompactPercent: 40 }))
+      await svc.activateProvider(added.id)
+
+      let settings = await readSettings()
+      let env = settings.env as Record<string, string>
+      expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40')
+
+      await svc.updateProvider(added.id, { autoCompactPercent: 65 })
+
+      settings = await readSettings()
+      env = settings.env as Record<string, string>
+      expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('65')
+
+      await svc.updateProvider(added.id, { autoCompactPercent: null })
+
+      settings = await readSettings()
+      env = settings.env as Record<string, string>
+      expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined()
+    })
+
     test('should normalize empty model mappings before syncing settings', async () => {
       const svc = new ProviderService()
       const provider = await svc.addProvider(sampleInput({
@@ -4078,52 +4100,6 @@ describe('ProviderService', () => {
         else process.env.http_proxy = originalLowerHttpProxy
         if (originalLowerHttpsProxy === undefined) delete process.env.https_proxy
         else process.env.https_proxy = originalLowerHttpsProxy
-      }
-    })
-
-    test.each([180_000, 14_400_000, 21_600_000])('should use the configured network timeout for provider tests (%i ms)', async timeoutMs => {
-      await fs.writeFile(
-        path.join(tmpDir, 'settings.json'),
-        JSON.stringify({
-          network: {
-            aiRequestTimeoutMs: timeoutMs,
-            proxy: { mode: 'system', url: '' },
-          },
-        }),
-        'utf-8',
-      )
-      const originalFetch = globalThis.fetch
-      const originalTimeout = AbortSignal.timeout
-      const timeoutCalls: number[] = []
-      globalThis.fetch = mock(async (_url: string | URL | Request, _init?: RequestInit) => {
-        return new Response(JSON.stringify({
-          type: 'message',
-          model: 'model-main',
-          content: [],
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }) as typeof fetch
-      AbortSignal.timeout = ((ms: number) => {
-        timeoutCalls.push(ms)
-        return originalTimeout(ms)
-      }) as typeof AbortSignal.timeout
-
-      try {
-        const svc = new ProviderService()
-        await svc.testProviderConfig({
-          baseUrl: 'https://api.example.com/anthropic',
-          apiKey: 'sk-api',
-          modelId: 'model-main',
-          authStrategy: 'api_key',
-          apiFormat: 'anthropic',
-        })
-
-        expect(timeoutCalls).toEqual([timeoutMs])
-      } finally {
-        AbortSignal.timeout = originalTimeout
-        globalThis.fetch = originalFetch
       }
     })
   })

@@ -3,6 +3,7 @@ import type { PermissionMode } from './settings'
 import type { RuntimeSelection } from './runtime'
 import type { TeamMemberActivity, TeamMemberAutoRetry } from './team'
 import type { BrowserTakeoverState, BrowserUseActivityEvent } from '../api/browserUse'
+import type { ThemeStateSnapshot } from '../api/themes'
 
 // Source: src/server/ws/events.ts
 
@@ -54,11 +55,6 @@ export type AttachmentRef = {
   referenceKind?: 'chat-selection'
   quote?: string
   selectionNumber?: number
-}
-
-export type DisplayAttachmentRef = AttachmentRef & {
-  /** UI-only preview URL. Never send to the websocket/server/model payload. */
-  previewUrl?: string
 }
 
 export type PermissionUpdate =
@@ -160,6 +156,9 @@ export type ServerMessage =
       antigravityToolName?: string
       subagentName?: string
       supportsAllowAlways?: boolean
+      allowAlwaysLabel?: string
+      /** Server epoch milliseconds; null cancels a previously announced automatic-answer timer. */
+      autoAnswerDeadline?: number | null
     }
   | {
       type: 'computer_use_permission_request'
@@ -190,6 +189,8 @@ export type ServerMessage =
       taskId?: string
       /** Re-sent about once a second while a compaction summary streams; absent on the first `compacting` status. */
       compactProgress?: CompactProgress
+      /** Explicitly flush any open streaming text block into a settled assistant message. */
+      flushStream?: boolean
     }
   | {
       type: 'runtime_config_applied'
@@ -253,6 +254,7 @@ export type ServerMessage =
   | { type: 'prompt_suggestion'; suggestion: string }
   | { type: 'browser_use_activity'; activity: BrowserUseActivityEvent }
   | { type: 'browser_use_takeover'; takeover: BrowserTakeoverState }
+  | { type: 'theme_state_updated'; snapshot: ThemeStateSnapshot }
 
 export type CompactProgress = {
   /** Cumulative summary characters for the current compaction attempt; restarts from 0 on a CLI retry. */
@@ -519,6 +521,7 @@ export type UIMessage =
       antigravityToolName?: string
       subagentName?: string
       supportsAllowAlways?: boolean
+      allowAlwaysLabel?: string
       timestamp: number
     }
   | { id: string; type: 'error'; message: string; code: string; businessErrorCode?: string; transcriptMessageId?: string; timestamp: number }

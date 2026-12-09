@@ -5,9 +5,11 @@
   "type": "module",
   "packageManager": "bun@1.4.3",
   "bin": {
+    "cc-haha": "./bin/cc-haha",
     "claude-haha": "./bin/claude-haha"
   },
   "scripts": {
+    "cc-haha": "bun --no-env-file run ./bin/cc-haha",
     "claude-haha": "bun --no-env-file run ./bin/claude-haha",
     "start": "bun --no-env-file run ./bin/claude-haha",
     "perf:local-index": "bun run scripts/perf/local-index-benchmark.ts",

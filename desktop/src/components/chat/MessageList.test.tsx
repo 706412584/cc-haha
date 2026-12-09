@@ -40,9 +40,14 @@ import { useSettingsStore } from '../../stores/settingsStore'
 import { initializeChatAppearance, useChatAppearanceStore } from '../../stores/chatAppearanceStore'
 import { CHAT_APPEARANCE_STORAGE_KEY } from '../../lib/chatAppearance'
 import {
+  DEFAULT_ACTIVITY_DISPLAY_MODE,
+  useActivityDisplayModeStore,
+} from '../../stores/activityDisplayModeStore'
+import {
   DEFAULT_SELECTION_MENU_PLACEMENT,
   useSelectionMenuPlacementStore,
 } from '../../stores/selectionMenuPlacementStore'
+import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useSideChatStore } from '../../stores/sideChatStore'
 import { useTabStore } from '../../stores/tabStore'
@@ -344,6 +349,7 @@ describe('MessageList nested tool calls', () => {
     useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState() } })
     useTeamStore.getState().clearTeam()
     useSelectionMenuPlacementStore.setState({ placement: DEFAULT_SELECTION_MENU_PLACEMENT })
+    useActivityDisplayModeStore.setState({ mode: DEFAULT_ACTIVITY_DISPLAY_MODE })
     useWorkspaceChatContextStore.setState(useWorkspaceChatContextStore.getInitialState(), true)
     // The workspace panel store is a shared singleton; reset it so preview tabs opened by
     // one test (clicking a change-card row) don't dedupe/leak into the next test.
@@ -1894,6 +1900,57 @@ describe('MessageList nested tool calls', () => {
     })
   })
 
+  it('resolves root subagent AskUserQuestion cards from scoped tool_result originalToolUseId', () => {
+    const messages: UIMessage[] = [
+      {
+        id: 'agent-call',
+        type: 'tool_use',
+        toolName: 'Agent',
+        toolUseId: 'agent-1',
+        input: { prompt: 'Check options' },
+        timestamp: 1,
+      },
+      {
+        id: 'subagent-ask',
+        type: 'tool_use',
+        toolName: 'AskUserQuestion',
+        toolUseId: 'sub-ask-1',
+        input: {
+          questions: [{ question: 'Which target?', options: [{ label: 'Staging' }, { label: 'Prod' }] }],
+        },
+        timestamp: 2,
+      },
+      {
+        id: 'subagent-ask-result',
+        type: 'tool_result',
+        toolUseId: 'agent-1/sub-ask-1',
+        originalToolUseId: 'sub-ask-1',
+        parentToolUseId: 'agent-1',
+        content: {
+          questions: [{ question: 'Which target?', options: [{ label: 'Staging' }, { label: 'Prod' }] }],
+          answers: { 'Which target?': 'Staging' },
+        },
+        isError: false,
+        timestamp: 3,
+      },
+      {
+        id: 'later-user',
+        type: 'user_text',
+        content: 'Follow up',
+        timestamp: 4,
+      },
+    ]
+
+    const { toolResultMap, supersededAskUserQuestionIds } = buildRenderModel(messages, null)
+
+    expect(toolResultMap.get('sub-ask-1')).toMatchObject({
+      type: 'tool_result',
+      originalToolUseId: 'sub-ask-1',
+      content: { answers: { 'Which target?': 'Staging' } },
+    })
+    expect(supersededAskUserQuestionIds.has('sub-ask-1')).toBe(false)
+  })
+
   it('renders goal events as visible status cards', () => {
     useChatStore.setState({
       sessions: {
@@ -2938,6 +2995,77 @@ describe('MessageList nested tool calls', () => {
     expect(group.querySelector('.codex-shimmer-text')).toBeNull()
   })
 
+  it('plays a live run open onto its rows, and folds it once the turn goes idle', () => {
+    render(<MessageList sessionId={ACTIVE_TAB} />)
+
+    const store = useChatStore.getState()
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'content_start',
+        blockType: 'tool_use',
+        toolName: 'Bash',
+        toolUseId: 'bash-open-1',
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_use_complete',
+        toolName: 'Bash',
+        toolUseId: 'bash-open-1',
+        input: { command: 'git status --short' },
+      })
+    })
+
+    // The reader watches the work without a click: the call is on screen.
+    const group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(group.querySelector('[data-tool-use-id="bash-open-1"]')).not.toBeNull()
+
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, { type: 'status', state: 'idle' })
+    })
+
+    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('false')
+  })
+
+  it('keeps the turn status line under a tool group whose last call has resolved', () => {
+    render(<MessageList sessionId={ACTIVE_TAB} />)
+
+    const store = useChatStore.getState()
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'content_start',
+        blockType: 'tool_use',
+        toolName: 'Bash',
+        toolUseId: 'bash-gap-1',
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_use_complete',
+        toolName: 'Bash',
+        toolUseId: 'bash-gap-1',
+        input: { command: 'git status --short' },
+      })
+      store.handleServerMessage(ACTIVE_TAB, {
+        type: 'tool_result',
+        toolUseId: 'bash-gap-1',
+        content: '',
+        isError: false,
+      })
+    })
+
+    // The lull between one call resolving and the model's next output. The
+    // group has nothing live to shimmer, so this line is the only sign that
+    // the turn is still running.
+    const group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-running')).toBe('false')
+    expect(group.querySelector('[data-activity-live-label="true"]')).toBeNull()
+    expect(screen.getByTestId('turn-status-indicator')).toBeTruthy()
+
+    act(() => {
+      store.handleServerMessage(ACTIVE_TAB, { type: 'status', state: 'idle' })
+    })
+
+    expect(screen.queryByTestId('turn-status-indicator')).toBeNull()
+  })
+
   it('suppresses red error chrome and failed badges for self-recovered tool errors in a settled turn', () => {
     useChatStore.setState({
       sessions: {
@@ -3432,10 +3560,10 @@ describe('MessageList nested tool calls', () => {
 
     render(<MessageList />)
 
-    // Live activity runs default collapsed; open the run first, then opt into
-    // one row's detail and verify that choice survives the next server update.
+    // A live run plays open; opt into one row's detail and verify that choice
+    // survives the next server update.
     const group = screen.getByTestId('activity-group')
-    fireEvent.click(group.querySelector('[data-chat-disclosure="true"]')!)
+    expect(group.getAttribute('data-expanded')).toBe('true')
     expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(0)
     fireEvent.click(group.querySelector('[data-tool-use-id="bash-1"] [data-chat-disclosure="true"]')!)
     expect(group.querySelectorAll('[data-tool-call-details]')).toHaveLength(1)
@@ -3533,7 +3661,9 @@ describe('MessageList nested tool calls', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('bun test memory.test.ts')).toBeTruthy()
+      // The live run plays open, so the command is on its row as well as in
+      // the header.
+      expect(screen.getAllByText('bun test memory.test.ts').length).toBeGreaterThan(0)
     })
     expect(screen.queryByText('project-notes.md')).toBeNull()
   })
@@ -4233,6 +4363,58 @@ describe('MessageList nested tool calls', () => {
     } })
     expect(useWorkspaceChatContextStore.getState().referencesBySession[ACTIVE_TAB] ?? []).toEqual([])
     expect(window.getSelection()?.toString()).toBe('')
+  })
+
+  it('offers Ask in side chat for selected text in Antigravity ACP sessions', async () => {
+    useSessionStore.setState({
+      sessions: [{
+        id: ACTIVE_TAB,
+        title: 'Antigravity session',
+        createdAt: '2026-11-27T00:00:00.000Z',
+        modifiedAt: '2026-11-27T00:00:00.000Z',
+        messageCount: 1,
+        projectPath: '/repo',
+        projectRoot: '/repo',
+        workDir: '/repo',
+        workDirExists: true,
+        runtimeProviderId: 'antigravity-acp',
+        runtimeModelId: 'gemini-4-neon',
+      }],
+    })
+    useSessionRuntimeStore.getState().setSelection(ACTIVE_TAB, {
+      providerId: 'antigravity-acp',
+      modelId: 'gemini-4-neon',
+      effortLevel: 'high',
+    })
+    try {
+      useChatStore.setState({
+        sessions: {
+          [ACTIVE_TAB]: makeSessionState({
+            messages: [{
+              id: 'agy-assistant-side',
+              type: 'assistant_text',
+              content: 'Explain this Antigravity selection.',
+              timestamp: 1,
+            }],
+          }),
+        },
+      })
+      render(<MessageList />)
+      await selectMessageText(screen.getByText('Explain this Antigravity selection.'), 'Antigravity selection')
+      fireEvent.click(screen.getByRole('button', { name: 'Ask in side chat' }))
+      expect(openSideChat).toHaveBeenCalledWith(ACTIVE_TAB, {
+        reference: {
+          kind: 'chat-selection',
+          path: 'chat://assistant/agy-assistant-side',
+          name: 'Assistant message',
+          quote: 'Antigravity selection',
+          sourceRole: 'assistant',
+          messageId: 'agy-assistant-side',
+        },
+      })
+    } finally {
+      useSessionRuntimeStore.getState().clearSelection(ACTIVE_TAB)
+    }
   })
 
   it('adds selected user message text to the composer context', async () => {
@@ -5157,10 +5339,6 @@ describe('MessageList nested tool calls', () => {
     })
 
     const { container } = render(<MessageList />)
-    const disclosure = container.querySelector<HTMLButtonElement>('[data-testid="activity-group"] [data-chat-disclosure="true"]')
-    if (disclosure) {
-      fireEvent.click(disclosure)
-    }
     const scroller = container.querySelector('.overflow-y-auto') as HTMLDivElement
     let scrollTop = 552
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })
@@ -7238,6 +7416,67 @@ describe('MessageList nested tool calls', () => {
       type: 'success',
       message: 'Created forked conversation "Branched session".',
     })
+  })
+
+  it('offers and triggers transcript branching for completed Antigravity messages', async () => {
+    const branchSession = vi.fn().mockResolvedValue({
+      sessionId: 'branched-agy-session-1',
+      title: 'Branched Antigravity',
+      workDir: '/tmp/source-project',
+    })
+    const connectToSession = vi.fn()
+    useSessionStore.setState({
+      sessions: [{
+        id: ACTIVE_TAB,
+        title: 'Antigravity session',
+        createdAt: '2026-05-19T00:00:00.000Z',
+        modifiedAt: '2026-05-19T00:00:00.000Z',
+        messageCount: 2,
+        projectPath: '/tmp/source-project',
+        projectRoot: '/tmp/source-project',
+        workDir: '/tmp/source-project',
+        workDirExists: true,
+        runtimeProviderId: 'antigravity-acp',
+        runtimeModelId: 'gemini-3.8-pro',
+      }],
+      branchSession: branchSession as never,
+    })
+    useChatStore.setState({
+      connectToSession: connectToSession as never,
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          messages: [
+            {
+              id: 'agy-user-1',
+              transcriptMessageId: 'transcript-agy-user-1',
+              type: 'user_text',
+              content: 'First Antigravity turn',
+              timestamp: 1,
+            },
+            {
+              id: 'agy-assistant-1',
+              transcriptMessageId: 'transcript-agy-assistant-1',
+              type: 'assistant_text',
+              content: 'First Antigravity reply',
+              timestamp: 2,
+            },
+          ],
+        }),
+      },
+    })
+
+    render(<MessageList />)
+
+    const branchButtons = screen.getAllByRole('button', { name: 'Fork a new conversation' })
+    expect(branchButtons).toHaveLength(2)
+
+    fireEvent.click(branchButtons[1]!)
+
+    await waitFor(() => {
+      expect(branchSession).toHaveBeenCalledWith(ACTIVE_TAB, 'transcript-agy-assistant-1')
+    })
+    expect(connectToSession).toHaveBeenCalledWith('branched-agy-session-1')
+    expect(useTabStore.getState().activeTabId).toBe('branched-agy-session-1')
   })
 
   it('hides branch actions while the current session is still running', () => {
@@ -11748,5 +11987,124 @@ describe('MessageList edit and resend', () => {
       { type: 'image', name: 'shot.png', mimeType: 'image/png', data: 'data:image/png;base64,AAAA' },
     ])
     expect(options).toMatchObject({ displayContent: 'How do I stop it?' })
+  })
+
+  it('shows read-only per-turn file change cards for Antigravity ACP sessions without undo or conversation-rewind buttons', async () => {
+    useSessionStore.setState({
+      sessions: [{
+        id: ACTIVE_TAB,
+        title: 'Antigravity Session',
+        messageCount: 6,
+        createdAt: '',
+        modifiedAt: '',
+        projectPath: '/repo',
+        workDir: '/repo',
+        workDirExists: true,
+        runtimeProviderId: 'antigravity-acp',
+        runtimeModelId: 'gemini-3.8-pro',
+      }],
+    })
+    setup([
+      { id: 'user-1', type: 'user_text', content: 'Turn 1 edit', transcriptMessageId: 'user-1', timestamp: 1 },
+      { id: 'assistant-1', type: 'assistant_text', content: 'Edited app.ts', timestamp: 2 },
+      { id: 'user-2', type: 'user_text', content: 'Turn 2 question', transcriptMessageId: 'user-2', timestamp: 3 },
+      { id: 'assistant-2', type: 'assistant_text', content: 'Answered without edits', timestamp: 4 },
+      { id: 'user-3', type: 'user_text', content: 'Turn 3 edit', transcriptMessageId: 'user-3', timestamp: 5 },
+      { id: 'assistant-3', type: 'assistant_text', content: 'Created helper.ts', timestamp: 6 },
+    ], [
+      checkpoint('user-1', 0, 3, {
+        code: { available: true, filesChanged: ['/repo/src/app.ts'], insertions: 4, deletions: 1 },
+        workDir: '/repo',
+        restoreAvailable: false,
+      }),
+      checkpoint('user-2', 1, 3, {
+        code: { available: false, filesChanged: [], insertions: 0, deletions: 0 },
+        workDir: '/repo',
+        restoreAvailable: false,
+      }),
+      checkpoint('user-3', 2, 3, {
+        code: { available: true, filesChanged: ['/repo/src/helper.ts', '/repo/src/types.ts'], insertions: 12, deletions: 0 },
+        workDir: '/repo',
+        restoreAvailable: false,
+      }),
+    ])
+
+    render(<MessageList />)
+
+    await waitFor(() => expect(sessionsApi.getTurnCheckpoints).toHaveBeenCalledWith(ACTIVE_TAB, expect.anything()))
+    expect(await screen.findByText('1 files changed')).toBeTruthy()
+    expect(await screen.findByText('2 files changed')).toBeTruthy()
+    expect(screen.getByText('+4')).toBeTruthy()
+    expect(screen.getByText('-1')).toBeTruthy()
+    expect(screen.getByText('+12')).toBeTruthy()
+
+    // Read-only: no Undo button on change cards, no standalone Rewind conversation button on Turn 2, no Edit & resend.
+    expect(screen.queryByRole('button', { name: /Undo current turn/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Rewind to before this turn/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Roll back conversation/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit and resend' })).toBeNull()
+  })
+
+  it('expands live activity steps and active thinking immediately when switching to detailed mode in MessageList', () => {
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          chatState: 'tool_executing',
+          activeThinkingId: 'think-live-1',
+          messages: [
+            { id: 'user-1', type: 'user_text', content: 'Audit the settings', timestamp: 1_000 },
+            {
+              id: 'use-read-1',
+              type: 'tool_use',
+              toolUseId: 'tu-read-1',
+              toolName: 'Read',
+              input: { file_path: '/repo/desktop/src/pages/settings/ChatAppearanceSettings.tsx', offset: 1, limit: 60 },
+              timestamp: 1_200,
+            },
+            {
+              id: 'res-read-1',
+              type: 'tool_result',
+              toolUseId: 'tu-read-1',
+              content: 'line 1\nline 2',
+              isError: false,
+              timestamp: 1_400,
+            },
+            {
+              id: 'think-live-1',
+              type: 'thinking',
+              content: 'Reviewed settings structure.\nNow checking how ActivityGroup renders live steps.',
+              timestamp: 1_600,
+            },
+          ],
+        }),
+      },
+    })
+
+    const { container } = render(<MessageList />)
+
+    // Fork (FORK_CUSTOMIZATIONS §E): a live run defaults open in compact mode
+    // too — the user watches the work happen, not a folded line. Thinking
+    // blocks follow the same rule while active.
+    const group = screen.getByTestId('activity-group')
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(container.querySelector('[data-thinking-content="expanded"]')).not.toBeNull()
+
+    // Detailed mode adds the step progress and detailed row targets.
+    act(() => {
+      useActivityDisplayModeStore.getState().setMode('detailed')
+    })
+
+    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
+    expect(container.querySelector('[data-activity-step-progress]')?.textContent).toContain('1/2 steps')
+    expect(container.querySelector('[data-thinking-content="expanded"]')).not.toBeNull()
+    expect(screen.getByText('settings/ChatAppearanceSettings.tsx:1-60')).toBeTruthy()
+
+    // Switching back to compact keeps the live run open (fork semantics);
+    // the upstream fold-on-compact contract only applies once the run settles.
+    act(() => {
+      useActivityDisplayModeStore.getState().setMode('compact')
+    })
+
+    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
   })
 })

@@ -11,9 +11,10 @@ describe('private remote connection diagnostics', () => {
     const attemptId = 'a91642e1-6050-4e59-92c4-bf74b7e336a9'
     recordPublicAccessDiagnostic(event => events.push(event), {
       attemptId, stage: 'tunnel_registration', outcome: 'failed', reason: 'startup_timeout',
+      details: { proxyMode: 'follow_global' },
       error: Object.assign(new Error('request a:b failed'), { code: 'ECONNABORTED', syscall: 'connect' }),
     }, ['http://a:b@127.0.0.1:7890'])
-    expect(events[0]).toMatchObject({ attemptId, stage: 'tunnel_registration', outcome: 'failed', reason: 'startup_timeout', error: { code: 'ECONNABORTED', syscall: 'connect' } })
+    expect(events[0]).toMatchObject({ attemptId, stage: 'tunnel_registration', outcome: 'failed', reason: 'startup_timeout', details: { proxyMode: 'follow_global' }, error: { code: 'ECONNABORTED', syscall: 'connect' } })
     expect(JSON.stringify(events)).not.toContain('request a:b failed')
     recordPublicAccessDiagnostic(event => events.push(event), {
       attemptId, stage: 'proxy_connect', outcome: 'failed',

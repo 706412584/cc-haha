@@ -152,4 +152,32 @@ describe('proxy relay forwards User-Agent to upstream providers', () => {
       expect(headers?.get('x-claude-code-session-id')).toBeNull()
     },
   )
+
+  // Fork feature — $SESSION_ID derivation: a custom header carrying the
+  // placeholder is derived from the inbound conversation id at the proxy, on
+  // every protocol path. Without a conversation the literal stays.
+  test.each(['anthropic', 'openai_chat', 'openai_responses', 'gemini'] as const)(
+    'derives $SESSION_ID custom headers from the inbound conversation id on the %s path',
+    async (apiFormat) => {
+      const headers = await captureUpstreamHeaders({
+        'User-Agent': 'codex_cli_rs/0.174.0 (Windows 11; x86_64) xterm-256color',
+        'session-id': '$SESSION_ID',
+        'thread-id': '$SESSION_ID',
+        'x-codex-window-id': '$SESSION_ID:0',
+        'x-fixed-header': 'unchanged',
+        'x-claude-code-session-id': 'conversation-fixture-id',
+      }, apiFormat)
+      expect(headers?.get('session-id')).toBe('conversation-fixture-id')
+      expect(headers?.get('thread-id')).toBe('conversation-fixture-id')
+      expect(headers?.get('x-codex-window-id')).toBe('conversation-fixture-id:0')
+      expect(headers?.get('x-fixed-header')).toBe('unchanged')
+    },
+  )
+
+  test('leaves a $SESSION_ID literal when the request carries no conversation id', async () => {
+    const headers = await captureUpstreamHeaders({
+      'session-id': '$SESSION_ID',
+    })
+    expect(headers?.get('session-id')).toBe('$SESSION_ID')
+  })
 })

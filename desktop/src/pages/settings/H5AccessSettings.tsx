@@ -1,4 +1,8 @@
 import { PublicAccessSettings } from './PublicAccessSettings'
+import { h5AccessApi, type H5TunnelStatusView } from '../../api/h5Access'
+import { findCloudflareTunnelToken } from '../../lib/desktopHost/publicAccessConfiguration'
+import type { H5TunnelProvider } from '../../types/settings'
+import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { MobileAppInstall } from './MobileAppInstall'
 import { useState, useEffect, useMemo, useRef, useId, useCallback } from 'react'
 import QRCode from 'qrcode'
@@ -23,9 +27,6 @@ import { useUIStore } from '../../stores/uiStore'
 import { isBrowserSafePort } from '../../lib/browserSafePort'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getDesktopHost } from '@/lib/desktopHost'
-import { h5AccessApi, type H5TunnelStatusView } from '../../api/h5Access'
-import type { H5TunnelProvider } from '../../types/settings'
-import { findCloudflareTunnelToken } from '../../lib/desktopHost/publicAccessConfiguration'
 
 /**
  * The H5 access panel — current monolith implementation including tunnel controls.
@@ -193,7 +194,13 @@ export function H5AccessSettings() {
     stopH5Tunnel,
   } = useSettingsStore()
   const t = useTranslation()
-  const [connectionMethod, setConnectionMethod] = useState<'lan' | 'remote'>(() => getDesktopHost().kind === 'electron' ? 'remote' : 'lan')
+  const remoteServerMode = useServerConnectionStore((s) => s.activeMode === 'remote')
+  const [connectionMethod, setConnectionMethod] = useState<'lan' | 'remote'>(() => (
+    getDesktopHost().kind === 'electron' && !useServerConnectionStore.getState().activeMode.includes('remote')
+      ? 'remote'
+      : 'lan'
+  ))
+  const effectiveConnectionMethod = remoteServerMode ? 'lan' : connectionMethod
   const connectionMethodsId = useId()
   const connectionMethodsRef = useRef<HTMLDivElement>(null)
   const addToast = useUIStore((s) => s.addToast)
@@ -578,8 +585,7 @@ export function H5AccessSettings() {
                     className="shrink-0"
                     icon={<Copy size={14} strokeWidth={1.75} aria-hidden="true" />}
                     aria-label={t('settings.general.h5AccessCopyUrl')}
-                    onClick={() => void handleH5UrlCopy()}
-                  >
+                    onClick={() => void handleH5UrlCopy()}                  >
                     {t('settings.general.h5AccessCopy')}
                   </Button>
                 </div>
@@ -926,6 +932,11 @@ export function H5AccessSettings() {
         }} />
 
         <div id={connectionMethodsId} ref={connectionMethodsRef}>
+          {remoteServerMode ? (
+            <div className="mt-6 rounded-[var(--radius-md)] bg-[var(--color-warning-container)] px-3 py-2.5 text-xs leading-[1.5] text-[var(--color-on-warning-container)]">
+              {t('serverConnection.remoteH5TunnelNotice')}
+            </div>
+          ) : (
           <SettingsSection title={t('settings.general.h5DesktopSetupTitle')} description={t('settings.general.h5DesktopSetupHint')}>
             <SegmentedControl
               as="tablist"
@@ -941,9 +952,10 @@ export function H5AccessSettings() {
               {t(connectionMethod === 'lan' ? 'settings.general.h5ConnectionLocalHint' : 'settings.general.h5ConnectionRemoteHint')}
             </p>
           </SettingsSection>
+          )}
         </div>
 
-        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionLocal')} hidden={connectionMethod !== 'lan'}>
+        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionLocal')} hidden={effectiveConnectionMethod !== 'lan'}>
           <SettingsSection title={t('publicAccess.lanTitle')} description={t('publicAccess.lanHint')}>
             <SettingsGroup>
               <SettingsRow
@@ -1016,17 +1028,12 @@ export function H5AccessSettings() {
           </p>
           {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
         </div>
-
-        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={connectionMethod !== 'remote'}>
-          <PublicAccessSettings />
-          {h5TunnelSettings}
-          {h5BrowserAccessSettings}
-          {h5AdvancedSettings}
-          <p className="mt-3 px-0.5 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">
-            {t('settings.general.h5AccessSafetyNote')}
-          </p>
-          {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
-        </div>
+        {!remoteServerMode && (
+          <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={effectiveConnectionMethod !== 'remote'}>
+            <PublicAccessSettings />
+            {h5TunnelSettings}
+          </div>
+        )}
       </section>
 
       <ConfirmDialog

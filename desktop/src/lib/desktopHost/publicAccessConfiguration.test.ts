@@ -25,6 +25,13 @@ describe('Cloudflare public access configuration', () => {
     expect(isPublicAccessConfiguration({ ...config, mode: 'quick' })).toBe(false)
   })
 
+  it('accepts explicit H5 proxy strategies without changing the legacy default contract', () => {
+    const config = { mode: 'quick', customUrl: '', localPort: 17463 }
+    expect(isPublicAccessConfiguration(config)).toBe(true)
+    for (const proxyMode of ['follow_global', 'direct']) expect(isPublicAccessConfiguration({ ...config, proxyMode })).toBe(true)
+    for (const proxyMode of [null, '', 'system', 'manual', true, 1, {}, []]) expect(isPublicAccessConfiguration({ ...config, proxyMode })).toBe(false)
+  })
+
   it('bounds opaque tokens and permits retaining a saved token', () => {
     expect(isCloudflareTunnelToken('')).toBe(true)
     expect(isCloudflareTunnelToken(undefined)).toBe(true)

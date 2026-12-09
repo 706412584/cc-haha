@@ -357,7 +357,6 @@ describe('Electron application menu service', () => {
     const hideItem = template
       .flatMap(item => (item.submenu as MenuItemConstructorOptions[] | undefined) ?? [])
       .find(item => item.label === 'Hide Code Council')
-
     hideItem?.click?.({} as never, {} as never, {} as never)
     expect(window.setFullScreen).toHaveBeenCalledWith(false)
     expect(window.hide).not.toHaveBeenCalled()

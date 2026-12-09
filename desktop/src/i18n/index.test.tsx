@@ -140,6 +140,12 @@ describe('useTranslation', () => {
     expect(translate('zh', 'chat.providerTransitionBody', { count: 3 })).toContain('3')
   })
 
+  it('names the delegation backup file in every locale without relying on English fallback', () => {
+    for (const [name, locale] of Object.entries(locales)) {
+      expect(locale['delegation.stateReset'], name).toContain('{backup}')
+    }
+  })
+
   it('localizes pet validation and agent failures in every registered locale', () => {
     for (const locale of ['en', 'zh', 'zh-TW', 'jp', 'kr'] as const) {
       expect(translate(locale, 'settings.pets.createError.imageDimensions')).not.toBe(
@@ -249,5 +255,19 @@ describe('useTranslation', () => {
     expect(translate('zh-TW', 'settings.computerUse.enableRiskTitle')).toBe('開啟操作電腦？')
     expect(translate('zh-TW', 'settings.providers.antigravity.openComputerUseSettings')).toBe('前往操作電腦設定')
     expect(translate('zh-TW', 'settings.browserUse.divisionNotice')).toContain('操作電腦')
+  })
+
+  it('localizes sidebar conversation pinning labels in every registered locale', () => {
+    for (const locale of ['en', 'zh', 'zh-TW', 'jp', 'kr'] as const) {
+      for (const key of [
+        'sidebar.pinSession',
+        'sidebar.unpinSession',
+        'sidebar.pinnedSessions',
+        'sidebar.pinSessionFailed',
+        'sidebar.taskGroup.pinned',
+      ] as const) {
+        expect(translate(locale, key), `${locale} is missing ${key}`).not.toBe(key)
+      }
+    }
   })
 })

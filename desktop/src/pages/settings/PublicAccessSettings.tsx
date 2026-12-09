@@ -38,6 +38,7 @@ export function PublicAccessSettings() {
   }, [])
   const [server, setServer] = useState<PublicAccessServerStatus | null>(null)
   const [mode, setMode] = useState<'quick' | 'named'>('quick')
+  const [proxyMode, setProxyMode] = useState<'follow_global' | 'direct'>('follow_global')
   const [tunnelToken, setTunnelToken] = useState('')
   const [serviceCopied, setServiceCopied] = useState(false)
   const [localPort, setLocalPort] = useState(String(DEFAULT_PUBLIC_ACCESS_PORT))
@@ -65,6 +66,7 @@ export function PublicAccessSettings() {
           if (!initialized.current) {
             initialized.current = true
             setMode(next.mode)
+            setProxyMode(next.proxyMode ?? 'follow_global')
             setLocalPort(String(next.localPort ?? DEFAULT_PUBLIC_ACCESS_PORT))
           }
           updateStatus(next)
@@ -166,10 +168,12 @@ export function PublicAccessSettings() {
   const validToken = tokenDraft ? tokenDraft.status === 'found' : status?.tokenSet === true
   const validConfiguration = validPort && (mode === 'quick' || validToken)
   // A named tunnel's hostname comes from its Cloudflare route; keep any address saved by older versions.
-  const configuration = { mode, customUrl: mode === 'quick' ? '' : status?.customUrl ?? '', localPort: port }
+  const configuration = { mode, customUrl: mode === 'quick' ? '' : status?.customUrl ?? '', localPort: port,
+    ...(status?.proxyMode !== undefined || proxyMode === 'direct' ? { proxyMode } : {}) }
   // The saved settings file could not be loaded; it stays untouched until the user configures again.
   const savedSettingsInvalid = status?.state === 'unconfigured' && status.error === 'configuration'
   const configurationChanged = configuration.mode !== status?.mode || configuration.customUrl !== (status?.customUrl ?? '') ||
+    proxyMode !== (status?.proxyMode ?? 'follow_global') ||
     configuration.localPort !== (status?.localPort ?? DEFAULT_PUBLIC_ACCESS_PORT) || !!tunnelToken.trim() || savedSettingsInvalid
   const start = () => run(async (generation) => {
     if (!validConfiguration) return
@@ -178,6 +182,7 @@ export function PublicAccessSettings() {
       const saved = await bridge.configure({ ...configuration, ...(mode === 'named' && tokenDraft?.status === 'found' ? { tunnelToken: tokenDraft.token } : {}) })
       if (generation !== actionGeneration.current) return
       if (saved.mode !== configuration.mode || saved.customUrl !== configuration.customUrl ||
+          (saved.proxyMode ?? 'follow_global') !== proxyMode ||
           saved.localPort !== configuration.localPort || (mode === 'named' && !saved.tokenSet) ||
           (mode === 'named' && tokenDraft?.status === 'found' && saved.tunnelId !== tokenDraft.tunnelId)) {
         throw new Error('Public access configuration was not saved')
@@ -275,6 +280,17 @@ export function PublicAccessSettings() {
             })}>{t(serviceCopied ? 'publicAccess.serviceCopied' : 'publicAccess.copyService')}</Button>
           </SettingsRow>
         </>}
+        <SettingsRow title={t('publicAccess.tunnelNetwork')} description={t('publicAccess.tunnelNetworkHint')}>
+          <SegmentedControl
+            label={t('publicAccess.tunnelNetwork')}
+            value={proxyMode}
+            onChange={setProxyMode}
+            items={[
+              { value: 'follow_global', label: t('publicAccess.proxyFollowGlobal'), disabled: busy || running || !status },
+              { value: 'direct', label: t('publicAccess.proxyDirect'), disabled: busy || running || !status },
+            ]}
+          />
+        </SettingsRow>
         <SettingsBlock>
           <details className="text-xs text-[var(--color-text-secondary)]">
             <summary className="cursor-pointer">{t('publicAccess.portSettings')}</summary>

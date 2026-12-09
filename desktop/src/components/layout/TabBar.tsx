@@ -29,12 +29,16 @@ import { useDismissable } from '@/hooks/useDismissable'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { hasRunningBackgroundTasks } from '../../lib/backgroundTasks'
+import { useHorizontalTabScroll } from '../../hooks/useHorizontalTabScroll'
 import { useTeamRunningSessionIds } from '../../hooks/useTeamRunningSessionIds'
 import { collectAttentionIds, nextAttentionSessionId } from '../../lib/sessionAttention'
+import { getSessionWorkspaceLabel } from './sidebarTaskGroups'
+import { resolveProjectDisplayName, useProjectDisplayNameRevision } from '../../stores/projectDisplayNameStore'
 import { SessionAttentionMark } from './SessionAttentionMark'
 import { TabAttentionJump } from './TabAttentionJump'
 import { WindowControls, showWindowControls } from './WindowControls'
 import { OpenProjectMenu } from './OpenProjectMenu'
+import { detectPlatform } from '../../lib/workspace/shortcuts'
 import { AppWindow, Bot, Building2, CalendarClock, ChevronLeft, ChevronRight, Link, Network, PanelRight, Settings, SquareTerminal, Store, X, type LucideIcon } from 'lucide-react'
 import { WorkspaceLayoutControls } from './WorkspaceLayoutControls'
 import { ActionDialog } from '@/components/ui/ActionDialog'
@@ -120,6 +124,7 @@ type PendingCloseRequest = {
 }
 
 export function TabBar() {
+  useProjectDisplayNameRevision()
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const setActiveTab = useTabStore((s) => s.setActiveTab)
@@ -136,6 +141,27 @@ export function TabBar() {
     ),
   ))
   const antigravitySessionSet = useMemo(() => new Set(antigravitySessionIds), [antigravitySessionIds])
+  const sessionProjectMeta = useSessionStore(useShallow((state) =>
+    sessionTabIds.map((sessionId) => {
+      const session = state.sessions.find((candidate) => candidate.id === sessionId)
+      if (!session) return ''
+      const label = session.projectRoot || session.workDir
+        ? getSessionWorkspaceLabel(session, resolveProjectDisplayName)
+        : ''
+      const path = session.workDir || session.projectRoot || ''
+      return `${label}\u0000${path}`
+    }),
+  ))
+  const sessionProjectMetaById = useMemo(() => {
+    const map = new Map<string, { label: string; path: string }>()
+    sessionTabIds.forEach((sessionId, index) => {
+      const raw = sessionProjectMeta[index]
+      if (!raw) return
+      const [label = '', path = ''] = raw.split('\u0000')
+      if (label || path) map.set(sessionId, { label, path })
+    })
+    return map
+  }, [sessionProjectMeta, sessionTabIds])
   const activeChatSessionIds = useChatStore(useShallow((s) =>
     sessionTabIds.filter((sessionId) => {
       const sessionState = s.sessions[sessionId]
@@ -162,6 +188,12 @@ export function TabBar() {
   const isDraftHome = !activeTabId && !!newSessionDraft
   const requestDraftWorkspace = useUIStore((state) => state.requestDraftWorkspace)
   const activeView = useUIStore((state) => state.activeView)
+  const sidebarPosition = useUIStore((state) => state.sidebarPosition)
+  const sidebarOpen = useUIStore((state) => state.sidebarOpen)
+  const isRightSidebar = sidebarPosition === 'right'
+  const isMacDesktop = getDesktopHost().isDesktop && detectPlatform() === 'mac'
+  const reserveMacTrafficLights = isMacDesktop && isRightSidebar
+  const reserveWindowsCollapsedSpacer = showWindowControls && isRightSidebar && !sidebarOpen
   const activeSession = useSessionStore((state) =>
     activeTabId ? state.sessions.find((session) => session.id === activeTabId) : undefined,
   )
@@ -437,6 +469,20 @@ export function TabBar() {
     onDismiss: closeContextMenu,
   })
 
+  const markUserScrolled = useCallback(() => {
+    userScrolledRef.current = true
+  }, [])
+  const {
+    handleMiddleMouseDown,
+    shouldSuppressMiddleClick,
+  } = useHorizontalTabScroll(scrollRef, {
+    // Fork: sideways trackpad swipes stay native (the strip is overflow-x-auto
+    // with a hidden scrollbar); only vertical wheel motion is translated.
+    nativeHorizontalWheel: true,
+    onUserScroll: markUserScrolled,
+    onScrollApplied: updateScrollState,
+  })
+
   const scroll = (direction: 'left' | 'right') => {
     const el = scrollRef.current
     if (!el) return
@@ -445,17 +491,6 @@ export function TabBar() {
     // `realignActiveTab`), same as the wheel handler below.
     userScrolledRef.current = true
     el.scrollBy({ left: direction === 'left' ? -step : step, behavior: 'smooth' })
-  }
-
-  // Fork: the strip is `overflow-x-auto` with a hidden scrollbar, so a vertical
-  // wheel over it has to be translated into horizontal scroll by hand.
-  const handleTabWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    const el = scrollRef.current
-    if (!el || el.scrollWidth <= el.clientWidth) return
-    userScrolledRef.current = true
-    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
-    event.preventDefault()
-    el.scrollLeft += event.deltaY
   }
 
   const requestCloseTabs = useCallback((targetTabs: Tab[]) => {
@@ -581,6 +616,12 @@ export function TabBar() {
   }, [draggingSessionId])
 
   const handleTabMouseDown = (event: React.MouseEvent, index: number) => {
+    if (event.button === 1) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleMiddleMouseDown(event)
+      return
+    }
     if (event.button !== 0) return
     // Arm the suppression fresh for this gesture. handleTabClick is the only reader,
     // and it is only reachable from a tab's own onClick — so a drag that releases
@@ -649,6 +690,15 @@ export function TabBar() {
       */
       className="flex min-h-[52px] items-stretch border-b border-[var(--color-border)] bg-transparent select-none"
     >
+      {reserveMacTrafficLights && (
+        <div
+          data-testid="tab-bar-macos-traffic-light-spacer"
+          data-desktop-drag-region
+          aria-hidden="true"
+          className="min-h-[52px] flex-shrink-0"
+          style={{ width: 'calc(88px / var(--app-zoom, 1))' }}
+        />
+      )}
 
       <div data-testid="workspace-session-header" className="contents">
       {/* 两侧箭头保留槽位，避免到达边缘时标签栏宽度反复变化。 */}
@@ -665,19 +715,31 @@ export function TabBar() {
         data-testid="tab-bar-scroll-region"
         data-desktop-drag-region={isDesktopRuntime ? true : undefined}
         className="tab-strip-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-2.5 pr-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        onMouseDown={(event) => {
+          if (event.button !== 1) return
+          event.preventDefault()
+          handleMiddleMouseDown(event)
+        }}
         onDragOver={(e) => e.preventDefault()}
-        onWheel={handleTabWheel}
       >
         {tabs.map((tab, index) => {
           const displayTitle = tab.type === 'settings'
             ? t('settings.title')
             : tab.type === 'market' || tab.type === 'connectors' ? t('sidebar.extensions') : (tab.title || t('tabs.untitled'))
+          const projectMeta = isSessionTab(tab) ? sessionProjectMetaById.get(tab.sessionId) : undefined
+          const projectSummary = projectMeta
+            ? projectMeta.label && projectMeta.path && projectMeta.label !== projectMeta.path
+              ? `${projectMeta.label} · ${projectMeta.path}`
+              : (projectMeta.label || projectMeta.path)
+            : ''
+          const tabTooltip = projectSummary ? `${displayTitle}\n${projectSummary}` : displayTitle
           return (
             <TabItem
               key={tab.sessionId}
               ref={(node) => { tabRefs.current.set(tab.sessionId, node) }}
               tab={tab}
               displayTitle={displayTitle}
+              tooltip={tabTooltip}
               closeLabel={t('tabs.closeTab', { title: displayTitle })}
               isRunning={runningSessionIds.has(tab.sessionId)}
               needsAttention={attentionSet.has(tab.sessionId)}
@@ -691,6 +753,10 @@ export function TabBar() {
               attentionLabel={t('sidebar.sessionNeedsAttention')}
               onClick={() => handleTabClick(tab.sessionId)}
               onClose={() => handleClose(tab.sessionId)}
+              onMiddleClose={() => {
+                if (shouldSuppressMiddleClick()) return
+                handleClose(tab.sessionId)
+              }}
               onContextMenu={(e) => handleContextMenu(e, tab.sessionId)}
               onMouseDown={(event) => handleTabMouseDown(event, index)}
             />
@@ -752,6 +818,7 @@ export function TabBar() {
           <WorkspaceLayoutControls
             layout={workspaceLayout}
             bottomOpen={isTerminalPanelOpen}
+            workspaceSide={isRightSidebar ? 'left' : 'right'}
             leadingSlot={showActivityButton ? (
               <SessionActivityButton sessionId={activeTabId} size="sm" borderedWhenActive />
             ) : null}
@@ -766,6 +833,7 @@ export function TabBar() {
           <WorkspaceLayoutControls
             layout="hidden"
             bottomOpen={false}
+            workspaceSide={isRightSidebar ? 'left' : 'right'}
             onToggleFullscreen={() => requestDraftWorkspace('toggle-fullscreen', activeTabId, activeView)}
             onToggleBottom={() => requestDraftWorkspace('toggle-bottom', activeTabId, activeView)}
             onToggleWorkspace={() => requestDraftWorkspace('toggle-side', activeTabId, activeView)}
@@ -787,12 +855,20 @@ export function TabBar() {
           data-testid="tab-bar-drag-gutter"
           data-desktop-drag-region
           aria-hidden="true"
-          className={`min-h-[52px] flex-shrink-0 ${showWindowControls ? 'w-3' : 'w-4'}`}
+          className={`min-h-[52px] flex-shrink-0 ${showWindowControls && (!isRightSidebar || !sidebarOpen) ? 'w-3' : 'w-4'}`}
         />
       )}
 
       {rightScrollControl}
-      <WindowControls />
+      {!isRightSidebar && <WindowControls />}
+      {reserveWindowsCollapsedSpacer && (
+        <div
+          data-testid="tab-bar-window-controls-spacer"
+          data-desktop-drag-region
+          aria-hidden="true"
+          className="min-h-[52px] w-[66px] flex-shrink-0"
+        />
+      )}
       </div>
 
       {contextMenu && createPortal(
@@ -901,6 +977,7 @@ export function TabBar() {
 const TabItem = forwardRef<HTMLDivElement, {
   tab: Tab
   displayTitle: string
+  tooltip: string
   closeLabel: string
   isRunning: boolean
   needsAttention: boolean
@@ -914,9 +991,10 @@ const TabItem = forwardRef<HTMLDivElement, {
   attentionLabel: string
   onClick: () => void
   onClose: () => void
+  onMiddleClose: () => void
   onContextMenu: (e: React.MouseEvent) => void
   onMouseDown: (event: React.MouseEvent) => void
-}>(({ tab, displayTitle, closeLabel, isRunning, needsAttention, isAntigravity, antigravityLabel, isActive, isDragOver, isDragging, dragOffsetX, runningLabel, attentionLabel, onClick, onClose, onContextMenu, onMouseDown }, ref) => {
+}>(({ tab, displayTitle, tooltip, closeLabel, isRunning, needsAttention, isAntigravity, antigravityLabel, isActive, isDragOver, isDragging, dragOffsetX, runningLabel, attentionLabel, onClick, onClose, onMiddleClose, onContextMenu, onMouseDown }, ref) => {
   // Chat tabs carry no glyph at all; the dot only appears when there is
   // something to say. Everything else identifies its section with one.
   //
@@ -938,11 +1016,24 @@ const TabItem = forwardRef<HTMLDivElement, {
   return (
     <div
       ref={ref}
+      title={tooltip}
       data-dragging={isDragging ? 'true' : 'false'}
       data-active={isActive ? 'true' : 'false'}
       data-attention={needsAttention ? 'true' : 'false'}
       onClick={onClick}
       onMouseDown={onMouseDown}
+      onMouseUp={(event) => {
+        if (event.button === 1) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return
+        event.preventDefault()
+        event.stopPropagation()
+        onMiddleClose()
+      }}
       onContextMenu={onContextMenu}
       className={`
         ${SESSION_TAB_BASE} ${isActive || isDragging ? SESSION_TAB_ACTIVE : SESSION_TAB_IDLE} tab-strip-item

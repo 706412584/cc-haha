@@ -5670,6 +5670,92 @@ describe('WebSocket handler session isolation', () => {
     expect(setModel).not.toHaveBeenCalled()
   })
 
+  it('allows Theme DIY side chats to switch from Antigravity to CC-Haha models and execute /clear', async () => {
+    const sessionId = `side-theme-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    const sideEntry: sideChatRegistry.SideChat = {
+      sessionId,
+      parentSessionId: sideChatRegistry.THEME_DIY_PARENT_SENTINEL,
+      cliSessionId: 'theme-diy-cli-1',
+      resumePath: '',
+      resumeAt: '',
+      createdAt: new Date().toISOString(),
+      started: true,
+      closed: false,
+      launchInfo: {
+        filePath: '',
+        projectDir: '/tmp',
+        workDir: '/tmp',
+        transcriptMessageCount: 0,
+        customTitle: 'Theme DIY Studio',
+        runtimeProviderId: 'antigravity-acp',
+        runtimeModelId: 'gemini-4-neon',
+      },
+    }
+    const getSideChatSpy = spyOn(sideChatRegistry, 'getSideChat').mockImplementation(
+      (id) => (id === sessionId ? sideEntry : undefined),
+    )
+    const getLaunchInfoSpy = spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async () => sideEntry.launchInfo)
+    const hasSessionSpy = spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    const getRuntimeSpy = spyOn(conversationService, 'getSessionRuntimeSelection').mockImplementation(() => ({
+      providerId: sideEntry.launchInfo.runtimeProviderId ?? null,
+      modelId: sideEntry.launchInfo.runtimeModelId ?? 'claude-sonnet-4-6',
+    }))
+    const stopAndWait = spyOn(conversationService, 'stopSessionAndWait').mockResolvedValue()
+    try {
+      handleWebSocket.open(ws)
+
+      // 1. Switch started Antigravity Theme DIY session back to a CC-Haha model
+      handleWebSocket.message(ws, JSON.stringify({
+        type: 'set_runtime_config',
+        providerId: null,
+        modelId: 'claude-sonnet-4-6',
+      }))
+      for (let attempt = 0; attempt < 40 && !ws.sent.some(p => JSON.parse(p).type === 'runtime_config_applied'); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      const afterSwitch = ws.sent.map(payload => JSON.parse(payload))
+      expect(afterSwitch).toContainEqual(expect.objectContaining({
+        type: 'runtime_config_applied',
+        providerId: null,
+        modelId: 'claude-sonnet-4-6',
+      }))
+      expect(afterSwitch.some(msg => msg.type === 'error')).toBe(false)
+      expect(stopAndWait).toHaveBeenCalled()
+      expect(sideEntry.started).toBe(false)
+      expect(sideEntry.cliSessionId).not.toBe('theme-diy-cli-1')
+      expect(sideEntry.launchInfo.runtimeProviderId).toBeNull()
+      expect(sideEntry.launchInfo.runtimeModelId).toBe('claude-sonnet-4-6')
+
+      // 2. Run /clear on the Theme DIY session -> succeeds and resets ephemeral side chat state
+      const cliIdBeforeClear = sideEntry.cliSessionId
+      sideEntry.started = true
+      ws.sent.length = 0
+      handleWebSocket.message(ws, JSON.stringify({
+        type: 'user_message',
+        content: '/clear',
+      }))
+      for (let attempt = 0; attempt < 40 && !ws.sent.some(p => JSON.parse(p).subtype === 'session_cleared'); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      const afterClear = ws.sent.map(payload => JSON.parse(payload))
+      expect(afterClear).toContainEqual(expect.objectContaining({
+        type: 'system_notification',
+        subtype: 'session_cleared',
+      }))
+      expect(afterClear.some(msg => msg.type === 'error')).toBe(false)
+      expect(sideEntry.started).toBe(false)
+      expect(sideEntry.cliSessionId).not.toBe(cliIdBeforeClear)
+    } finally {
+      closeSessionConnection(sessionId)
+      getSideChatSpy.mockRestore()
+      getLaunchInfoSpy.mockRestore()
+      hasSessionSpy.mockRestore()
+      getRuntimeSpy.mockRestore()
+      stopAndWait.mockRestore()
+    }
+  })
+
   it('preserves OAuth Fast mode when ExitPlanMode only changes the model', async () => {
     const sessionId = `fast-plan-${crypto.randomUUID()}`
     const ws = makeClientSocket(sessionId)
@@ -5718,6 +5804,38 @@ describe('WebSocket handler session isolation', () => {
     expect(await getRuntimeSettings(sessionId)).toMatchObject({ providerId: 'deepseek', openAIFastMode: false })
     expect(ws.sent.map(payload => JSON.parse(payload)).find(message => message.type === 'runtime_config_applied')?.openAIFastMode).toBeUndefined()
     expect(sessionService.appendSessionMetadata).toHaveBeenCalledWith(sessionId, expect.objectContaining({ openAIFastMode: false }))
+  })
+
+  it('keeps the per-session Fast flag for a saved OpenAI-format provider (fork feature)', async () => {
+    spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({
+      activeId: 'qiandao',
+      providerOrder: ['qiandao'],
+      providers: [{
+        id: 'qiandao',
+        name: 'Test OpenAI Responses provider',
+        apiKey: 'test-openai-key',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiFormat: 'openai_responses',
+        models: { main: 'gpt-6-astra', haiku: 'gpt-6-astra', sonnet: 'gpt-6-astra', opus: 'gpt-6-astra' },
+      }],
+    } as any)
+    const sessionId = `fast-openai-format-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    spyOn(sessionService, 'getSessionLaunchInfo').mockResolvedValue({
+      filePath: '/tmp/fast-openai-format.jsonl', projectDir: '/tmp', workDir: '/tmp', transcriptMessageCount: 0,
+      customTitle: null, runtimeProviderId: 'qiandao', runtimeModelId: 'gpt-6-astra',
+    })
+    spyOn(sessionService, 'appendSessionMetadata').mockResolvedValue()
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'hasSession').mockReturnValue(false)
+    handleWebSocket.open(ws)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'set_runtime_config', providerId: 'qiandao', modelId: 'gpt-6-astra', openAIFastMode: true }))
+    for (let attempt = 0; attempt < 30 && !ws.sent.some(payload => JSON.parse(payload).type === 'runtime_config_applied'); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(await getRuntimeSettings(sessionId)).toMatchObject({ providerId: 'qiandao', openAIFastMode: true })
+    expect(ws.sent.map(payload => JSON.parse(payload)).find(message => message.type === 'runtime_config_applied')?.openAIFastMode).toBe(true)
+    expect(sessionService.appendSessionMetadata).toHaveBeenCalledWith(sessionId, expect.objectContaining({ openAIFastMode: true }))
   })
 
   it('preserves effort through a same-provider model-only plan approval and session restoration', async () => {
@@ -5937,6 +6055,252 @@ describe('WebSocket handler session isolation', () => {
       undefined,
       expect.objectContaining({ canSend: expect.any(Function) }),
     )
+  })
+
+  it('broadcasts permission_mode_changed after cross-provider plan approval with explicit setMode', async () => {
+    const sessionId = `plan-cross-explicit-mode-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+
+    let sessionRunning = true
+    const launchInfo: Record<string, unknown> = {
+      filePath: '/tmp/plan-session.jsonl',
+      projectDir: '/tmp',
+      workDir: '/tmp',
+      transcriptMessageCount: 1,
+      customTitle: null,
+      permissionMode: 'plan',
+      runtimeProviderId: 'deepseek',
+      runtimeModelId: 'deepseek-v4-pro',
+    }
+    spyOn(conversationService, 'hasSession').mockImplementation(() => sessionRunning)
+    spyOn(conversationService, 'getPendingPermissionToolName').mockReturnValue('ExitPlanMode')
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'getSessionPermissionMode').mockReturnValue('plan')
+    spyOn(conversationService, 'respondToPermission').mockReturnValue(true)
+    spyOn(conversationService, 'sendInterrupt').mockReturnValue(true)
+    spyOn(conversationService, 'stopSession').mockImplementation(() => {
+      sessionRunning = false
+    })
+    spyOn(conversationService, 'sendMessage').mockResolvedValue(true)
+    spyOn(conversationService, 'startSession').mockImplementation(async () => {
+      sessionRunning = true
+    })
+    spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async () => launchInfo as any)
+    spyOn(sessionService, 'appendSessionMetadata').mockImplementation(async (_id, metadata) => {
+      Object.assign(launchInfo, metadata)
+    })
+    spyOn(sessionService, 'getCustomTitle').mockResolvedValue(null)
+    spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+
+    const outputCallbacks = new Set<(msg: any) => void>()
+    spyOn(conversationService, 'onOutput').mockImplementation((_sid, callback) => {
+      outputCallbacks.add(callback)
+    })
+    spyOn(conversationService, 'removeOutputCallback').mockImplementation((_sid, callback) => {
+      outputCallbacks.delete(callback)
+    })
+
+    handleWebSocket.open(ws)
+    __markActiveTurnForTests(sessionId)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'permission_response',
+      requestId: 'perm-plan-bypass',
+      allowed: true,
+      permissionUpdates: [{ type: 'setMode', mode: 'bypassPermissions', destination: 'session' }],
+      runtimeOverride: {
+        providerId: null,
+        modelId: 'claude-sonnet-5',
+      },
+    }))
+    await flushMicrotasks(30)
+
+    // Even if the interrupted CLI exits without emitting a status broadcast,
+    // restartSessionWithRuntimeConfig must still sync the client's permission mode.
+    for (const callback of [...outputCallbacks]) {
+      callback({ type: 'result', subtype: 'success', is_error: false })
+    }
+    await flushMicrotasks(30)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await flushMicrotasks(30)
+
+    expect(conversationService.startSession).toHaveBeenCalledWith(
+      sessionId,
+      '/tmp',
+      expect.stringContaining(`/sdk/${sessionId}`),
+      expect.objectContaining({
+        providerId: null,
+        model: 'claude-sonnet-5',
+        permissionMode: 'bypassPermissions',
+      }),
+    )
+    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
+      type: 'permission_mode_changed',
+      mode: 'bypassPermissions',
+    })
+  })
+
+  it('captures pre-interrupt permission mode broadcast on plain cross-provider plan approval', async () => {
+    const sessionId = `plan-cross-restored-mode-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+
+    let sessionRunning = true
+    const launchInfo: Record<string, unknown> = {
+      filePath: '/tmp/plan-session.jsonl',
+      projectDir: '/tmp',
+      workDir: '/tmp',
+      transcriptMessageCount: 1,
+      customTitle: null,
+      permissionMode: 'plan',
+      runtimeProviderId: 'deepseek',
+      runtimeModelId: 'deepseek-v4-pro',
+    }
+    spyOn(conversationService, 'hasSession').mockImplementation(() => sessionRunning)
+    spyOn(conversationService, 'getPendingPermissionToolName').mockReturnValue('ExitPlanMode')
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'getSessionPermissionMode').mockReturnValue('plan')
+    spyOn(conversationService, 'recordSessionPermissionMode').mockReturnValue(true)
+    spyOn(conversationService, 'respondToPermission').mockReturnValue(true)
+    spyOn(conversationService, 'sendInterrupt').mockReturnValue(true)
+    spyOn(conversationService, 'stopSession').mockImplementation(() => {
+      sessionRunning = false
+    })
+    spyOn(conversationService, 'sendMessage').mockResolvedValue(true)
+    spyOn(conversationService, 'startSession').mockImplementation(async () => {
+      sessionRunning = true
+    })
+    spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async () => launchInfo as any)
+    spyOn(sessionService, 'appendSessionMetadata').mockImplementation(async (_id, metadata) => {
+      Object.assign(launchInfo, metadata)
+    })
+    spyOn(sessionService, 'getCustomTitle').mockResolvedValue(null)
+    spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+
+    const outputCallbacks = new Set<(msg: any) => void>()
+    spyOn(conversationService, 'onOutput').mockImplementation((_sid, callback) => {
+      outputCallbacks.add(callback)
+    })
+    spyOn(conversationService, 'removeOutputCallback').mockImplementation((_sid, callback) => {
+      outputCallbacks.delete(callback)
+    })
+
+    handleWebSocket.open(ws)
+    __markActiveTurnForTests(sessionId)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'permission_response',
+      requestId: 'perm-plan-plain-restore',
+      allowed: true,
+      runtimeOverride: {
+        providerId: null,
+        modelId: 'claude-sonnet-5',
+      },
+    }))
+    await flushMicrotasks(30)
+
+    // ExitPlanMode on the old CLI restores prePlanMode ('acceptEdits') while Stop
+    // is already active, then finishes with the interrupted result.
+    for (const callback of [...outputCallbacks]) {
+      callback({ type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits' })
+      callback({ type: 'result', subtype: 'success', is_error: false })
+    }
+    await flushMicrotasks(30)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await flushMicrotasks(30)
+
+    expect(conversationService.startSession).toHaveBeenCalledWith(
+      sessionId,
+      '/tmp',
+      expect.stringContaining(`/sdk/${sessionId}`),
+      expect.objectContaining({
+        providerId: null,
+        model: 'claude-sonnet-5',
+        permissionMode: 'acceptEdits',
+      }),
+    )
+    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
+      type: 'permission_mode_changed',
+      mode: 'acceptEdits',
+    })
+  })
+
+  it('exits plan mode to default when plain cross-provider plan approval is interrupted before broadcast', async () => {
+    const sessionId = `plan-cross-plain-fallback-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+
+    let sessionRunning = true
+    const launchInfo: Record<string, unknown> = {
+      filePath: '/tmp/plan-session.jsonl',
+      projectDir: '/tmp',
+      workDir: '/tmp',
+      transcriptMessageCount: 1,
+      customTitle: null,
+      permissionMode: 'plan',
+      runtimeProviderId: 'deepseek',
+      runtimeModelId: 'deepseek-v4-pro',
+    }
+    spyOn(conversationService, 'hasSession').mockImplementation(() => sessionRunning)
+    spyOn(conversationService, 'getPendingPermissionToolName').mockReturnValue('ExitPlanMode')
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'getSessionPermissionMode').mockReturnValue('plan')
+    spyOn(conversationService, 'respondToPermission').mockReturnValue(true)
+    spyOn(conversationService, 'sendInterrupt').mockReturnValue(true)
+    spyOn(conversationService, 'stopSession').mockImplementation(() => {
+      sessionRunning = false
+    })
+    spyOn(conversationService, 'sendMessage').mockResolvedValue(true)
+    spyOn(conversationService, 'startSession').mockImplementation(async () => {
+      sessionRunning = true
+    })
+    spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async () => launchInfo as any)
+    spyOn(sessionService, 'appendSessionMetadata').mockImplementation(async (_id, metadata) => {
+      Object.assign(launchInfo, metadata)
+    })
+    spyOn(sessionService, 'getCustomTitle').mockResolvedValue(null)
+    spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+
+    const outputCallbacks = new Set<(msg: any) => void>()
+    spyOn(conversationService, 'onOutput').mockImplementation((_sid, callback) => {
+      outputCallbacks.add(callback)
+    })
+    spyOn(conversationService, 'removeOutputCallback').mockImplementation((_sid, callback) => {
+      outputCallbacks.delete(callback)
+    })
+
+    handleWebSocket.open(ws)
+    __markActiveTurnForTests(sessionId)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'permission_response',
+      requestId: 'perm-plan-plain-fallback',
+      allowed: true,
+      runtimeOverride: {
+        providerId: null,
+        modelId: 'claude-sonnet-5',
+      },
+    }))
+    await flushMicrotasks(30)
+
+    // No permissionMode broadcast arrived before the interrupted result.
+    for (const callback of [...outputCallbacks]) {
+      callback({ type: 'result', subtype: 'success', is_error: false })
+    }
+    await flushMicrotasks(30)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await flushMicrotasks(30)
+
+    expect(launchInfo.permissionMode).toBe('default')
+    expect(conversationService.startSession).toHaveBeenCalledWith(
+      sessionId,
+      '/tmp',
+      expect.stringContaining(`/sdk/${sessionId}`),
+      expect.objectContaining({
+        providerId: null,
+        model: 'claude-sonnet-5',
+        permissionMode: 'default',
+      }),
+    )
+    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
+      type: 'permission_mode_changed',
+      mode: 'default',
+    })
   })
 
   it('switches the planning model in-process before denying ExitPlanMode on Keep planning', async () => {

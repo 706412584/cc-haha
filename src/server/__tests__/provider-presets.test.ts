@@ -396,8 +396,11 @@ describe('provider presets API', () => {
     expect(qiniuai?.modelContextWindows?.['deepseek/deepseek-v4-flash']).toBe(1000000)
     expect(qiniuai?.modelContextWindows?.['z-ai/glm-5.2']).toBe(1000000)
     expect(qiniuai?.modelContextWindows?.['moonshotai/kimi-k3']).toBe(262144)
-    // Code Council fork policy: the upstream tracking link is stripped from the preset.
+    // Code Council fork policy: the upstream tracking link is stripped from
+    // the preset; upstream retired Atlas Cloud, so it also carries a tombstone.
+    expect(atlascloud?.deprecated).toBe(true)
     expect(atlascloud?.apiKeyUrl).toBeUndefined()
+    expect(atlascloud?.promoText).toBeUndefined()
     expect(atlascloud?.featured).toBeUndefined()
     expect(custom?.promoText).toBeUndefined()
     expect(custom?.authStrategy).toBe('auth_token')

@@ -21,7 +21,7 @@ import {
 } from '../proxy/cloudAuth.js'
 import { isVertexEndpointUrl, normalizeGeminiModelName } from '../proxy/geminiEndpoint.js'
 import { DEFAULT_AZURE_OPENAI_API_VERSION, isAzureOpenaiEndpoint } from '../proxy/openaiEndpoint.js'
-import { applyUpstreamHeaders, parseCustomHeaderLines, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
+import { applyUpstreamHeaders, parseCustomHeaderLines, probeClientHeaders, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
 import type { ApiFormat, ProviderProxyConfig } from '../types/provider.js'
 
 export type FetchedModel = {
@@ -286,7 +286,7 @@ export async function fetchProviderModels(
       // headers the upstream builder produced. Credential-shaped names are in
       // the BLOCKED set, so a custom header can never shadow the credential.
       const headers = applyUpstreamHeaders<Record<string, string>>(
-        { ...requestHeaders },
+        { ...requestHeaders, ...probeClientHeaders() },
         resolveUpstreamHeaders(parseCustomHeaderLines(input.customHeaders)),
       )
       response = await fetch(endpoint, {

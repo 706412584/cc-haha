@@ -20,6 +20,8 @@ export const PROVIDER_PROXY_CONFIG_SCHEMA_VERSION = 9
 export const PROVIDER_ENV_OWNER_SCHEMA_VERSION = 10
 // Optional import-only scripts keep old providers unchanged and preserve template fields.
 export const PROVIDER_USAGE_SCRIPT_SCHEMA_VERSION = 11
+// Optional percentage-based auto-compact threshold (10..100) keeps older indexes valid.
+export const PROVIDER_AUTO_COMPACT_PERCENT_SCHEMA_VERSION = 12
 export const BUILT_IN_PROVIDER_IDS = [
   CLAUDE_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
@@ -89,6 +91,7 @@ export const Model1mSupportSchema = z.object({
 })
 
 export const AutoCompactWindowSchema = z.number().int().min(16000).max(10000000)
+export const AutoCompactPercentSchema = z.number().int().min(10).max(100)
 export const ModelContextWindowsSchema = z.record(
   z.string().min(1),
   z.number().int().min(16000).max(10000000),
@@ -186,6 +189,7 @@ export const SavedProviderSchema = z.object({
   models: ModelMappingSchema,
   model1mSupport: Model1mSupportSchema.optional(),
   autoCompactWindow: AutoCompactWindowSchema.optional(),
+  autoCompactPercent: AutoCompactPercentSchema.optional(),
   modelContextWindows: ModelContextWindowsSchema.optional(),
   modelMaxOutputTokens: ModelMaxOutputTokensSchema.optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
@@ -213,6 +217,16 @@ export const SavedProviderSchema = z.object({
    * variable, then the built-in default.
    */
   turnLimitTrimBytes: z.number().int().positive().optional(),
+  /**
+   * When true (the default), a turn that dies with the relay's
+   * `session_turn_limit_exceeded` 400 automatically submits a `/compact`
+   * turn so the conversation continues in place instead of stalling until
+   * the user compacts by hand. Relays that cap history size keep refusing
+   * even after the proxy's one trimmed retry, and a real /compact is the
+   * only way to shrink the persisted history. Set to false on a provider
+   * to keep the old behavior (surface the error, do nothing).
+   */
+  autoCompactOnTurnLimit: z.boolean().optional(),
   /**
    * Sticky compatibility marker: set to true when cc-haha observes this
    * provider rejecting Anthropic's `thinking` field via a 4xx like
@@ -283,6 +297,7 @@ export const CreateProviderSchema = z.object({
   models: ModelMappingSchema,
   model1mSupport: Model1mSupportSchema.optional(),
   autoCompactWindow: AutoCompactWindowSchema.optional(),
+  autoCompactPercent: AutoCompactPercentSchema.optional(),
   modelContextWindows: ModelContextWindowsSchema.optional(),
   modelMaxOutputTokens: ModelMaxOutputTokensSchema.optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
@@ -294,6 +309,7 @@ export const CreateProviderSchema = z.object({
   notes: z.string().optional(),
   customHeaders: z.string().optional(),
   turnLimitTrimBytes: z.number().int().positive().optional(),
+  autoCompactOnTurnLimit: z.boolean().optional(),
 })
 
 export const UpdateProviderSchema = z.object({
@@ -306,6 +322,7 @@ export const UpdateProviderSchema = z.object({
   models: ModelMappingSchema.optional(),
   model1mSupport: Model1mSupportSchema.nullable().optional(),
   autoCompactWindow: AutoCompactWindowSchema.nullable().optional(),
+  autoCompactPercent: AutoCompactPercentSchema.nullable().optional(),
   modelContextWindows: ModelContextWindowsSchema.nullable().optional(),
   modelMaxOutputTokens: ModelMaxOutputTokensSchema.nullable().optional(),
   toolSearchEnabled: ToolSearchEnabledSchema.optional(),
@@ -317,6 +334,7 @@ export const UpdateProviderSchema = z.object({
   notes: z.string().optional(),
   customHeaders: z.string().nullable().optional(),
   turnLimitTrimBytes: z.number().int().positive().nullable().optional(),
+  autoCompactOnTurnLimit: z.boolean().nullable().optional(),
 })
 
 export const TestProviderSchema = z.object({

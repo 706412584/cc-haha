@@ -4,6 +4,8 @@ import '@testing-library/jest-dom'
 
 import { DesktopSettings as Settings, Settings as SettingsRouter } from '../pages/Settings'
 import { useSettingsStore } from '../stores/settingsStore'
+import { useCompletionSoundStore } from '../stores/completionSoundStore'
+import { COMPLETION_SOUND_STORAGE_KEY } from '../lib/completionSound'
 import { useUIStore } from '../stores/uiStore'
 import { useUpdateStore } from '../stores/updateStore'
 import type { ProviderModelsResult, SavedProvider } from '../types/provider'
@@ -30,6 +32,9 @@ const desktopNotificationsMock = vi.hoisted(() => ({
   notifyDesktop: vi.fn(),
   requestDesktopNotificationPermission: vi.fn(),
   openDesktopNotificationSettings: vi.fn(),
+}))
+const completionSoundMock = vi.hoisted(() => ({
+  previewCompletionSound: vi.fn(),
 }))
 const clipboardMock = vi.hoisted(() => ({
   copyTextToClipboard: vi.fn(),
@@ -112,6 +117,13 @@ vi.mock('../lib/desktopNotifications', () => desktopNotificationsMock)
 vi.mock('../hooks/useMobileViewport', () => ({
   useMobileViewport: () => viewportMock.isMobile,
 }))
+vi.mock('../lib/completionSound', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/completionSound')>()
+  return {
+    ...actual,
+    previewCompletionSound: completionSoundMock.previewCompletionSound,
+  }
+})
 vi.mock('@/lib/clipboard', () => clipboardMock)
 vi.mock('@tauri-apps/api/core', () => tauriCoreMock)
 vi.mock('@tauri-apps/plugin-dialog', () => tauriDialogMock)
@@ -243,6 +255,10 @@ describe('Settings > General tab', () => {
     desktopNotificationsMock.notifyDesktop.mockResolvedValue(true)
     desktopNotificationsMock.requestDesktopNotificationPermission.mockResolvedValue('granted')
     desktopNotificationsMock.openDesktopNotificationSettings.mockResolvedValue(true)
+    completionSoundMock.previewCompletionSound.mockReset()
+    completionSoundMock.previewCompletionSound.mockResolvedValue(true)
+    localStorage.removeItem(COMPLETION_SOUND_STORAGE_KEY)
+    useCompletionSoundStore.setState({ enabled: false })
     clipboardMock.copyTextToClipboard.mockReset()
     clipboardMock.copyTextToClipboard.mockResolvedValue(true)
     tauriCoreMock.invoke.mockReset()
@@ -289,6 +305,7 @@ describe('Settings > General tab', () => {
       thinkingEnabled: true,
       workflowKeywordTriggerEnabled: true,
       agentTeamsEnabled: true,
+      agentTeamsDefaultForNewSessions: false,
       maxOutputTokensEscalationMode: 'auto',
       autoDreamEnabled: false,
       unifiedActivityPanelEnabled: false,
@@ -453,6 +470,7 @@ describe('Settings > General tab', () => {
       // the follow-the-system cases turn it back on.
       followSystemTheme: false,
       lightTheme: 'white',
+      sidebarPosition: 'left',
     })
     useUpdateStore.setState({
       status: 'idle',
@@ -644,6 +662,37 @@ describe('Settings > General tab', () => {
     fireEvent.click(followSwitch)
 
     expect(useUIStore.getState().followSystemTheme).toBe(true)
+  })
+
+  it('lets desktop users switch primary sidebar position between left and right and hides it on touch H5', () => {
+    render(<Settings />)
+
+    fireEvent.click(screen.getByText('General'))
+
+    const row = screen.getByTestId('sidebar-position-setting')
+    const leftOption = within(row).getByRole('radio', { name: 'Left' })
+    const rightOption = within(row).getByRole('radio', { name: 'Right' })
+    expect(leftOption).toHaveAttribute('aria-checked', 'true')
+    expect(rightOption).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(rightOption)
+    expect(useUIStore.getState().sidebarPosition).toBe('right')
+    expect(window.localStorage.getItem('cc-haha-sidebar-position')).toBe('right')
+    expect(rightOption).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(leftOption)
+    expect(useUIStore.getState().sidebarPosition).toBe('left')
+    expect(window.localStorage.getItem('cc-haha-sidebar-position')).toBe('left')
+
+    cleanup()
+    document.documentElement.setAttribute('data-touch-h5', 'true')
+    try {
+      render(<Settings />)
+      expect(screen.getByRole('heading', { name: 'General' })).toBeInTheDocument()
+      expect(screen.queryByTestId('sidebar-position-setting')).not.toBeInTheDocument()
+    } finally {
+      document.documentElement.removeAttribute('data-touch-h5')
+    }
   })
 
   it('splits the picker into one row per ground while following the system', () => {
@@ -1476,6 +1525,31 @@ describe('Settings > General tab', () => {
     expect(useSettingsStore.getState().setThinkingEnabled).toHaveBeenCalledWith(false)
   })
 
+  it('keeps the thinking auto-collapse switch that turns into "thinking expanded by default"', async () => {
+    // The v0.8.0 merge dropped this row while its store, persistence and
+    // translations stayed, so the setting could no longer be reached.
+    const updateUser = vi.spyOn(settingsApi, 'updateUser').mockResolvedValue({ ok: true })
+    useSettingsStore.setState({ thinkingAutoCollapse: true })
+
+    try {
+      render(<Settings />)
+
+      fireEvent.click(screen.getByText('General'))
+
+      const toggle = screen.getByRole('switch', { name: 'Auto-collapse thinking blocks' })
+      expect(toggle).toBeChecked()
+
+      await act(async () => {
+        fireEvent.click(toggle)
+      })
+      expect(toggle).not.toBeChecked()
+      expect(updateUser).toHaveBeenLastCalledWith({ thinkingAutoCollapse: false })
+      expect(useSettingsStore.getState().thinkingAutoCollapse).toBe(false)
+    } finally {
+      updateUser.mockRestore()
+    }
+  })
+
   it('sets the new-session effort through the current model capability profile', async () => {
     useSettingsStore.setState({
       currentModel: {
@@ -1597,6 +1671,51 @@ describe('Settings > General tab', () => {
         type: 'error',
         message: 'Failed to save Agent Teams settings. Please try again.',
       })
+    } finally {
+      updateUser.mockRestore()
+    }
+  })
+
+  it('confirms via AgentTeamsCostDialog before enabling default Agent Teams for new sessions and hides when disabled', async () => {
+    const updateUser = vi.spyOn(settingsApi, 'updateUser').mockResolvedValue({ ok: true })
+    try {
+      render(<Settings />)
+      fireEvent.click(screen.getByText('General'))
+
+      const defaultToggle = screen.getByRole('switch', { name: 'Default to Agent Teams in new sessions' })
+      expect(defaultToggle).not.toBeChecked()
+
+      // Turning ON opens AgentTeamsCostDialog; cancelling leaves it off without saving.
+      fireEvent.click(defaultToggle)
+      const dialog = screen.getByRole('dialog')
+      expect(dialog).toHaveTextContent('Uses a lot of tokens')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(defaultToggle).not.toBeChecked()
+      expect(updateUser).not.toHaveBeenCalled()
+
+      // Confirming saves true.
+      fireEvent.click(defaultToggle)
+      await act(async () => {
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn on anyway' }))
+      })
+      expect(defaultToggle).toBeChecked()
+      expect(updateUser).toHaveBeenLastCalledWith({ agentTeamsDefaultForNewSessions: true })
+      updateUser.mockClear()
+
+      // Turning OFF saves immediately with no confirmation dialog.
+      await act(async () => {
+        fireEvent.click(defaultToggle)
+      })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(defaultToggle).not.toBeChecked()
+      expect(updateUser).toHaveBeenLastCalledWith({ agentTeamsDefaultForNewSessions: false })
+
+      // Disabling Agent Teams hides the sub-setting row.
+      await act(async () => {
+        fireEvent.click(screen.getByRole('switch', { name: 'Enable Agent Teams' }))
+      })
+      expect(screen.queryByRole('switch', { name: 'Default to Agent Teams in new sessions' })).not.toBeInTheDocument()
     } finally {
       updateUser.mockRestore()
     }
@@ -1962,6 +2081,53 @@ describe('Settings > General tab', () => {
     })
 
     expect(desktopNotificationsMock.openDesktopNotificationSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('toggles task completion sound persistence and previews the chime via the Test button', () => {
+    render(<Settings />)
+
+    fireEvent.click(screen.getByText('General'))
+
+    const toggle = screen.getByRole('switch', { name: 'Task completion sound' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText('No sound will play when tasks finish.')).toBeInTheDocument()
+
+    const row = toggle.closest('.min-h-\\[52px\\]') as HTMLElement | null
+    expect(row).not.toBeNull()
+    const testButton = within(row!).getByRole('button', { name: 'Test' })
+
+    fireEvent.click(testButton)
+    expect(completionSoundMock.previewCompletionSound).toHaveBeenCalledTimes(1)
+    expect(toggle).not.toBeChecked()
+
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(localStorage.getItem(COMPLETION_SOUND_STORAGE_KEY)).toBe('1')
+    expect(screen.getByText(/Play a gentle chime when an agent finishes replying/)).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(localStorage.getItem(COMPLETION_SOUND_STORAGE_KEY)).toBe('0')
+  })
+
+  it('starts phone onboarding with Cloudflare and keeps LAN advanced fields out of the first step', async () => {
+    useSettingsStore.setState({ h5Access: { enabled: true, token: 'onboarding-fixture-token', tokenPreview: 'onboarding…token', allowedOrigins: [], publicBaseUrl: 'http://192.168.1.10:3456', fixedPort: null, disconnectGraceSeconds: 30, tunnelBaseUrl: null } })
+    useUIStore.setState({ activeSettingsTab: 'h5Access' })
+    render(<Settings />)
+    expect(screen.getByRole('tab', { name: 'Away from home' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
+    expect(screen.getByLabelText('Fixed port')).not.toBeVisible()
+    expect(await screen.findByAltText('H5 access QR code')).toBeVisible()
+    // Fork: the token preview renders in the settings page frame (outside
+    // the advanced <details>), so only assert its presence — the upstream
+    // collapsed-details visibility contract does not hold for the fork layout.
+    expect(screen.getByText('onboarding…token')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Advanced connection settings'))
+    expect(screen.getByLabelText('Fixed port')).toBeVisible()
+    fireEvent.click(screen.getByRole('tab', { name: 'Away from home' }))
+    expect(screen.getByLabelText('Fixed port')).not.toBeVisible()
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
+    expect(screen.getByLabelText('Fixed port')).toBeVisible()
   })
 
   it('moves H5 access out of General into its own Settings tab', () => {
@@ -2444,6 +2610,8 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     expect(within(section).getByLabelText('Current port')).toHaveValue('54064')
@@ -2479,6 +2647,8 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.change(within(section).getByLabelText('Access host / IP'), {
@@ -2591,6 +2761,8 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.change(within(section).getByLabelText('Access host / IP'), {

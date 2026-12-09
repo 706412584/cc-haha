@@ -385,12 +385,26 @@ describe('build-sidecars Windows x64 target mapping', () => {
     expect(extractWindowsX64BunTarget(readBuildScript())).toBe('bun-windows-x64-baseline')
   })
 
-  it('compiles the sidecar with the transcript classifier feature', () => {
-    expect(readBuildScript()).toContain("features: ['TRANSCRIPT_CLASSIFIER']")
+  it('compiles the sidecar with the transcript classifier and PowerShell auto mode features', () => {
+    expect(readBuildScript()).toContain(
+      "features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE']",
+    )
   })
 
-  it('starts the development CLI with the transcript classifier feature', () => {
-    expect(readCliLauncher()).toContain('--feature=TRANSCRIPT_CLASSIFIER')
+  it('refuses to compile when NODE_ENV=test would be inlined into the sidecar', () => {
+    // Bun build --compile inlines the build-time NODE_ENV. A test-env build
+    // ships a sidecar that skips session persistence and answers model calls
+    // from VCR fixtures (2026-11-30 c30dbbfa5 and 2026-12-04 0.9.11 bad
+    // packages). The guard must stay at module load, before any compile runs.
+    const source = readBuildScript()
+    expect(source).toContain("process.env.NODE_ENV === 'test'")
+    expect(source).toContain('Refusing to compile sidecars with NODE_ENV=test')
+  })
+
+  it('starts the development CLI with the transcript classifier and PowerShell auto mode features', () => {
+    const launcher = readCliLauncher()
+    expect(launcher).toContain('--feature=TRANSCRIPT_CLASSIFIER')
+    expect(launcher).toContain('--feature=POWERSHELL_AUTO_MODE')
   })
 
   it('keeps the restricted compiled LSP launcher in the sidecar entrypoint', () => {

@@ -8,15 +8,18 @@ vi.mock('./imageCompress', () => ({
 import { browserHost } from './desktopHost/browserHost'
 import {
   composerAttachmentToPayload,
+  clearDesktopImagePreviewCache,
   filesToComposerAttachments,
   getDataTransferFiles,
   isSupportedImageFile,
   pathToComposerAttachment,
   selectNativeImageAttachments,
+  withDesktopImagePreviews,
 } from './composerAttachments'
 
 describe('composer attachment payloads', () => {
   afterEach(() => {
+    clearDesktopImagePreviewCache()
     Reflect.deleteProperty(window, 'desktopHost')
     vi.unstubAllGlobals()
     vi.clearAllMocks()
@@ -63,9 +66,10 @@ describe('composer attachment payloads', () => {
       type: 'image',
       path: 'C:\\Users\\Ada Lovelace\\Pictures\\chart final.PNG',
       mimeType: 'image/png',
-      previewUrl: 'http://127.0.0.1:4567/api/filesystem/file?path=C%3A%5CUsers%5CAda%20Lovelace%5CPictures%5Cchart%20final.PNG',
+      // Upstream v0.9.4 contract: path-only attachments carry no previewUrl;
+      // the desktop host renders them via readDesktopImagePreview (data:) and
+      // the H5 route falls back to the filesystem URL at render time.
     })
-    expect(attachment.previewUrl).not.toContain('file://')
   })
 
   it('keeps non-image native paths as file chips without preview URLs', () => {
@@ -98,6 +102,7 @@ describe('composer attachment payloads', () => {
       isDesktop: true,
       files: {
         getPathForFile: file => nativePaths.get(file) ?? '',
+        readImagePreview: async () => null,
       },
     }
 
@@ -127,7 +132,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: file => paths.get(file) ?? '' },
+      files: { getPathForFile: file => paths.get(file) ?? '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
 
     const attachments = await filesToComposerAttachments([broken, good])
@@ -164,6 +169,7 @@ describe('composer attachment payloads', () => {
       isDesktop: true,
       files: {
         getPathForFile: file => nativePaths.get(file) ?? '',
+        readImagePreview: async () => null,
       },
     }
 
@@ -180,7 +186,6 @@ describe('composer attachment payloads', () => {
         name: 'notes.md',
         type: 'file',
         path: 'D:\\download\\notes.md',
-        previewUrl: undefined,
       }),
     ])
     expect(createObjectURL).toHaveBeenCalledOnce()
@@ -206,7 +211,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: () => '' },
+      files: { getPathForFile: () => '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
     const screenshot = new File(['png'], 'screenshot.png', { type: 'image/png' })
 
@@ -240,7 +245,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: () => '' },
+      files: { getPathForFile: () => '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
     const screenshot = new File(['png'], 'screenshot.png', { type: 'image/png' })
 
@@ -316,6 +321,77 @@ describe('composer attachment payloads', () => {
     expect(payload).not.toHaveProperty('previewUrl')
     expect(payload).not.toHaveProperty('sourceFile')
     expect(compressDataUrl).not.toHaveBeenCalled()
+  })
+
+  it('fills a desktop thumbnail for path-only images the server cannot serve', async () => {
+    // Regression: screenshot tools keep clipboard temp files under their own
+    // install dir, outside `$HOME`, so `/api/filesystem/file` answers 403 and the
+    // gallery silently degrades to a filename chip. The host thumbnail avoids it.
+    const readImagePreview = vi.fn(async (filePath: string) => (
+      filePath.endsWith('.png') ? 'data:image/png;base64,AAAA' : null
+    ))
+    window.desktopHost = {
+      ...browserHost,
+      kind: 'electron',
+      isDesktop: true,
+      files: { ...browserHost.files, readImagePreview },
+    }
+
+    const attachments = await withDesktopImagePreviews([
+      pathToComposerAttachment('E:\\Tool\\Temp\\shot.png'),
+      pathToComposerAttachment('E:\\Tool\\Temp\\notes.txt'),
+      {
+        ...pathToComposerAttachment('E:\\Tool\\Temp\\already.png'),
+        previewUrl: 'data:image/png;base64,KEEP',
+      },
+    ])
+
+    expect(attachments.map((attachment) => attachment.previewUrl)).toEqual([
+      'data:image/png;base64,AAAA',
+      undefined,
+      'data:image/png;base64,KEEP',
+    ])
+    expect(readImagePreview).toHaveBeenCalledTimes(1)
+    expect(readImagePreview).toHaveBeenCalledWith('E:\\Tool\\Temp\\shot.png')
+  })
+
+  it('keeps the attachment when the host cannot produce a thumbnail', async () => {
+    window.desktopHost = {
+      ...browserHost,
+      kind: 'electron',
+      isDesktop: true,
+      files: { ...browserHost.files, readImagePreview: async () => null },
+    }
+
+    const attachments = await withDesktopImagePreviews([
+      pathToComposerAttachment('E:\\Tool\\Temp\\broken.png'),
+    ])
+
+    expect(attachments[0]?.previewUrl).toBeUndefined()
+    expect(attachments[0]?.path).toBe('E:\\Tool\\Temp\\broken.png')
+  })
+
+  it('refreshes overwritten files and falls back to the cached thumbnail if a temp file is cleaned', async () => {
+    let currentPreview: string | null = 'data:image/png;base64,FIRST'
+    const readImagePreview = vi.fn(async () => currentPreview)
+    window.desktopHost = {
+      ...browserHost,
+      kind: 'electron',
+      isDesktop: true,
+      files: { ...browserHost.files, readImagePreview },
+    }
+
+    const first = await withDesktopImagePreviews([pathToComposerAttachment('E:\\Tool\\Temp\\clip.png')])
+    expect(first[0]?.previewUrl).toBe('data:image/png;base64,FIRST')
+
+    currentPreview = 'data:image/png;base64,OVERWRITTEN'
+    const second = await withDesktopImagePreviews([pathToComposerAttachment('E:\\Tool\\Temp\\clip.png')])
+    expect(second[0]?.previewUrl).toBe('data:image/png;base64,OVERWRITTEN')
+
+    // Screenshot tools often clean their clipboard temp file shortly after paste.
+    currentPreview = null
+    const afterCleanup = await withDesktopImagePreviews([pathToComposerAttachment('E:\\Tool\\Temp\\clip.png')])
+    expect(afterCleanup[0]?.previewUrl).toBe('data:image/png;base64,OVERWRITTEN')
   })
 
   it('keeps formats the server cannot inline as file attachments', () => {

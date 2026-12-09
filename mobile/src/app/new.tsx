@@ -2,6 +2,7 @@ import { clearParkedComposer, parkComposer, parkedComposer } from '../ui/chat/qu
 import { ChatComposer } from '../ui/ChatComposer'
 import { RunSheet } from '../ui/compose/RunSheet'
 import { runCapsule } from '../ui/compose/runLogic'
+import { useBrowserUse } from '../core/useBrowserUse'
 import { useComputerUse } from '../core/useComputerUse'
 import { isComputerUseReference } from '../core/computerUse'
 import { WherePage } from '../ui/newtask/WherePage'
@@ -51,7 +52,6 @@ import {
 import { Button, Callout, InlineError, Segmented, TextButton, goBack, useColors } from '../ui/kit'
 import { errorText } from '../ui/theme'
 import { TargetCard } from '../ui/newtask/TargetCard'
-import { toggleWorktree } from '../ui/newtask/whereModel'
 import { simulatedPhoneChrome } from '../ui/webChrome'
 
 const EXCLUDE_ANTIGRAVITY = [ANTIGRAVITY_PROVIDER_ID] as const
@@ -92,6 +92,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const standardRuntime = useRef<{ config: RuntimeConfig; name: string } | undefined>(undefined)
   const antigravityRuntime = useRef<{ config: RuntimeConfig; name: string } | undefined>(undefined)
   const [team, setTeam] = useState(parked?.team ?? false)
+  const [browserUse, setBrowserUse] = useState(parked?.browserUse ?? false)
   const [worktree, setWorktree] = useState(false)
   const [repo, setRepo] = useState<RepositoryContext | null>(null)
   const [branch, setBranch] = useState<string | null>(null)
@@ -99,12 +100,13 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const [busy, setBusy] = useState(false)
   const [whereOpen, setWhereOpen] = useState(false)
   const [runOpen, setRunOpen] = useState(false)
+  const browser = useBrowserUse(client)
   const computer = useComputerUse(client)
   const [creation] = useState(() => new FocusedRequests())
   // A directory passed from the home filter is an explicit choice, like picking one here.
   const submitted = useRef(false)
-  const leaving = useRef({ attachments, references, team })
-  useEffect(() => { leaving.current = { attachments, references, team } }, [attachments, references, team])
+  const leaving = useRef({ attachments, references, team, browserUse })
+  useEffect(() => { leaving.current = { attachments, references, team, browserUse } }, [attachments, references, team, browserUse])
   useEffect(() => {
     clearParkedComposer(draftKey)
     return () => { if (!submitted.current) parkComposer(draftKey, leaving.current) }
@@ -207,7 +209,10 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const isAntigravity = engine === 'antigravity' && antigravityInstalled
   const lean = !isAntigravity && profile === 'lean'
   const teamOn = team && !lean
-  const effectiveWorktree = !isAntigravity && worktree
+  const browserDisallowed = browser.available === false || (browser.available === true && !browser.enabled)
+  const browserOn = browserUse && !lean && !browserDisallowed
+  if (browserUse && browserDisallowed) setBrowserUse(false)
+  const effectiveWorktree = worktree
   const antigravityBlocked =
     isAntigravity &&
     (antigravity?.status === 'login_required' || antigravity?.status === 'error')
@@ -258,11 +263,6 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
       antigravityRuntime.current = chosen
       setRuntime(chosen)
       setReferences((previous) => previous.filter(isComputerUseReference))
-      if (worktree) {
-        const reset = toggleWorktree(repo, branch, false)
-        setBranch(reset.branch)
-        setWorktree(false)
-      }
       if (!ANTIGRAVITY_PERMISSION_MODES.includes(mode)) changeMode('default')
       if (antigravityNeedsDiscovery(antigravity, { includeError: true }))
         void refreshAntigravityStatus()
@@ -287,6 +287,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
     setProfile(value)
     if (value !== 'lean') return
     setTeam(false)
+    setBrowserUse(false)
     if (mode === 'plan') changeMode('default')
   }
   function changeContent(value: string) {
@@ -317,7 +318,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
         serializeComposer(content, isAntigravity ? [] : references),
         attachments,
         teamOn,
-        { antigravity: isAntigravity }
+        { antigravity: isAntigravity, browserUse: browserOn ? browser.preferredTarget : false }
       )
       validateMessageSize(message, client.host.auth)
       // Refresh at submission: a checkout may have changed while this draft was open.
@@ -470,7 +471,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
                       ? (antigravity.error || '无法读取 Antigravity 状态，请点击刷新重试。')
                       : antigravity.status === 'unchecked' || refreshingAntigravity
                         ? '正在检测电脑端 Antigravity 状态与可用模型…'
-                        : `Antigravity ${antigravityStatusLabel(antigravity)}${antigravity.tier?.name ? ` · ${antigravity.tier.name}` : ''}${antigravity.version ? ` · v${antigravity.version}` : ''}（不支持新开工作树）`}
+                        : `Antigravity ${antigravityStatusLabel(antigravity)}${antigravity.tier?.name ? ` · ${antigravity.tier.name}` : ''}${antigravity.version ? ` · v${antigravity.version}` : ''}`}
                 </Text>
                 <Button
                   title={refreshingAntigravity ? '刷新中' : '刷新'}
@@ -499,6 +500,9 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
           onAttachments={setAttachments}
           team={teamOn}
           onTeam={setTeam}
+          browser={browser}
+          browserUse={browserOn}
+          onBrowserUse={setBrowserUse}
           computer={computer}
           lean={lean}
           empty
@@ -559,7 +563,6 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
         hostName={host?.name}
         busy={busy}
         onRetry={() => setRepoEpoch((value) => value + 1)}
-        worktreeSupported={!isAntigravity}
       />
     </SafeAreaView>
   )

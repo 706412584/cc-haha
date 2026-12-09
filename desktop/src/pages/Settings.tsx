@@ -6,6 +6,7 @@ import {
   Bot,
   Box,
   ChartNoAxesColumn,
+  Cloud,
   Globe,
   HeartPulse,
   Info,
@@ -55,7 +56,8 @@ import { ProviderSettings } from './settings/ProviderSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
 import { H5AccessSettings } from './settings/H5AccessSettings'
 import { AboutSettings } from './settings/AboutSettings'
-
+import { ServerConnectionSettings } from './settings/ServerConnectionSettings'
+import { SERVER_CONNECTION_UI_ENABLED } from '../lib/serverModeState'
 export function Settings() {
   return getDesktopHost().isDesktop ? <DesktopSettings /> : <H5Settings />
 }
@@ -67,9 +69,10 @@ type SettingsNavEntry = {
   keywords: readonly string[]
 }
 
-const SETTINGS_NAV: SettingsNavEntry[] = [
+const ALL_SETTINGS_NAV: SettingsNavEntry[] = [
   { tab: 'providers', icon: Server, label: 'settings.tab.providers', keywords: ['model', 'api', 'key', 'provider', 'claude', 'openai', 'deepseek', 'proxy', '模型', '供应商', '接口'] },
-  { tab: 'general', icon: SlidersHorizontal, label: 'settings.tab.general', keywords: ['theme', 'appearance', 'language', 'zoom', 'font', 'proxy', 'notification', 'storage', '主题', '外观', '语言', '缩放', '代理', '通用'] },
+  { tab: 'serverConnection', icon: Cloud, label: 'settings.tab.serverConnection', keywords: ['server', 'cloud', 'remote', 'ubuntu', 'linux', 'docker', 'ssh', '服务端', '云端', '远程', '服务器'] },
+  { tab: 'general', icon: SlidersHorizontal, label: 'settings.tab.general', keywords: ['theme', 'appearance', 'sidebar', 'layout', 'language', 'zoom', 'font', 'proxy', 'notification', 'storage', 'file', 'link', 'open', '主题', '外观', '侧边栏', '布局', '语言', '缩放', '代理', '通用', '文件', '打开方式'] },
   { tab: 'voice', icon: Mic, label: 'settings.tab.voice', keywords: ['speech', 'microphone', 'asr', 'dictation', 'shortcut', 'vocabulary', '语音', '麦克风', '听写'] },
   { tab: 'h5Access', icon: QrCode, label: 'settings.tab.h5Access', keywords: ['phone', 'mobile', 'qr', 'remote', 'tunnel', 'h5', '手机', '远程', '扫码'] },
   { tab: 'adapters', icon: MessageSquare, label: 'settings.tab.adapters', keywords: ['im', 'wechat', 'feishu', 'lark', 'dingtalk', 'telegram', 'slack', 'discord', '微信', '飞书', '钉钉', '机器人'] },
@@ -90,6 +93,17 @@ const SETTINGS_NAV: SettingsNavEntry[] = [
   { tab: 'diagnostics', icon: HeartPulse, label: 'settings.tab.diagnostics', keywords: ['log', 'doctor', 'health', 'debug', 'repair', '诊断', '日志', '修复'] },
 ]
 
+const SETTINGS_NAV: SettingsNavEntry[] = ALL_SETTINGS_NAV.filter(
+  (entry) => SERVER_CONNECTION_UI_ENABLED || entry.tab !== 'serverConnection',
+)
+
+function resolveVisibleSettingsTab(tab: SettingsTab): SettingsTab {
+  if (!SERVER_CONNECTION_UI_ENABLED && tab === 'serverConnection') {
+    return 'providers'
+  }
+  return tab
+}
+
 /** Set apart below a rule, the way the reference rail ends. */
 const SETTINGS_NAV_ABOUT: SettingsNavEntry = {
   tab: 'about',
@@ -105,7 +119,8 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export function DesktopSettings() {
-  const activeTab = useUIStore((s) => s.activeSettingsTab)
+  const storedActiveTab = useUIStore((s) => s.activeSettingsTab)
+  const activeTab = resolveVisibleSettingsTab(storedActiveTab)
   const setActiveTab = useUIStore((s) => s.setActiveSettingsTab)
   const pendingSettingsTab = useUIStore((s) => s.pendingSettingsTab)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -114,8 +129,15 @@ export function DesktopSettings() {
   const t = useTranslation()
 
   useEffect(() => {
+    if (activeTab !== storedActiveTab) {
+      setActiveTab(activeTab)
+    }
+  }, [activeTab, storedActiveTab, setActiveTab])
+
+  useEffect(() => {
     if (!pendingSettingsTab) return
-    setActiveTab(pendingSettingsTab)
+    setActiveTab(resolveVisibleSettingsTab(pendingSettingsTab))
+    if (contentRef.current) contentRef.current.scrollTop = 0
     useUIStore.getState().setPendingSettingsTab(null)
   }, [pendingSettingsTab, setActiveTab])
 
@@ -264,6 +286,7 @@ export function DesktopSettings() {
         <div ref={contentRef} className={activeTab === 'trace' ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'v6c-main-canvas scrollbar-autohide flex-1 min-w-0 overflow-y-auto [scrollbar-gutter:stable]'}>
           {activeTab === 'trace' ? <TraceList /> : <div data-testid="settings-page-frame" className="mx-auto w-full max-w-[1120px] px-10 pt-9 pb-[72px]">
             {activeTab === 'providers' && <ProviderSettings />}
+            {SERVER_CONNECTION_UI_ENABLED && activeTab === 'serverConnection' && <ServerConnectionSettings />}
             {activeTab === 'activity' && <ActivitySettings />}
             {activeTab === 'general' && <GeneralSettings />}
             {activeTab === 'voice' && <VoiceInputSettings />}

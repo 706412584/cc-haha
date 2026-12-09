@@ -1,5 +1,5 @@
 import { forwardRef, useState, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
-import { AppWindow, Brain, ChevronDown, FolderInput, RotateCw } from 'lucide-react'
+import { AppWindow, Brain, ChevronDown, ExternalLink, FolderInput, FolderOpen, Palette, PanelLeft, PanelRight, RotateCw, Volume2 } from 'lucide-react'
 import {
   useSettingsStore,
   UI_ZOOM_DEFAULT,
@@ -36,11 +36,15 @@ import { isDarkThemeMode, isLightThemeMode, isMaxConcurrentSubagents } from '../
 import type { ThemeMode, NetworkProxyMode, WebSearchMode, AppMode, ChatSendBehavior, OutputStyleSource, ReasoningEffortLevel } from '../../types/settings'
 import type { Locale } from '../../i18n'
 import { useSessionStore } from '../../stores/sessionStore'
-import { useUIStore } from '../../stores/uiStore'
-import { useOpenTargetStore } from '../../stores/openTargetStore'
+import { useUIStore, type SidebarPosition } from '../../stores/uiStore'
+import { useCustomThemeStore } from '../../stores/customThemeStore'
+import { CustomThemeGallery } from '../../features/themeDiy/CustomThemeGallery'
+import { useOpenTargetStore, type FileLinkOpenMode } from '../../stores/openTargetStore'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { getDesktopNotificationPermission, notifyDesktop, getDesktopNotificationPlatform, openDesktopNotificationSettings, requestDesktopNotificationPermission, type DesktopNotificationPermission } from '../../lib/desktopNotifications'
+import { previewCompletionSound } from '../../lib/completionSound'
+import { useCompletionSoundStore } from '../../stores/completionSoundStore'
 import { isValidHttpProxyUrl, SETTINGS_CHECKBOX_INPUT_CLASS, SettingsCheckboxMark } from '../settings/shared'
 import { isTouchH5Document } from '../../lib/touchH5'
 import { MODEL_REASONING_EFFORTS } from '../../../../src/shared/modelReasoning'
@@ -50,6 +54,7 @@ import { DataMigrationSettings } from './DataMigrationSettings'
 import { TabBehaviorSettings } from './TabBehaviorSettings'
 import { LeanModeSettings } from './LeanModeSettings'
 import { CyberRiskInstructionSettings } from './CyberRiskInstructionSettings'
+import { LaunchAtLoginSettings } from './LaunchAtLoginSettings'
 import { PreventSleepSettings } from './PreventSleepSettings'
 import { IdlePowerSettings } from './IdlePowerSettings'
 import { UsageWidgetSettings } from './UsageWidgetSettings'
@@ -94,6 +99,8 @@ export function GeneralSettings() {
     setEffort,
     thinkingEnabled,
     setThinkingEnabled,
+    thinkingAutoCollapse,
+    setThinkingAutoCollapse,
     fastMode,
     setFastMode,
     workflowKeywordTriggerEnabled,
@@ -104,6 +111,8 @@ export function GeneralSettings() {
     setMaxOutputTokensEscalationMode,
     agentTeamsEnabled,
     setAgentTeamsEnabled,
+    agentTeamsDefaultForNewSessions,
+    setAgentTeamsDefaultForNewSessions,
     maxConcurrentSubagents,
     setMaxConcurrentSubagents,
     permissionMode,
@@ -160,6 +169,21 @@ export function GeneralSettings() {
   const lightTheme = useUIStore((s) => s.lightTheme)
   const darkTheme = useUIStore((s) => s.darkTheme)
   const setFollowSystemTheme = useUIStore((s) => s.setFollowSystemTheme)
+  const sidebarPosition = useUIStore((s) => s.sidebarPosition)
+  const setSidebarPosition = useUIStore((s) => s.setSidebarPosition)
+  const completionSoundEnabled = useCompletionSoundStore((s) => s.enabled)
+  const setCompletionSoundEnabled = useCompletionSoundStore((s) => s.setEnabled)
+  const customThemeState = useCustomThemeStore((s) => s.state)
+  const openThemeDiyStudio = useCustomThemeStore((s) => s.openStudio)
+  const selectCustomTheme = useCustomThemeStore((s) => s.selectCustomTheme)
+  const selectBuiltinTheme = useCustomThemeStore((s) => s.selectBuiltinTheme)
+  const loadCustomThemes = useCustomThemeStore((s) => s.loadThemes)
+  const customThemesLoaded = useCustomThemeStore((s) => s.loaded)
+  useEffect(() => {
+    if (!customThemesLoaded) {
+      void loadCustomThemes()
+    }
+  }, [customThemesLoaded, loadCustomThemes])
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const sessions = useSessionStore((s) => s.sessions)
   const t = useTranslation()
@@ -175,7 +199,8 @@ export function GeneralSettings() {
   const [promptSuggestionsSaving, setPromptSuggestionsSaving] = useState(false)
   const [autoDreamActionRunning, setAutoDreamActionRunning] = useState(false)
   const [agentTeamsSaving, setAgentTeamsSaving] = useState(false)
-  const [agentTeamsNoticeOpen, setAgentTeamsNoticeOpen] = useState(false)
+  const [agentTeamsDefaultSaving, setAgentTeamsDefaultSaving] = useState(false)
+  const [agentTeamsNoticeTarget, setAgentTeamsNoticeTarget] = useState<'enabled' | 'defaultForNewSessions' | null>(null)
   const [outputEscalationSaving, setOutputEscalationSaving] = useState(false)
   const [subagentLimitInput, setSubagentLimitInput] = useState(String(maxConcurrentSubagents ?? ''))
   const [subagentLimitSaving, setSubagentLimitSaving] = useState(false)
@@ -211,6 +236,8 @@ export function GeneralSettings() {
   const ensureOpenTargets = useOpenTargetStore((s) => s.ensureTargets)
   const editorTargetId = useOpenTargetStore((s) => s.editorTargetId)
   const setEditorTargetId = useOpenTargetStore((s) => s.setEditorTargetId)
+  const fileLinkOpenMode = useOpenTargetStore((s) => s.fileLinkOpenMode)
+  const setFileLinkOpenMode = useOpenTargetStore((s) => s.setFileLinkOpenMode)
   const detectedEditors = useMemo(
     () => openTargets.filter((target) => target.kind === 'ide'),
     [openTargets],
@@ -422,6 +449,34 @@ export function GeneralSettings() {
       description: t('settings.general.chatSendBehaviorModifierDescription'),
     },
   ]
+
+  const FILE_LINK_OPEN_MODE_ITEMS: Array<{
+    value: FileLinkOpenMode
+    label: string
+    description: string
+    icon: ReactNode
+  }> = [
+    {
+      value: 'workspace',
+      label: t('settings.general.fileLinkOpenModeWorkspace'),
+      description: t('settings.general.fileLinkOpenModeWorkspaceDescription'),
+      icon: <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      value: 'system',
+      label: t('settings.general.fileLinkOpenModeSystem'),
+      description: t('settings.general.fileLinkOpenModeSystemDescription'),
+      icon: <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />,
+    },
+    {
+      value: 'fileManager',
+      label: t('settings.general.fileLinkOpenModeFileManager'),
+      description: t('settings.general.fileLinkOpenModeFileManagerDescription'),
+      icon: <FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />,
+    },
+  ]
+  const selectedFileLinkOpenMode =
+    FILE_LINK_OPEN_MODE_ITEMS.find((item) => item.value === fileLinkOpenMode) ?? FILE_LINK_OPEN_MODE_ITEMS[0]!
 
   const effortLabels: Record<ReasoningEffortLevel, string> = {
     low: t('settings.general.effort.low'),
@@ -714,6 +769,18 @@ export function GeneralSettings() {
     }
   }
 
+  const handleAgentTeamsDefaultChange = async (enabled: boolean) => {
+    if (agentTeamsDefaultSaving) return
+    setAgentTeamsDefaultSaving(true)
+    try {
+      await setAgentTeamsDefaultForNewSessions(enabled)
+    } catch {
+      addToast({ type: 'error', message: t('settings.general.agentTeamsSaveFailed') })
+    } finally {
+      setAgentTeamsDefaultSaving(false)
+    }
+  }
+
   const handleOutputEscalationChange = async (mode: typeof maxOutputTokensEscalationMode) => {
     if (outputEscalationSaving || mode === maxOutputTokensEscalationMode) return
     setOutputEscalationSaving(true)
@@ -950,7 +1017,21 @@ export function GeneralSettings() {
 
       {/* Theme palettes, drawn as cards; following the system
           splits them into the ground each OS mode returns to. */}
-      <SettingsSection title={t('settings.general.appearanceTitle')} description={t('settings.general.appearanceDescription')}>
+      <SettingsSection
+        title={t('settings.general.appearanceTitle')}
+        description={t('settings.general.appearanceDescription')}
+        action={
+          <Button
+            size="sm"
+            variant="tonal-outline"
+            data-testid="open-theme-diy-button"
+            icon={<Palette className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            onClick={() => void openThemeDiyStudio()}
+          >
+            {t('themeDiy.entryButton')}
+          </Button>
+        }
+      >
         <SettingsGroup>
           <SettingsBlock className="px-4 py-4">
             {followSystemTheme ? (
@@ -965,11 +1046,19 @@ export function GeneralSettings() {
                         key={value}
                         theme={value}
                         label={label}
-                        selected={lightTheme === value}
-                        onSelect={() => void setTheme(value)}
+                        selected={lightTheme === value && !customThemeState.lightCustomThemeId}
+                        onSelect={() => {
+                          void selectBuiltinTheme(value)
+                          void setTheme(value)
+                        }}
                       />
                     ))}
                   </div>
+                  <CustomThemeGallery
+                    groundFilter="light"
+                    selectedThemeId={customThemeState.lightCustomThemeId}
+                    onSelect={(themeId) => void selectCustomTheme(themeId, 'light')}
+                  />
                 </div>
                 <div>
                   <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">
@@ -981,24 +1070,41 @@ export function GeneralSettings() {
                         key={value}
                         theme={value}
                         label={label}
-                        selected={darkTheme === value}
-                        onSelect={() => void setTheme(value)}
+                        selected={darkTheme === value && !customThemeState.darkCustomThemeId}
+                        onSelect={() => {
+                          void selectBuiltinTheme(value)
+                          void setTheme(value)
+                        }}
                       />
                     ))}
                   </div>
+                  <CustomThemeGallery
+                    groundFilter="dark"
+                    selectedThemeId={customThemeState.darkCustomThemeId}
+                    onSelect={(themeId) => void selectCustomTheme(themeId, 'dark')}
+                  />
                 </div>
               </div>
             ) : (
-              <div className={`grid grid-cols-2 gap-3.5 ${THEME_GRID_WIDTH}`}>
-                {THEMES.map(({ value, label }) => (
-                  <ThemeCard
-                    key={value}
-                    theme={value}
-                    label={label}
-                    selected={theme === value}
-                    onSelect={() => void setTheme(value)}
-                  />
-                ))}
+              <div>
+                <div className={`grid grid-cols-2 gap-3.5 ${THEME_GRID_WIDTH}`}>
+                  {THEMES.map(({ value, label }) => (
+                    <ThemeCard
+                      key={value}
+                      theme={value}
+                      label={label}
+                      selected={theme === value && !customThemeState.activeCustomThemeId}
+                      onSelect={() => {
+                        void selectBuiltinTheme(value)
+                        void setTheme(value)
+                      }}
+                    />
+                  ))}
+                </div>
+                <CustomThemeGallery
+                  selectedThemeId={customThemeState.activeCustomThemeId}
+                  onSelect={(themeId) => void selectCustomTheme(themeId, 'active')}
+                />
               </div>
             )}
           </SettingsBlock>
@@ -1006,8 +1112,37 @@ export function GeneralSettings() {
             title={t('settings.general.appearance.followSystem')}
             description={t('settings.general.appearance.followSystemHint')}
             checked={followSystemTheme}
-            onChange={setFollowSystemTheme}
+            onChange={(checked) => {
+              setFollowSystemTheme(checked)
+              useCustomThemeStore.getState().syncAppliedOverlay()
+            }}
           />
+          {!isTouchH5Document() && (
+            <SettingsRow
+              title={t('settings.general.appearance.sidebarPosition')}
+              description={t('settings.general.appearance.sidebarPositionHint')}
+              data-testid="sidebar-position-setting"
+            >
+              <SegmentedControl<SidebarPosition>
+                label={t('settings.general.appearance.sidebarPosition')}
+                size="sm"
+                value={sidebarPosition}
+                onChange={setSidebarPosition}
+                items={[
+                  {
+                    value: 'left',
+                    label: t('settings.general.appearance.sidebarPositionLeft'),
+                    icon: <PanelLeft size={13} strokeWidth={1.75} aria-hidden="true" />,
+                  },
+                  {
+                    value: 'right',
+                    label: t('settings.general.appearance.sidebarPositionRight'),
+                    icon: <PanelRight size={13} strokeWidth={1.75} aria-hidden="true" />,
+                  },
+                ]}
+              />
+            </SettingsRow>
+          )}
         </SettingsGroup>
       </SettingsSection>
 
@@ -1126,6 +1261,14 @@ export function GeneralSettings() {
             checked={thinkingEnabled}
             onChange={(enabled) => void setThinkingEnabled(enabled)}
           />
+          {/* Off keeps a finished thought open: the "thinking expanded by
+              default" switch. The v0.8.0 merge dropped this row while the
+              store, persistence and translations stayed. */}
+          <SettingsSwitchRow
+            title={t('settings.general.thinkingAutoCollapse')}
+            checked={thinkingAutoCollapse}
+            onChange={(enabled) => void setThinkingAutoCollapse(enabled)}
+          />
           <SettingsSwitchRow
             title={t('settings.general.fastModeTitle')}
             description={t('settings.general.fastModeDescription')}
@@ -1202,6 +1345,27 @@ export function GeneralSettings() {
               />
             </SettingsRow>
           )}
+          {!isTouchH5Document() && (
+            <SettingsRow
+              title={t('settings.general.fileLinkOpenModeTitle')}
+              description={t('settings.general.fileLinkOpenModeDescription')}
+            >
+              <Dropdown<FileLinkOpenMode>
+                items={FILE_LINK_OPEN_MODE_ITEMS}
+                value={fileLinkOpenMode}
+                onChange={setFileLinkOpenMode}
+                width={300}
+                maxHeight={320}
+                align="right"
+                label={t('settings.general.fileLinkOpenModeTitle')}
+                trigger={
+                  <PickerButton aria-label={t('settings.general.fileLinkOpenModeTitle')}>
+                    {selectedFileLinkOpenMode.label}
+                  </PickerButton>
+                }
+              />
+            </SettingsRow>
+          )}
           <LeanModeSettings />
           <CyberRiskInstructionSettings />
           <SettingsSwitchRow
@@ -1223,11 +1387,26 @@ export function GeneralSettings() {
             checked={agentTeamsEnabled}
             onChange={(enabled) => {
               // Turning it on costs tokens and time: explain before saving.
-              if (enabled) setAgentTeamsNoticeOpen(true)
+              if (enabled) setAgentTeamsNoticeTarget('enabled')
               else void handleAgentTeamsChange(false)
             }}
             disabled={agentTeamsSaving}
           />
+          {agentTeamsEnabled && (
+            <SettingsSwitchRow
+              title={t('settings.general.agentTeamsDefaultForNewSessions')}
+              description={agentTeamsDefaultForNewSessions
+                ? t('settings.general.agentTeamsDefaultForNewSessionsHintOn')
+                : t('settings.general.agentTeamsDefaultForNewSessionsHintOff')}
+              checked={agentTeamsDefaultForNewSessions}
+              onChange={(enabled) => {
+                // Defaulting every new session to Agent Teams multiplies token usage: confirm first.
+                if (enabled) setAgentTeamsNoticeTarget('defaultForNewSessions')
+                else void handleAgentTeamsDefaultChange(false)
+              }}
+              disabled={agentTeamsSaving || agentTeamsDefaultSaving}
+            />
+          )}
           <SettingsRow
             title={t('settings.general.maxOutputTokensEscalationTitle')}
             description={t('settings.general.maxOutputTokensEscalationDescription')}
@@ -1354,10 +1533,30 @@ export function GeneralSettings() {
               )}
             </SettingsRow>
           )}
+          <SettingsSwitchRow
+            title={t('settings.general.completionSoundEnabled')}
+            description={completionSoundEnabled
+              ? t('settings.general.completionSoundHintOn')
+              : t('settings.general.completionSoundHintOff')}
+            checked={completionSoundEnabled}
+            onChange={setCompletionSoundEnabled}
+            action={(
+              <Button
+                size="sm"
+                variant="secondary"
+                className="whitespace-nowrap"
+                icon={<Volume2 size={14} strokeWidth={1.75} aria-hidden="true" />}
+                onClick={() => void previewCompletionSound()}
+              >
+                {t('settings.general.completionSoundTest')}
+              </Button>
+            )}
+          />
         </SettingsGroup>
       </SettingsSection>
 
       <UsageWidgetSettings />
+      <LaunchAtLoginSettings />
       <PreventSleepSettings />
       <IdlePowerSettings />
 
@@ -1857,11 +2056,16 @@ export function GeneralSettings() {
       )}
 
       <AgentTeamsCostDialog
-        open={agentTeamsNoticeOpen}
-        onClose={() => setAgentTeamsNoticeOpen(false)}
+        open={agentTeamsNoticeTarget !== null}
+        onClose={() => setAgentTeamsNoticeTarget(null)}
         onConfirm={() => {
-          setAgentTeamsNoticeOpen(false)
-          void handleAgentTeamsChange(true)
+          const target = agentTeamsNoticeTarget
+          setAgentTeamsNoticeTarget(null)
+          if (target === 'enabled') {
+            void handleAgentTeamsChange(true)
+          } else if (target === 'defaultForNewSessions') {
+            void handleAgentTeamsDefaultChange(true)
+          }
         }}
       />
 

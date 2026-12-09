@@ -10,8 +10,11 @@ import { useProviderCompatStore, PROVIDER_COMPAT_WARN_THRESHOLD } from '../../st
 import { useSettingsStore } from '../../stores/settingsStore'
 import { MAGPIE_BANNER_DISMISSED_KEY, useMagpieStore } from '../../stores/magpieStore'
 import { BUNDLED_PROVIDER_PRESETS } from '../../config/providerPresets'
+import { CLAUDE_CODE_IDENTITY_HEADERS } from '../../../../src/shared/clientIdentityTemplates'
+import { CLAUDE_CODE_COMPAT_VERSION } from '../../../../src/constants/claudeCodeCompatibility'
 import type { SavedProvider } from '../../types/provider'
 import { ProviderSettings } from './ProviderSettings'
+import { translate } from '../../i18n'
 
 vi.mock('../../components/settings/ClaudeOfficialLogin', () => ({ ClaudeOfficialLogin: () => null }))
 vi.mock('../../components/settings/ChatGPTOfficialLogin', () => ({ ChatGPTOfficialLogin: () => null }))
@@ -157,7 +160,7 @@ describe('image generation protocol settings', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'AruHub' }))
     expect(dialog.getByRole('combobox', { name: 'Image API protocol' })).toHaveValue('xai_images')
     expect(dialog.getByRole('textbox', { name: /Image model/ })).toHaveValue('grok-image-fixture')
-    fireEvent.click(dialog.getByRole('button', { name: 'Atlas Cloud' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Modelflare' }))
     expect(dialog.getByRole('switch', { name: 'Enable image generation' })).not.toBeChecked()
     fireEvent.click(dialog.getByRole('switch', { name: 'Enable image generation' }))
     expect(dialog.getByRole('combobox', { name: 'Image API protocol' })).toHaveValue('openai_images')
@@ -191,8 +194,10 @@ describe('active sponsor providers', () => {
     const dialog = within(screen.getByRole('dialog'))
     const sponsor = dialog.getByRole('button', { name: 'AruHub' })
     // Fork de-advertising policy: no New/Sponsor badges on preset pills.
+    // Upstream retired Atlas Cloud (tombstone), so it is no longer offered.
     expect(within(sponsor).queryByText('New')).not.toBeInTheDocument()
     expect(within(sponsor).queryByLabelText('Sponsor')).not.toBeInTheDocument()
+    expect(dialog.queryByRole('button', { name: 'Atlas Cloud' })).not.toBeInTheDocument()
     fireEvent.click(sponsor)
     expect(dialog.getByDisplayValue('https://agent.aruhub.com')).toBeInTheDocument()
     expect(dialog.getAllByDisplayValue('claude-opus-5-5')).toHaveLength(2)
@@ -252,15 +257,15 @@ describe('active sponsor providers', () => {
     const dialog = within(screen.getByRole('dialog'))
     const sponsor = dialog.getByRole('button', { name: 'Modelflare' })
     expect(sponsor.previousElementSibling).toBe(dialog.getByRole('button', { name: 'AruHub' }))
-    expect(sponsor.nextElementSibling).toBe(dialog.getByRole('button', { name: 'Atlas Cloud' }))
     // This fork strips the sponsored featured slots: no New badge, no Sponsor
     // star. The preset is offered as an ordinary entry (FORK_CUSTOMIZATIONS B).
+    // Upstream retired Atlas Cloud (tombstone) and the fork keeps that
+    // retirement; ApiSmart stays selectable per the fork's own preset policy.
     expect(within(sponsor).queryByText('New')).not.toBeInTheDocument()
     expect(within(sponsor).queryByLabelText('Sponsor')).not.toBeInTheDocument()
     expect(sponsor.querySelector('img')?.getAttribute('src')).toContain('modelflare-logo')
     expect(dialog.getByRole('button', { name: 'AruHub' }).querySelector('img')?.getAttribute('src')).toContain('aruhub-logo')
-    expect(dialog.getByRole('button', { name: 'Atlas Cloud' }).querySelector('img')).toBeNull()
-    // ApiSmart stays selectable here: the fork rejects upstream's retirement.
+    expect(dialog.queryByRole('button', { name: 'Atlas Cloud' })).not.toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'ApiSmart' })).toBeInTheDocument()
 
     fireEvent.click(sponsor)
@@ -327,13 +332,33 @@ describe('active sponsor providers', () => {
   })
 
   it('does not warn about the endpoint while a preset keeps its own protocol', async () => {
-    render(<ProviderSettings />)
-    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
-    const dialog = within(screen.getByRole('dialog'))
-    fireEvent.click(dialog.getByRole('button', { name: 'Atlas Cloud' }))
+    const originalPresets = useProviderStore.getState().presets
+    useProviderStore.setState({
+      presets: [
+        ...BUNDLED_PROVIDER_PRESETS,
+        {
+          id: 'openai-chat-fixture',
+          name: 'OpenAI Chat Fixture',
+          baseUrl: 'https://openai-fixture.invalid',
+          apiFormat: 'openai_chat',
+          defaultModels: { main: 'fixture-model', haiku: 'fixture-model', sonnet: 'fixture-model', opus: 'fixture-model' },
+          needsApiKey: true,
+          websiteUrl: '',
+        },
+      ],
+    })
+    try {
+      render(<ProviderSettings />)
+      fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+      const dialog = within(screen.getByRole('dialog'))
+      fireEvent.click(dialog.getByRole('button', { name: 'OpenAI Chat Fixture' }))
 
-    expect(dialog.getByRole('button', { name: /OpenAI Chat Completions \(local protocol translation\)/ })).toBeInTheDocument()
-    expect(dialog.queryByText(/point the base URL at an endpoint that serves it/)).not.toBeInTheDocument()
+      expect(dialog.getByRole('button', { name: /OpenAI Chat Completions \(local protocol translation\)/ })).toBeInTheDocument()
+      expect(dialog.queryByText(/point the base URL at an endpoint that serves it/)).not.toBeInTheDocument()
+    } finally {
+      cleanup()
+      useProviderStore.setState({ presets: originalPresets })
+    }
   })
 
   it('preserves image generation disabled on an older saved ApiSmart provider', async () => {
@@ -358,10 +383,32 @@ describe('active sponsor providers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByRole('button', { name: 'Atlas Cloud' })).toBeInTheDocument()
-    // The fork keeps ApiSmart usable: upstream retired the preset, this fork
-    // rejected that and still offers it for new providers (section B).
+    expect(dialog.getByRole('button', { name: 'Modelflare' })).toBeInTheDocument()
+    // Upstream retired Atlas Cloud (tombstone accepted by this merge); the
+    // fork keeps ApiSmart usable for new providers (section B).
+    expect(dialog.queryByRole('button', { name: 'Atlas Cloud' })).not.toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'ApiSmart' })).toBeInTheDocument()
+  })
+
+  it('keeps a saved Atlas Cloud provider editable while no longer offering it as a new provider', async () => {
+    vi.mocked(providersApi.list).mockResolvedValue({ providers: [{
+      ...savedProviders[0]!, id: 'old-atlascloud', presetId: 'atlascloud', name: 'Atlas Cloud',
+      baseUrl: 'https://api.atlascloud.ai', apiFormat: 'openai_chat',
+    }], activeId: null })
+    render(<ProviderSettings />)
+    const card = await screen.findByTestId('provider-old-atlascloud')
+    expect(card).toHaveTextContent('Atlas Cloud')
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }))
+    const editDialog = within(screen.getByRole('dialog'))
+    expect(editDialog.getByDisplayValue('https://api.atlascloud.ai')).toBeInTheDocument()
+    expect(editDialog.queryByRole('button', { name: /Get API Key/ })).not.toBeInTheDocument()
+    fireEvent.click(editDialog.getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Model/ }))
+    const addDialog = within(screen.getByRole('dialog'))
+    expect(addDialog.getByRole('button', { name: 'Modelflare' })).toBeInTheDocument()
+    expect(addDialog.queryByRole('button', { name: 'Atlas Cloud' })).not.toBeInTheDocument()
   })
 })
 
@@ -483,7 +530,8 @@ describe('retired sponsor providers', () => {
     for (const provider of savedProviders) {
       expect(dialog.queryByRole('button', { name: provider.name })).not.toBeInTheDocument()
     }
-    expect(dialog.getByRole('button', { name: 'Atlas Cloud' })).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Modelflare' })).toBeInTheDocument()
+    expect(dialog.queryByRole('button', { name: 'Atlas Cloud' })).not.toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Custom API' })).toBeInTheDocument()
   })
 
@@ -733,6 +781,35 @@ describe('default provider settings ownership', () => {
     const saved = vi.mocked(providersApi.updateSettings).mock.calls.at(-1)?.[0]
     expect(saved).not.toHaveProperty('model')
     expect(saved).not.toHaveProperty('modelContext')
+  })
+
+  it('edits autoCompactPercent in Context & Auto-Compaction and syncs CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (#2098)', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedProviders, activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+    const update = vi.spyOn(providersApi, 'update').mockImplementation(async (id, input) => ({
+      provider: { ...savedProviders.find((saved) => saved.id === id)!, ...input } as SavedProvider,
+    }))
+
+    render(<ProviderSettings />)
+    const card = await screen.findByTestId('provider-saved-fennoai')
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    const percentInput = dialog.getByLabelText('Auto-compact threshold (%)')
+    fireEvent.change(percentInput, { target: { value: '5' } })
+    expect(dialog.getByText('Must be between 10 and 100.')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    fireEvent.change(percentInput, { target: { value: '40' } })
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40')
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-fennoai', expect.objectContaining({
+      autoCompactPercent: 40,
+    })))
   })
 
   it.each([
@@ -1380,6 +1457,49 @@ describe('provider custom request headers editor', () => {
     vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
   })
 
+  // The editor starts collapsed, so a test that reads or types into the textarea opens it first.
+  const headersToggle = (dialog: ReturnType<typeof within>) => dialog.getByRole('button', { name: /Custom request headers/ })
+  const openHeadersEditor = (dialog: ReturnType<typeof within>) => {
+    fireEvent.click(headersToggle(dialog))
+    return dialog.getByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+  }
+
+  it('keeps the headers editor collapsed until asked for', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const toggle = headersToggle(dialog)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('None set')
+    expect(dialog.queryByRole('textbox', { name: 'Custom request headers' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(dialog.getByRole('textbox', { name: 'Custom request headers' })).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(dialog.queryByRole('textbox', { name: 'Custom request headers' })).not.toBeInTheDocument()
+  })
+
+  it('counts the saved headers on the collapsed summary', async () => {
+    const twoHeaders: SavedProvider = { ...otherProvider, id: 'two-headers', customHeaders: 'X-A: 1\n\nX-B: 2' }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, twoHeaders], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const first = await openEdit(activeProvider.id)
+    expect(headersToggle(first.dialog)).toHaveTextContent('1 set')
+    fireEvent.click(first.dialog.getByRole('button', { name: 'Cancel' }))
+
+    const second = await openEdit(twoHeaders.id)
+    expect(headersToggle(second.dialog)).toHaveTextContent('2 set')
+  })
+
   it('renders an empty textarea for a fresh custom provider', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
@@ -1389,7 +1509,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     expect(textarea.value).toBe('')
   })
 
@@ -1402,7 +1522,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     fireEvent.change(textarea, {
       target: { value: 'User-Agent: claude-cli/2.1.288 (external, cli)\nX-Client-Name: Claude Code' },
     })
@@ -1421,7 +1541,7 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
+    const textarea = openHeadersEditor(dialog)
     fireEvent.change(textarea, { target: { value: 'X-Test: yes' } })
     let settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Test: yes')
@@ -1431,7 +1551,26 @@ describe('provider custom request headers editor', () => {
     expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
   })
 
-  it('reflects an existing ANTHROPIC_CUSTOM_HEADERS from the settings JSON', async () => {
+  // The shared settings.json describes the default provider only.
+  const activeHeaders = 'user-agent: codex_cli_rs/0.20.0 (external; cli)'
+  const activeProvider: SavedProvider = {
+    ...savedProviders[0]!, id: 'active-with-headers', customHeaders: activeHeaders,
+  }
+  const otherProvider: SavedProvider = { ...savedProviders[1]!, id: 'other-without-headers' }
+  const activeSettings = {
+    providerEnvOwner: activeProvider.id,
+    env: { ANTHROPIC_CUSTOM_HEADERS: activeHeaders },
+  }
+  const openEdit = async (id: string) => {
+    fireEvent.click(within(await screen.findByTestId(`provider-${id}`)).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    // Merging the shared settings is async: wait for it before reading the result.
+    await waitFor(() => expect(settingsJson.value).not.toBe(''))
+    return { dialog, settingsJson }
+  }
+
+  it('keeps the textarea empty for a new provider instead of the default provider\'s headers', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
       skipWebFetchPreflight: true,
@@ -1443,8 +1582,230 @@ describe('provider custom request headers editor', () => {
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
-    const textarea = await dialog.findByRole('textbox', { name: 'Custom request headers' }) as HTMLTextAreaElement
-    await waitFor(() => expect(textarea.value).toBe('User-Agent: pre-existing/1.0'))
+    const settingsJson = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    await waitFor(() => expect(settingsJson.value).not.toBe(''))
+    const textarea = openHeadersEditor(dialog)
+    expect(textarea.value).toBe('')
+    expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
+  })
+
+  it('shows no headers for a non-default provider without its own, and does not save the default provider\'s', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, otherProvider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    const update = vi.spyOn(providersApi, 'update').mockResolvedValue({ provider: otherProvider })
+    const updateSettings = vi.spyOn(providersApi, 'updateSettings').mockResolvedValue({ ok: true })
+    render(<ProviderSettings />)
+
+    const { dialog, settingsJson } = await openEdit(otherProvider.id)
+    const textarea = openHeadersEditor(dialog)
+    expect(textarea.value).toBe('')
+    expect(JSON.parse(settingsJson.value).env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
+
+    // Saving the form untouched must not copy the default provider's headers onto this one.
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(otherProvider.id, expect.objectContaining({ customHeaders: null })))
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('shows a non-default provider\'s own headers, not the default provider\'s', async () => {
+    const ownHeaders = 'X-Client: other'
+    const provider: SavedProvider = { ...otherProvider, customHeaders: ownHeaders }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, provider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const textarea = openHeadersEditor((await openEdit(provider.id)).dialog)
+    expect(textarea.value).toBe(ownHeaders)
+  })
+
+  it('still shows headers that only the shared settings hold for the default provider', async () => {
+    // A default provider saved before v0.9.1 keeps its headers in settings.json alone.
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [otherProvider], activeId: otherProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
+      providerEnvOwner: otherProvider.id,
+      env: { ANTHROPIC_CUSTOM_HEADERS: activeHeaders },
+    })
+    render(<ProviderSettings />)
+
+    const textarea = openHeadersEditor((await openEdit(otherProvider.id)).dialog)
+    expect(textarea.value).toBe(activeHeaders)
+  })
+
+  const identitySelect = (dialog: ReturnType<typeof within>) =>
+    dialog.getByRole('combobox', { name: 'Client identity' }) as HTMLSelectElement
+
+  it('fills the Codex client identity template into the headers', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+
+    expect(textarea.value).toContain('originator: codex_cli_rs')
+    expect(textarea.value).toContain('OpenAI-Beta: responses=experimental')
+    expect(textarea.value).toContain('X-Codex-Beta-Features: remote_compaction_v2')
+    expect(textarea.value).toContain('x-codex-exclude: tools,usage.attribution')
+    // The id lines carry the $SESSION_ID placeholder: the proxy derives them
+    // from the cc-haha conversation id per request.
+    expect(textarea.value).toContain('session-id: $SESSION_ID')
+    expect(textarea.value).toContain('thread-id: $SESSION_ID')
+    const settingsJson = (dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value
+    expect(JSON.parse(settingsJson).env?.ANTHROPIC_CUSTOM_HEADERS).toContain('originator: codex_cli_rs')
+    // The select now echoes the template it just produced.
+    expect(identitySelect(dialog).value).toBe('codex')
+  })
+
+  it('fills the Claude Code client identity template into the headers', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+
+    expect(textarea.value).toMatch(/^User-Agent: claude-cli\/\S+ \(external, cli\)$/m)
+    expect(textarea.value).toContain('X-Client-Name: Claude Code')
+    expect(identitySelect(dialog).value).toBe('claude-code')
+  })
+
+  it('falls back to Custom once a template header is renamed', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+    expect(identitySelect(dialog).value).toBe('claude-code')
+
+    // Extra user lines survive a merge, so the template still echoes. Renaming
+    // or removing one of the template's own lines is what demotes to Custom.
+    fireEvent.change(textarea, { target: { value: `${textarea.value}\nX-Extra: 1` } })
+    expect(identitySelect(dialog).value).toBe('claude-code')
+
+    fireEvent.change(textarea, {
+      target: { value: textarea.value.replace('X-Client-Name: Claude Code', 'X-Client-Name: My Fork') },
+    })
+    expect(identitySelect(dialog).value).toBe('custom')
+  })
+
+  it('submits the template headers with the save payload', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [otherProvider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    const update = vi.spyOn(providersApi, 'update').mockResolvedValue({ provider: otherProvider })
+    render(<ProviderSettings />)
+
+    const { dialog } = await openEdit(otherProvider.id)
+    openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith(otherProvider.id, expect.objectContaining({
+      customHeaders: expect.stringContaining('originator: codex_cli_rs'),
+    })))
+  })
+
+  it('merges the template into existing headers instead of replacing them', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(textarea, { target: { value: 'User-Agent: old-agent/1.0\nX-Title: myapp' } })
+
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+
+    // The template's lines replace same-named ones; the hand-added line stays.
+    expect(textarea.value).toMatch(/^User-Agent: claude-cli\/\S+ \(external, cli\)$/m)
+    expect(textarea.value).toContain('X-Title: myapp')
+    expect(textarea.value).not.toContain('old-agent')
+    expect(identitySelect(dialog).value).toBe('claude-code')
+  })
+
+  it('fills the OpenCode identity template and rotates its session on re-apply', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'opencode' } })
+
+    // In the browser host there is no app version, so the template falls back
+    // to 'dev' — still a self-identifying UA, and detectable.
+    expect(textarea.value).toMatch(/^User-Agent: cc-haha\/\S+$/m)
+    expect(textarea.value).toMatch(/^x-opencode-session: [0-9a-f-]{36}$/m)
+    expect(identitySelect(dialog).value).toBe('opencode')
+
+    const firstSession = textarea.value.match(/^x-opencode-session: (.+)$/m)?.[1]
+    fireEvent.change(identitySelect(dialog), { target: { value: 'custom' } })
+    fireEvent.change(identitySelect(dialog), { target: { value: 'opencode' } })
+    expect(textarea.value.match(/^x-opencode-session: (.+)$/m)?.[1]).not.toBe(firstSession)
+  })
+
+  it('shows a stale hint when the saved template version drifts from this build', async () => {
+    const oldHeaders = CLAUDE_CODE_IDENTITY_HEADERS.replaceAll(CLAUDE_CODE_COMPAT_VERSION, '0.0.1-old')
+    const provider: SavedProvider = { ...otherProvider, customHeaders: oldHeaders }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, provider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue(activeSettings)
+    render(<ProviderSettings />)
+
+    const { dialog } = await openEdit(provider.id)
+    openHeadersEditor(dialog)
+    expect(identitySelect(dialog).value).toBe('claude-code')
+    expect(dialog.getByText(/older build \(v0\.0\.1-old\)/)).toBeInTheDocument()
+
+    // Re-applying the template refreshes the version and clears the hint.
+    fireEvent.change(identitySelect(dialog), { target: { value: 'claude-code' } })
+    expect(dialog.queryByText(/older build/)).not.toBeInTheDocument()
+  })
+
+  it('rotates every Codex id-carrying line from the rotate button', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ skipWebFetchPreflight: true })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+
+    const textarea = openHeadersEditor(dialog)
+    fireEvent.change(identitySelect(dialog), { target: { value: 'codex' } })
+    const before = textarea.value
+    const beforeSession = before.match(/^session-id: (.+)$/m)?.[1]
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Rotate session id' }))
+    expect(textarea.value).not.toBe(before)
+    const afterSession = textarea.value.match(/^session-id: (.+)$/m)?.[1]
+    expect(afterSession).not.toBe(beforeSession)
+    // The id-carrying lines all move together: thread-id, request id, and the
+    // window id share the new session id.
+    expect(textarea.value).toContain(`thread-id: ${afterSession}`)
+    expect(textarea.value).toContain(`x-client-request-id: ${afterSession}`)
+    expect(textarea.value).toContain(`x-codex-window-id: ${afterSession}:0`)
+    // Lines that carry no id are untouched.
+    const idLine = /^(session-id|thread-id|x-client-request-id|x-codex-window-id): .+$/gm
+    expect(textarea.value.replace(idLine, 'id-line')).toBe(before.replace(idLine, 'id-line'))
+    expect(identitySelect(dialog).value).toBe('codex')
   })
 })
 
@@ -1673,6 +2034,216 @@ describe('Google Gemini API format in ProviderSettings', () => {
         apiFormat: 'google_vertex',
       }))
     })
+  })
+
+  it('shows Vertex-specific Base URL placeholder, tooltip, aria-describedby hint, and API Format guidance for google_vertex and restores default copy for anthropic (#2074)', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Model' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Custom API' }))
+
+    const baseUrlInput = within(dialog).getByRole('textbox', { name: /^Base URL/ })
+    const baseUrlHelp = within(dialog).getByRole('button', { name: 'Base URL help' })
+
+    // Default anthropic format shows the generic /v1 guidance and Anthropic placeholder
+    expect(baseUrlInput).toHaveAttribute('placeholder', 'https://api.example.com/anthropic')
+    expect(baseUrlInput).not.toHaveAttribute('aria-describedby')
+    expect(within(dialog).queryByTestId('vertex-api-format-base-url-hint')).not.toBeInTheDocument()
+    fireEvent.focus(baseUrlHelp)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Enter the endpoint before /v1. The remaining path is added automatically.',
+    )
+    fireEvent.blur(baseUrlHelp)
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+
+    // Switching to Google Vertex updates placeholder, tooltip, aria-describedby hint, and API Format guidance
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native protocol\)/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
+
+    expect(baseUrlInput).toHaveAttribute(
+      'placeholder',
+      'https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global',
+    )
+    const describedById = baseUrlInput.getAttribute('aria-describedby')
+    expect(describedById).toBeTruthy()
+    const baseUrlHint = document.getElementById(describedById!)
+    expect(baseUrlHint).toHaveTextContent('https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global')
+    expect(baseUrlHint).toHaveTextContent('https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>')
+    expect(baseUrlHint).toHaveTextContent('Express Mode: https://aiplatform.googleapis.com')
+
+    const apiFormatHint = within(dialog).getByTestId('vertex-api-format-base-url-hint')
+    expect(apiFormatHint).toHaveTextContent('<REGION>-aiplatform.googleapis.com')
+    expect(apiFormatHint).not.toHaveClass('bg-[var(--color-warning-container)]')
+
+    fireEvent.focus(baseUrlHelp)
+    const vertexTooltip = await screen.findByRole('tooltip')
+    expect(vertexTooltip).toHaveTextContent('https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global')
+    expect(vertexTooltip).toHaveTextContent('https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>')
+    expect(vertexTooltip).toHaveTextContent('https://aiplatform.googleapis.com')
+    expect(vertexTooltip).not.toHaveTextContent('Enter the endpoint before /v1.')
+    fireEvent.blur(baseUrlHelp)
+
+    // Switching back to Anthropic restores the default Base URL copy
+    fireEvent.click(within(dialog).getByRole('button', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Anthropic Messages \(native protocol\)/ }))
+
+    expect(baseUrlInput).toHaveAttribute('placeholder', 'https://api.example.com/anthropic')
+    expect(baseUrlInput).not.toHaveAttribute('aria-describedby')
+    expect(within(dialog).queryByTestId('vertex-api-format-base-url-hint')).not.toBeInTheDocument()
+    fireEvent.focus(baseUrlHelp)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Enter the endpoint before /v1. The remaining path is added automatically.',
+    )
+  })
+
+  it('warns right under API Format when top-to-bottom entry fills a bare Vertex URL before selecting google_vertex (#2074)', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Model' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Custom API' }))
+
+    // Top-to-bottom trap: user fills Base URL first while API Format is still default anthropic
+    const baseUrlInput = within(dialog).getByRole('textbox', { name: /^Base URL/ })
+    fireEvent.change(baseUrlInput, { target: { value: 'https://aiplatform.googleapis.com' } })
+
+    // Then scrolls down and selects Google Vertex AI
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native protocol\)/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
+
+    const warning = within(dialog).getByTestId('vertex-api-format-base-url-hint')
+    expect(warning).toHaveClass('bg-[var(--color-warning-container)]', 'text-[var(--color-on-warning-container)]')
+    expect(warning).toHaveTextContent('/v1/projects/<PROJECT_ID>/locations/<LOCATION>')
+    expect(warning).toHaveTextContent('https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global')
+    expect(warning).toHaveTextContent('https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>')
+    expect(baseUrlInput).toHaveAttribute('aria-describedby')
+
+    // Incomplete or malformed official Vertex paths must keep the warning visible
+    for (const badVertexUrl of [
+      'https://aiplatform.googleapis.com/projects/my-proj/locations/global',
+      'https://aiplatform.googleapis.com/v1/projects/my-proj/locations/?foo=1',
+      'https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google/models/gemini-4-neon',
+    ]) {
+      fireEvent.change(baseUrlInput, { target: { value: badVertexUrl } })
+      expect(
+        within(dialog).getByTestId('vertex-api-format-base-url-hint'),
+        `expected warning for ${badVertexUrl}`,
+      ).toHaveClass('bg-[var(--color-warning-container)]')
+    }
+
+    // Valid versioned Vertex project/location roots and custom non-Google gateways stay on the calm hint
+    for (const calmUrl of [
+      'https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1',
+      'https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google',
+      'https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google/models/gemini-4-neon:generateContent',
+      'https://my-gateway.example.com/v1',
+      'https://my-gateway.example.com/v1/models',
+    ]) {
+      fireEvent.change(baseUrlInput, { target: { value: calmUrl } })
+      const calmHint = within(dialog).getByTestId('vertex-api-format-base-url-hint')
+      expect(calmHint, `expected no warning for ${calmUrl}`).not.toHaveClass('bg-[var(--color-warning-container)]')
+      expect(calmHint).toHaveTextContent('<REGION>-aiplatform.googleapis.com')
+    }
+  })
+
+  it('shows Vertex Base URL guidance when editing an existing google_vertex provider (#2074)', async () => {
+    const savedVertexProviders: SavedProvider[] = [
+      {
+        id: 'saved-vertex-regional',
+        presetId: 'custom',
+        name: 'Vertex Regional',
+        baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
+        apiKey: 'ya29.mock',
+        apiFormat: 'google_vertex',
+        models: { main: 'gemini-3-pro', haiku: 'gemini-3-pro', sonnet: 'gemini-3-pro', opus: 'gemini-3-pro' },
+      },
+      {
+        id: 'saved-vertex-express',
+        presetId: 'custom',
+        name: 'Vertex Express',
+        baseUrl: 'https://aiplatform.googleapis.com',
+        apiKey: 'AIza-mock',
+        apiFormat: 'google_vertex',
+        models: { main: 'gemini-3-pro', haiku: 'gemini-3-pro', sonnet: 'gemini-3-pro', opus: 'gemini-3-pro' },
+      },
+    ]
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedVertexProviders, activeId: null })
+    render(<ProviderSettings />)
+
+    // Regional saved provider: Vertex hint attached via aria-describedby, calm API Format hint
+    fireEvent.click(within(await screen.findByTestId('provider-saved-vertex-regional')).getByRole('button', { name: 'Edit' }))
+    const regionalDialog = within(screen.getByRole('dialog'))
+    const regionalInput = regionalDialog.getByRole('textbox', { name: /^Base URL/ })
+    expect(regionalInput).toHaveAttribute('placeholder', 'https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global')
+    expect(regionalInput).toHaveAttribute('aria-describedby')
+    expect(regionalDialog.getByTestId('vertex-api-format-base-url-hint')).not.toHaveClass('bg-[var(--color-warning-container)]')
+    fireEvent.click(regionalDialog.getByRole('button', { name: 'Cancel' }))
+
+    // Bare Express Mode saved provider: warning callout reminds about regional/project path
+    fireEvent.click(within(screen.getByTestId('provider-saved-vertex-express')).getByRole('button', { name: 'Edit' }))
+    const expressDialog = within(screen.getByRole('dialog'))
+    expect(expressDialog.getByTestId('vertex-api-format-base-url-hint')).toHaveClass('bg-[var(--color-warning-container)]')
+  })
+
+  it('localizes Vertex Base URL guidance in zh and covers global, regional, and Express Mode across all 5 locales (#2074)', async () => {
+    for (const locale of ['en', 'zh', 'zh-TW', 'jp', 'kr'] as const) {
+      expect(translate(locale, 'settings.providers.baseUrlPlaceholderGoogleVertex')).toBe(
+        'https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global',
+      )
+      for (const key of [
+        'settings.providers.baseUrlTooltipGoogleVertex',
+        'settings.providers.baseUrlHintGoogleVertex',
+        'settings.providers.apiFormatGoogleVertexBareUrlHint',
+      ] as const) {
+        const text = translate(locale, key)
+        expect(text, `${locale} missing ${key}`).not.toBe(key)
+        expect(text, `${locale} ${key} missing global URL`).toContain(
+          'https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global',
+        )
+        expect(text, `${locale} ${key} missing regional host`).toContain(
+          'https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>',
+        )
+      }
+      const bareUrlHint = translate(locale, 'settings.providers.apiFormatGoogleVertexBareUrlHint')
+      expect(bareUrlHint, `${locale} bareUrlHint missing /v1 path`).toContain('/v1/projects/<PROJECT_ID>/locations/<LOCATION>')
+      const formatHint = translate(locale, 'settings.providers.apiFormatGoogleVertexBaseUrlHint')
+      expect(formatHint, `${locale} missing apiFormatGoogleVertexBaseUrlHint`).not.toBe('settings.providers.apiFormatGoogleVertexBaseUrlHint')
+      expect(formatHint, `${locale} formatHint missing regional host`).toContain('<REGION>-aiplatform.googleapis.com')
+      expect(formatHint, `${locale} formatHint missing Express Mode URL`).toContain('https://aiplatform.googleapis.com')
+    }
+
+    useSettingsStore.setState({ locale: 'zh' })
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    render(<ProviderSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /添加模型/ }))
+    const dialog = await screen.findByRole('dialog', { name: '添加模型' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '自定义模型 API' }))
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^接口地址/ }), {
+      target: { value: 'https://aiplatform.googleapis.com' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages（原生协议）/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(代理转换\)/ }))
+
+    const baseUrlInput = within(dialog).getByRole('textbox', { name: /^接口地址/ })
+    expect(baseUrlInput).toHaveAttribute(
+      'placeholder',
+      'https://aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/global',
+    )
+    const hintEl = document.getElementById(baseUrlInput.getAttribute('aria-describedby')!)
+    expect(hintEl).toHaveTextContent('https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>')
+    expect(hintEl).toHaveTextContent('Express Mode：https://aiplatform.googleapis.com')
+    expect(within(dialog).getByTestId('vertex-api-format-base-url-hint')).toHaveTextContent(
+      '未包含完整的 /v1/projects/<PROJECT_ID>/locations/<LOCATION> 路径',
+    )
+
+    fireEvent.focus(within(dialog).getByRole('button', { name: '接口地址填写说明' }))
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip).toHaveTextContent('https://<REGION>-aiplatform.googleapis.com/v1/projects/<PROJECT_ID>/locations/<REGION>')
+    expect(tooltip).not.toHaveTextContent('请填写 /v1 之前的接口地址')
   })
 
   it('renders the Local agent runtimes Antigravity card when the server returns antigravity status', async () => {

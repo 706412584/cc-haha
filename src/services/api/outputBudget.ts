@@ -3,6 +3,17 @@ import { readProviderEnv, readProviderEnvForModel } from '../../utils/model/prov
 export const OUTPUT_BUDGET_SOURCE_HEADER = 'x-cc-haha-output-budget-source'
 export type OutputBudgetSource = 'default' | 'explicit'
 
+/**
+ * Fork feature — per-session Fast mode for third-party OpenAI-format providers.
+ * The desktop server sets `CC_HAHA_OPENAI_FAST_MODE=1` on a session whose Fast
+ * toggle is on; the CLI tells the local protocol proxy through this internal
+ * header, and the proxy overrides the provider-level `serviceTier` with
+ * `priority` (official Codex sends `service_tier: "priority"` for Fast). The
+ * proxy strips the header before forwarding, and it is only ever sent to the
+ * local proxy, never to a real upstream.
+ */
+export const SERVICE_TIER_OVERRIDE_HEADER = 'x-cc-haha-service-tier'
+
 // Request-local metadata must never leak into the provider's JSON body or
 // persisted conversation. Weak keys also release logging/retry probe requests.
 const sources = new WeakMap<object, OutputBudgetSource>()
@@ -42,10 +53,15 @@ export function isLocalProtocolProxy(baseUrl: string | undefined): boolean {
 export function getOutputBudgetHeaders(
   params: object,
   baseUrl = readProviderEnv('ANTHROPIC_BASE_URL'),
+  env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  return isLocalProtocolProxy(baseUrl)
-    ? { [OUTPUT_BUDGET_SOURCE_HEADER]: sources.get(params) ?? 'explicit' }
-    : {}
+  if (!isLocalProtocolProxy(baseUrl)) return {}
+  return {
+    [OUTPUT_BUDGET_SOURCE_HEADER]: sources.get(params) ?? 'explicit',
+    ...(env.CC_HAHA_OPENAI_FAST_MODE === '1'
+      ? { [SERVICE_TIER_OVERRIDE_HEADER]: 'priority' }
+      : {}),
+  }
 }
 
 export function getConfiguredProviderOutputBudget(

@@ -327,6 +327,27 @@ export async function handleSessionsApi(
       return Response.json({ success: true, archived })
     }
 
+    if (subResource === 'pin') {
+      if (segments.length !== 4) throw ApiError.notFound('Pin route not found')
+      if (req.method !== 'PATCH' && req.method !== 'PUT') {
+        return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
+      }
+      let body: unknown
+      try { body = await req.json() } catch { throw ApiError.badRequest('Invalid JSON body') }
+      if (!body || typeof body !== 'object' || Array.isArray(body) || typeof (body as { pinned?: unknown }).pinned !== 'boolean') {
+        throw ApiError.badRequest('pinned (boolean) is required in request body')
+      }
+      const rawReplace = (body as { replaceSessionId?: unknown }).replaceSessionId
+      if (rawReplace !== undefined && (typeof rawReplace !== 'string' || rawReplace.trim().length === 0)) {
+        throw ApiError.badRequest('replaceSessionId must be a non-empty string when provided')
+      }
+      const pinned = (body as { pinned: boolean }).pinned
+      const pinnedSessionIds = await sessionService.setSessionPinned(sessionId, pinned, {
+        replaceSessionId: typeof rawReplace === 'string' ? rawReplace.trim() : undefined,
+      })
+      return Response.json({ success: true, pinned, pinnedSessionIds })
+    }
+
     if (subResource === 'summary') {
       if (req.method !== 'GET') {
         return Response.json(
@@ -707,6 +728,7 @@ async function listSessions(req: Request, url: URL): Promise<Response> {
     return Response.json({
       ...await sessionService.listProjectPreviews(perProjectLimit),
       archivedSessionIds: sessionService.listArchivedSessionIds(),
+      pinnedSessionIds: sessionService.listPinnedSessionIds(),
       index: localIndexCoordinator.getPublicStatus(),
     })
   }
@@ -2291,9 +2313,6 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
   if (!launchInfo) {
     throw ApiError.notFound(`Session not found: ${sessionId}`)
   }
-  if (launchInfo.runtimeProviderId === ANTIGRAVITY_PROVIDER_ID) {
-    throw ApiError.conflict('Antigravity does not support forking a conversation.')
-  }
 
   try {
     const result = await createSessionBranch({
@@ -2304,9 +2323,11 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
       sourceWorkDir: launchInfo.workDir,
       sourceRepository: launchInfo.repository,
       sourceWorktreeSession: launchInfo.worktreeSession,
+      detachNativeSession: launchInfo.runtimeProviderId === ANTIGRAVITY_PROVIDER_ID,
     })
 
     recentProjectsCache = null
+    sessionService.invalidateSessionListCache()
 
     return Response.json({
       sessionId: result.sessionId,
@@ -2314,6 +2335,11 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
       workDir: result.workDir ?? launchInfo.workDir,
       sourceSessionId: sessionId,
       targetMessageId: body.targetMessageId.trim(),
+      messageCount: result.serializedMessages.length,
+      ...(launchInfo.runtimeProviderId !== undefined ? { runtimeProviderId: launchInfo.runtimeProviderId } : {}),
+      ...(launchInfo.runtimeModelId ? { runtimeModelId: launchInfo.runtimeModelId } : {}),
+      ...(launchInfo.effortLevel ? { effortLevel: launchInfo.effortLevel } : {}),
+      ...(launchInfo.permissionMode ? { permissionMode: launchInfo.permissionMode } : {}),
     }, { status: 201 })
   } catch (error) {
     if (error instanceof SessionBranchingError) {

@@ -64,6 +64,13 @@ test('remote settings boundary permits only intended provider routes and General
   expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/discover'), 'POST')).toBe(true)
   expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/discover'), 'GET')).toBe(false)
   expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/discover/extra'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/update-check'), 'GET')).toBe(true)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/update-check'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/update'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/login/start'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/login/complete'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/login/cancel'), 'POST')).toBe(false)
+  expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/logout'), 'POST')).toBe(false)
   expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp/activate'), 'POST')).toBe(false)
   expect(remoteProviderRouteAllowed(parts('/api/providers/antigravity-acp'), 'PUT')).toBe(false)
   expect(remoteSettingsRouteAllowed(parts('/api/settings/user/extra'), 'PUT')).toBe(false)
@@ -102,6 +109,9 @@ test('remote composers can read the desktop team capability without changing it'
   expect(projectRemoteSettings({ agentTeamsEnabled: false, env: { TOKEN: 'hidden' } })).toEqual({ agentTeamsEnabled: false })
   expect(projectRemoteSettings({ agentTeamsEnabled: true })).toEqual({ agentTeamsEnabled: true })
   expect(validateRemoteSettingsPatch({ agentTeamsEnabled: true })).toBe(false)
+  expect(projectRemoteSettings({ agentTeamsDefaultForNewSessions: true, env: { TOKEN: 'hidden' } })).toEqual({ agentTeamsDefaultForNewSessions: true })
+  expect(projectRemoteSettings({ agentTeamsDefaultForNewSessions: false })).toEqual({ agentTeamsDefaultForNewSessions: false })
+  expect(validateRemoteSettingsPatch({ agentTeamsDefaultForNewSessions: true })).toBe(false)
 })
 
 test('remote projections drop nested and unknown fields and tolerate malformed bodies', () => {
