@@ -383,7 +383,7 @@ function makeDesktopUiPreferencesResponse({
       projectDisplayNames,
       profile: {
         displayName: 'cc-haha',
-        subtitle: 'github.com/NanmiCoder/cc-haha',
+        subtitle: 'github.com/706412584/cc-haha',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -946,7 +946,7 @@ describe('Sidebar', () => {
     fireEvent.contextMenu(screen.getByText('Archive target'))
     const menu = screen.getByRole('menu')
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
-      'Pin conversation', 'Rename', 'sidebar.exportSession', 'sidebar.copySessionPath', 'Copy Markdown', 'Export Markdown', 'sidebar.archiveSession', 'Delete',
+      'Pin conversation', 'Rename', 'sidebar.exportSession', 'sidebar.copySessionPath', 'sidebar.revealSession', 'Copy Markdown', 'Export Markdown', 'sidebar.archiveSession', 'Delete',
     ])
     expect(within(menu).getByRole('separator')).toBeInTheDocument()
 

@@ -43,7 +43,7 @@ Configure your cloud provider's official Docker registry mirror in `/etc/docker/
 ### 2. Clone and launch
 
 ```bash
-git clone https://github.com/NanmiCoder/cc-haha.git /opt/cc-haha
+git clone https://github.com/706412584/cc-haha.git /opt/cc-haha
 cd /opt/cc-haha
 ```
 
@@ -103,10 +103,10 @@ Install directly on the host when you want agents to use existing host Python, C
 
 ```bash
 # Standard installation
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash
 
 # Mainland China VMs: enable --cn mirrors and set your external URL
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- \
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- \
   --cn \
   --public-url https://code.example.com
 ```
@@ -141,7 +141,7 @@ systemctl --user status cc-haha-server
 journalctl --user -u cc-haha-server -f
 
 # Upgrade in place: re-run the installer to pull updates and restart the service
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
 ```
 
 ## Cloud Security Groups and OS Firewalls {#firewall}

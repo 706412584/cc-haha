@@ -66,7 +66,7 @@ Look up the error or symptom you see below. For local desktop installation, blan
 **Fix:**
 - **One-line installer hosts**: re-run the installer to pull updates, rebuild, and restart the service cleanly:
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
+  curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
   ```
 - **Docker Compose hosts**:
   ```bash

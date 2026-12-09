@@ -66,7 +66,7 @@ order: 5
 **怎么办：**
 - **一键脚本部署的服务器**：直接重跑一次安装命令，脚本会自动拉取最新代码、重新构建并平滑重启服务：
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
+  curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
   ```
 - **Docker Compose 部署的服务器**：
   ```bash

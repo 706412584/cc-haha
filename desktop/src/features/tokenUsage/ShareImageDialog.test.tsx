@@ -48,7 +48,7 @@ async function settle() {
   })
 }
 
-const dialogProfile = { displayName: 'Ada', subtitle: 'github.com/NanmiCoder/cc-haha' }
+const dialogProfile = { displayName: 'Ada', subtitle: 'github.com/706412584/cc-haha' }
 
 function dialogElement(open: boolean, onClose: () => void, overrides: Partial<Parameters<typeof ShareImageDialog>[0]> = {}) {
   return (

@@ -43,7 +43,7 @@ sudo usermod -aG docker "$USER"
 ### 2. 拉取代码并启动容器
 
 ```bash
-git clone https://github.com/NanmiCoder/cc-haha.git /opt/cc-haha
+git clone https://github.com/706412584/cc-haha.git /opt/cc-haha
 cd /opt/cc-haha
 ```
 
@@ -103,10 +103,10 @@ docker exec -it cc-haha-server claude-haha server pair --public-url https://code
 
 ```bash
 # 海外服务器标准安装
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash
 
 # 国内服务器（腾讯云 / 阿里云）推荐加上 --cn 开启国内镜像加速，并透传外部访问地址
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- \
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- \
   --cn \
   --public-url https://code.example.com
 ```
@@ -141,7 +141,7 @@ systemctl --user status cc-haha-server
 journalctl --user -u cc-haha-server -f
 
 # 升级到最新版本：重新执行一次安装命令即可，脚本会自动拉取新代码并重启服务
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
+curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
 ```
 
 ## 腾讯云与阿里云安全组及防火墙设置 {#firewall}
