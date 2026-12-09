@@ -29,6 +29,29 @@ export type AntigravityStatus = {
   tier?: AntigravityTierInfo
 }
 
+export type AntigravityUpdateCheckResult = {
+  status: 'up_to_date' | 'update_available' | 'not_installed' | 'error'
+  currentVersion?: string
+  latestVersion?: string
+  checkedAt: string
+  changelogUrl: string
+  error?: string
+}
+
+export type AntigravityUpdateResult = {
+  ok: boolean
+  previousVersion?: string
+  currentVersion?: string
+  antigravity: AntigravityStatus
+  error?: string
+}
+
+export type AntigravityLoginStartResult = {
+  flowId: string
+  authorizationUrl: string
+  expiresAt: string
+}
+
 export type ApiFormat =
   | 'anthropic'
   | 'openai_chat'
@@ -111,6 +134,7 @@ export type SavedProvider = {
   models: ModelMapping
   model1mSupport?: Model1mSupport
   autoCompactWindow?: number
+  autoCompactPercent?: number
   modelContextWindows?: ModelContextWindows
   modelMaxOutputTokens?: Record<string, number>
   toolSearchEnabled?: boolean
@@ -152,6 +176,7 @@ export type CreateProviderInput = {
   models: ModelMapping
   model1mSupport?: Model1mSupport
   autoCompactWindow?: number
+  autoCompactPercent?: number
   modelContextWindows?: ModelContextWindows
   modelMaxOutputTokens?: Record<string, number>
   toolSearchEnabled?: boolean
@@ -174,6 +199,7 @@ export type UpdateProviderInput = {
   models?: ModelMapping
   model1mSupport?: Model1mSupport | null
   autoCompactWindow?: number | null
+  autoCompactPercent?: number | null
   modelContextWindows?: ModelContextWindows | null
   modelMaxOutputTokens?: Record<string, number> | null
   toolSearchEnabled?: boolean

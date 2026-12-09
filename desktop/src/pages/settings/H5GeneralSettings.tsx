@@ -1,13 +1,31 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Palette } from 'lucide-react'
 import { useTranslation, type Locale } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useUIStore } from '@/stores/uiStore'
+import { useUIStore, type SidebarPosition } from '@/stores/uiStore'
+import { useCustomThemeStore } from '@/stores/customThemeStore'
 import { settingsApi } from '@/api/settings'
 import { modelsApi } from '@/api/models'
-import { SettingsGroup, SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/settings/SettingsSection'
+import { SettingsBlock, SettingsGroup, SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/settings/SettingsSection'
+import { Button } from '@/components/ui/Button'
 import { SelectField, type SelectFieldProps } from '@/components/ui/SelectField'
 import type { ChatSendBehavior, ThemeMode, UserSettings, EffortLevel } from '@/types/settings'
+import { isDarkTheme } from '@/types/settings'
+import { isPublicAccessRuntime } from '@/lib/publicAccessRuntime'
+import { getServerBaseUrl } from '@/lib/desktopRuntime'
+import { isTouchH5Document } from '@/lib/touchH5'
+import { CustomThemeGallery } from '@/features/themeDiy/CustomThemeGallery'
 import { SettingsHelpTopic } from './SettingsHelpTopic'
+
+function isLocalLoopbackServer(): boolean {
+  if (isPublicAccessRuntime()) return false
+  try {
+    const { hostname } = new URL(getServerBaseUrl())
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
 
 type H5AppearanceOption = 'system' | ThemeMode
 
@@ -16,6 +34,20 @@ export function H5GeneralSettings() {
   const settings = useSettingsStore()
   const theme = useUIStore((state) => state.theme)
   const followSystemTheme = useUIStore((state) => state.followSystemTheme)
+  const sidebarPosition = useUIStore((state) => state.sidebarPosition)
+  const setSidebarPosition = useUIStore((state) => state.setSidebarPosition)
+  const customThemeState = useCustomThemeStore((state) => state.state)
+  const customThemesLoaded = useCustomThemeStore((state) => state.loaded)
+  const loadCustomThemes = useCustomThemeStore((state) => state.loadThemes)
+  const openThemeDiyStudio = useCustomThemeStore((state) => state.openStudio)
+  const selectCustomTheme = useCustomThemeStore((state) => state.selectCustomTheme)
+  const selectBuiltinTheme = useCustomThemeStore((state) => state.selectBuiltinTheme)
+  const themeDiyAvailable = isLocalLoopbackServer()
+  useEffect(() => {
+    if (themeDiyAvailable && !customThemesLoaded) {
+      void loadCustomThemes()
+    }
+  }, [themeDiyAvailable, customThemesLoaded, loadCustomThemes])
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const save = async (patch: Partial<UserSettings>) => {
@@ -66,7 +98,24 @@ export function H5GeneralSettings() {
   )
   return <div className="w-full min-w-0">
     {failed && <p role="alert" className="mb-4 text-[13px] text-[var(--color-error)]">{t('publicAccess.genericError')}</p>}
-    <SettingsSection className="mt-0" title={t('settings.general.appearanceTitle')} description={t('h5Settings.browserOnly')}>
+    <SettingsSection
+      className="mt-0"
+      title={t('settings.general.appearanceTitle')}
+      description={t('h5Settings.browserOnly')}
+      action={
+        themeDiyAvailable ? (
+          <Button
+            size="sm"
+            variant="tonal-outline"
+            data-testid="open-theme-diy-button"
+            icon={<Palette className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            onClick={() => void openThemeDiyStudio({ preferWindow: false })}
+          >
+            {t('themeDiy.entryButton')}
+          </Button>
+        ) : undefined
+      }
+    >
       <SettingsGroup>
         {select<H5AppearanceOption>(t('settings.general.appearanceTitle'), {
           value: appearanceValue,
@@ -74,11 +123,40 @@ export function H5GeneralSettings() {
           onChange: (value) => {
             if (value === 'system') {
               useUIStore.getState().setFollowSystemTheme(true)
+              useCustomThemeStore.getState().syncAppliedOverlay()
               return
             }
             useUIStore.getState().setFollowSystemTheme(false)
+            if (themeDiyAvailable) void selectBuiltinTheme(value)
             void settings.setTheme(value)
           },
+        })}
+        {themeDiyAvailable && (
+          <SettingsBlock className="px-4 pb-4 pt-1">
+            <CustomThemeGallery
+              preferWindow={false}
+              groundFilter={followSystemTheme ? (isDarkTheme(theme) ? 'dark' : 'light') : undefined}
+              selectedThemeId={
+                followSystemTheme
+                  ? (isDarkTheme(theme) ? customThemeState.darkCustomThemeId : customThemeState.lightCustomThemeId)
+                  : customThemeState.activeCustomThemeId
+              }
+              onSelect={(themeId) =>
+                void selectCustomTheme(
+                  themeId,
+                  followSystemTheme ? (isDarkTheme(theme) ? 'dark' : 'light') : 'active',
+                )
+              }
+            />
+          </SettingsBlock>
+        )}
+        {!isTouchH5Document() && select<SidebarPosition>(t('settings.general.appearance.sidebarPosition'), {
+          value: sidebarPosition,
+          options: [
+            { value: 'left', label: t('settings.general.appearance.sidebarPositionLeft') },
+            { value: 'right', label: t('settings.general.appearance.sidebarPositionRight') },
+          ],
+          onChange: setSidebarPosition,
         })}
         {select<Locale>(t('settings.general.languageTitle'), { value: settings.locale, options: languages, onChange: settings.setLocale })}
       </SettingsGroup>

@@ -5,6 +5,7 @@ import { ScheduledTaskTrigger } from '@/components/tasks/ScheduledTaskTrigger'
 import { parseScheduledTaskResult } from '@/lib/scheduledTask'
 import { openSideChat } from '@/lib/workspace/openSideChat'
 import { messageSnippet, traceLayoutMetric, traceSession } from '@/lib/sessionTrace'
+import { getSideChatWorkDir, resolveWorkspaceSessionId } from '@/lib/sideChatSessions'
 import { ConversationImageGalleryContext } from '@/components/chat/conversationImageGallery'
 import { resolveConversationImages } from '@/components/chat/conversationImages'
 import { isImageGenerationToolName } from '@/components/chat/imageGenerationTools'
@@ -28,6 +29,7 @@ import { SETTINGS_TAB_ID, useTabStore } from '../../stores/tabStore'
 import { teamTaskWindowsForSnapshot, useTeamStore } from '../../stores/teamStore'
 import { interruptedTeamNameOf, useTeamPlanStore } from '../../stores/teamPlanStore'
 import { useUIStore } from '../../stores/uiStore'
+import { useActivityDisplayModeStore } from '../../stores/activityDisplayModeStore'
 import { useChatAppearanceStore } from '../../stores/chatAppearanceStore'
 import { t as translateNow, useTranslation } from '../../i18n'
 import { prefersSelectionMenuAbove } from '../../stores/selectionMenuPlacementStore'
@@ -497,9 +499,6 @@ function SelectableChatMessage({
   children: ReactNode
 }) {
   const isLean = useSessionStore(state => state.sessions.some(session => session.id === sessionId && session.agentProfile === 'lean'))
-  const isAntigravityRuntime = useSessionRuntimeStore(state => Boolean(sessionId && state.selections[sessionId]?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID))
-  const isAntigravitySession = useSessionStore(state => state.sessions.some(session => session.id === sessionId && session.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID))
-  const isAntigravity = isAntigravityRuntime || isAntigravitySession
   const rootRef = useRef<HTMLDivElement>(null)
   const selectionMenuRef = useRef<HTMLDivElement>(null)
   const lastSelectionPointerRef = useRef<SelectionPointer | null>(null)
@@ -668,7 +667,7 @@ function SelectableChatMessage({
       }}
     >
       {children}
-      <ChatSelectionMenu selection={currentSelectionMenu} onAdd={addCurrentSelectionToChat} onSideChat={isLean || isAntigravity ? undefined : askSelectionInSideChat} popoverRef={selectionMenuRef} />
+      <ChatSelectionMenu selection={currentSelectionMenu} onAdd={addCurrentSelectionToChat} onSideChat={isLean ? undefined : askSelectionInSideChat} popoverRef={selectionMenuRef} />
     </div>
   )
 }
@@ -925,12 +924,30 @@ export function buildRenderModel(
     return activeTeamCard
   }
 
+  const uniqueToolResultByOriginalId = new Map<string, ToolResult | null>()
   for (const msg of messages) {
     if (msg.type === 'tool_use') {
       toolUseIds.add(msg.toolUseId)
     }
     if (msg.type === 'tool_result') {
       toolResultMap.set(msg.toolUseId, msg)
+      if (msg.originalToolUseId) {
+        uniqueToolResultByOriginalId.set(
+          msg.originalToolUseId,
+          uniqueToolResultByOriginalId.has(msg.originalToolUseId) ? null : msg,
+        )
+      }
+    }
+  }
+  for (const msg of messages) {
+    if (
+      msg.type === 'tool_use' &&
+      msg.toolName === 'AskUserQuestion' &&
+      !msg.parentToolUseId &&
+      !toolResultMap.has(msg.toolUseId)
+    ) {
+      const matched = uniqueToolResultByOriginalId.get(msg.toolUseId)
+      if (matched) toolResultMap.set(msg.toolUseId, matched)
     }
   }
   const hasTeamLifecycleEvidence = Boolean(options.teamTaskWindows?.length) || messages.some((msg) => (
@@ -1627,6 +1644,8 @@ type MessageListProps = {
    * lives behind. Defaults to the card's own ids.
    */
   resolveAgentActivityTarget?: ResolveAgentActivityTarget
+  /** Render non-teammate `user_text` bubbles as Markdown (used for SubAgent task prompts). */
+  renderUserPromptsAsMarkdown?: boolean
 }
 
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 48
@@ -2492,6 +2511,7 @@ export function MessageList({
   decisionsInComposer = false,
   onOpenAgentRun,
   resolveAgentActivityTarget,
+  renderUserPromptsAsMarkdown = false,
 }: MessageListProps = {}) {
   const activeTabId = useTabStore((s) => s.activeTabId)
   const resolvedSessionId = sessionId ?? activeTabId
@@ -2590,9 +2610,11 @@ export function MessageList({
     chatState === 'tool_executing' ||
     hasPendingPermissionCard ||
     (chatState === 'thinking' && Boolean(activeThinkingId))
-  const appearanceSignature = useChatAppearanceStore((state) =>
+  const chatAppearanceSignature = useChatAppearanceStore((state) =>
     `${state.appearance.font}:${state.appearance.fontSize}:${state.appearance.width}`,
   )
+  const activityDisplayMode = useActivityDisplayModeStore((state) => state.mode)
+  const appearanceSignature = `${chatAppearanceSignature}:${activityDisplayMode}`
   const previousAppearanceSignature = useRef(appearanceSignature)
   const pendingAppearanceScrollTop = useRef<number | null>(null)
   const messageListRef = useRef<HTMLDivElement>(null)
@@ -2662,8 +2684,9 @@ export function MessageList({
   const isAntigravityRuntime = useSessionRuntimeStore(state => Boolean(resolvedSessionId && state.selections[resolvedSessionId]?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID))
   const isAntigravitySession = useSessionStore(state => state.sessions.some(session => session.id === resolvedSessionId && session.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID))
   const isAntigravity = isAntigravityRuntime || isAntigravitySession
-  const supportsTurnCheckpoints = !isDirectAgentSession && !isAntigravity
-  const branchActionsDisabled = isAntigravity || isLean || isDirectAgentSession || turnInProgress || hasRunningBackgroundTasks
+  const supportsTurnFileChanges = !isDirectAgentSession
+  const supportsTurnRewind = !isDirectAgentSession && !isAntigravity
+  const branchActionsDisabled = isLean || isDirectAgentSession || turnInProgress || hasRunningBackgroundTasks
   const hasCompactingDivider = messages.some((message) =>
     message.type === 'compact_summary' && message.phase === 'compacting')
 
@@ -3200,7 +3223,7 @@ export function MessageList({
     return null
   }, [renderItems, turnCompletionByMessageId])
   const waitingForReconnect = sessionState?.connectionState === 'reconnecting' || sessionState?.awaitingReconnectSync === true
-  const turnCheckpointQueryPaused = !checkpointHistoryReady || !supportsTurnCheckpoints || turnInProgress ||
+  const turnCheckpointQueryPaused = !checkpointHistoryReady || !supportsTurnFileChanges || turnInProgress ||
     hasRunningBackgroundTasks || waitingForReconnect || sessionState?.awaitingStopIdle === true
   const historyWindowed = sessionState?.historyWindowed === true
   const turnTargetsCurrent = deferredMessages === messages
@@ -3215,11 +3238,11 @@ export function MessageList({
   )) | null>(null)
   // 上次结果可以继续阅读；只有当前请求的结果才可以用于撤销。
   const currentCheckpointResult = checkpointResult?.request === checkpointRequest ? checkpointResult : null
-  const turnUndoBlocked = currentCheckpointResult?.kind !== 'ready'
+  const turnUndoBlocked = !supportsTurnRewind || currentCheckpointResult?.kind !== 'ready'
   const turnChangeLoadError = currentCheckpointResult?.kind === 'error' ? currentCheckpointResult.message : null
   const workspaceChangesFallback = currentCheckpointResult?.kind === 'over-budget' ? currentCheckpointResult : null
   // 断线会重置 historyHydrated，但不会清空正在显示的行；沿用这些行的只读卡片。
-  const canRetainTurnCards = !isDirectAgentSession && (!turnTargetsCurrent || completedTurnTargets.length > 0)
+  const canRetainTurnCards = supportsTurnFileChanges && (!turnTargetsCurrent || completedTurnTargets.length > 0)
   const turnChangeCards = useMemo(() => {
     if (!canRetainTurnCards || checkpointResult?.kind !== 'ready' || checkpointResult.request.sessionId !== resolvedSessionId) {
       return EMPTY_TURN_CHANGE_CARDS
@@ -3228,16 +3251,23 @@ export function MessageList({
       ? checkpointResult.cards
       : rebindTurnChangeCards(checkpointResult.cards, messages)
   }, [canRetainTurnCards, checkpointResult, completedTurnTargets, messages, resolvedSessionId, turnTargetsCurrent])
-  const getConversationImages = useCallback(() => resolvedSessionId ? resolveConversationImages(
-    useChatStore.getState().sessions[resolvedSessionId]?.messages ?? EMPTY_MESSAGES,
-    {
-      sessionId: resolvedSessionId,
-      baseUrl: getServerBaseUrl(),
-      workDir: useWorkspaceContentStore.getState().statusBySession[resolvedSessionId]?.workDir,
-      imageLabel: t('assistantOutputs.kind.image'),
-      changedFilesByTurnId: new Map(turnChangeCards.map((card) => [card.target.messageId, card.checkpoint.code.filesChanged])),
-    },
-  ) : [], [resolvedSessionId, t, turnChangeCards])
+  const getConversationImages = useCallback(() => {
+    if (!resolvedSessionId) return []
+    const workspaceSessionId = resolveWorkspaceSessionId(resolvedSessionId)
+    const statusBySession = useWorkspaceContentStore.getState().statusBySession
+    return resolveConversationImages(
+      useChatStore.getState().sessions[resolvedSessionId]?.messages ?? EMPTY_MESSAGES,
+      {
+        sessionId: workspaceSessionId,
+        baseUrl: getServerBaseUrl(),
+        workDir: statusBySession[workspaceSessionId]?.workDir
+          ?? statusBySession[resolvedSessionId]?.workDir
+          ?? getSideChatWorkDir(resolvedSessionId),
+        imageLabel: t('assistantOutputs.kind.image'),
+        changedFilesByTurnId: new Map(turnChangeCards.map((card) => [card.target.messageId, card.checkpoint.code.filesChanged])),
+      },
+    )
+  }, [resolvedSessionId, t, turnChangeCards])
   const turnCardsByRenderIndex = useMemo(
     () => buildTurnCardInsertionMap(renderItems, turnChangeCards),
     [renderItems, turnChangeCards],
@@ -4279,6 +4309,7 @@ export function MessageList({
               }
               supersededAskUserQuestionIds={supersededAskUserQuestionIds}
               decisionsInComposer={decisionsInComposer}
+              renderUserPromptsAsMarkdown={renderUserPromptsAsMarkdown}
               navigationHighlighted={
                 item.message.type === 'tool_use' &&
                 navigationToolUseIdFor(item, index) === item.message.toolUseId
@@ -4296,6 +4327,7 @@ export function MessageList({
             if (!turnUndoBlocked) setTurnUndoConfirmTarget({ sessionId: resolvedSessionId, checkpointId })
           }
           if (!card.checkpoint.code.available) {
+            if (!supportsTurnRewind) return null
             return (
               <div
                 key={`conversation-rewind-${checkpointId}`}
@@ -4333,6 +4365,7 @@ export function MessageList({
               error={error}
               isUndoing={rewindingTurnId === card.target.messageId}
               undoDisabled={turnUndoBlocked}
+              showUndo={supportsTurnRewind}
               isLatest={card.isLatest}
               onUndo={openUndoDialog}
             />
@@ -4596,6 +4629,7 @@ export const MessageBlock = memo(function MessageBlock({
   consecutiveUserAfter = false,
   supersededAskUserQuestionIds,
   decisionsInComposer = false,
+  renderUserPromptsAsMarkdown = false,
   navigationHighlighted = false,
 }: {
   sessionId?: string | null
@@ -4620,6 +4654,7 @@ export const MessageBlock = memo(function MessageBlock({
   consecutiveUserAfter?: boolean
   supersededAskUserQuestionIds?: ReadonlySet<string>
   decisionsInComposer?: boolean
+  renderUserPromptsAsMarkdown?: boolean
   /** A "locate in chat" jump landed on this tool call. */
   navigationHighlighted?: boolean
 }) {
@@ -4663,6 +4698,7 @@ export const MessageBlock = memo(function MessageBlock({
             teammateAccent={teammateVisual?.accent}
             consecutiveBefore={consecutiveUserBefore}
             consecutiveAfter={consecutiveUserAfter}
+            renderMarkdown={renderUserPromptsAsMarkdown}
           />
         </SelectableChatMessage>
       )
@@ -4754,6 +4790,7 @@ export const MessageBlock = memo(function MessageBlock({
           antigravityToolName={message.antigravityToolName}
           subagentName={message.subagentName}
           supportsAllowAlways={message.supportsAllowAlways}
+          allowAlwaysLabel={message.allowAlwaysLabel}
           markerWhenPending={decisionsInComposer}
         />
       )

@@ -797,6 +797,72 @@ async function checkProjectHostPrerequisites(name: string, config: McpServerConf
   })
 }
 
+const PREFLIGHT_HARDCODED_DESKTOP_PATH_RE = /(?:^|[\s"'=])(?:\/Users\/|\/opt\/homebrew\/|\/Applications\/|[A-Za-z]:\\)/
+
+async function preflightServers(body: Record<string, unknown>): Promise<Response> {
+  const rawServers = body.servers
+  if (!Array.isArray(rawServers) || rawServers.length > 100) {
+    throw ApiError.badRequest('Missing or invalid "servers" array (max 100)')
+  }
+
+  const results: Array<{
+    name: string
+    ok: boolean
+    statusDetail?: string
+  }> = []
+
+  for (const entry of rawServers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue
+    }
+    const rec = entry as Record<string, unknown>
+    const name = typeof rec.name === 'string' ? rec.name.trim() : ''
+    if (!name) continue
+    try {
+      const config = buildServerConfig(rec.config)
+      if ((config.type === 'http' || config.type === 'sse') && config.headersHelper) {
+        results.push({
+          name,
+          ok: false,
+          statusDetail: 'Uses a local headersHelper shell command that cannot be automatically verified on this server.',
+        })
+        continue
+      }
+      if ((config.type ?? 'stdio') === 'stdio') {
+        const stdioConfig = config as McpStdioServerConfig
+        const hasDesktopPathInArgs = (stdioConfig.args ?? []).some((arg) =>
+          PREFLIGHT_HARDCODED_DESKTOP_PATH_RE.test(arg),
+        )
+        const hasDesktopPathInEnv = Object.values(stdioConfig.env ?? {}).some((val) =>
+          PREFLIGHT_HARDCODED_DESKTOP_PATH_RE.test(val),
+        )
+        if (hasDesktopPathInArgs || hasDesktopPathInEnv) {
+          results.push({
+            name,
+            ok: false,
+            statusDetail: 'References a hardcoded desktop path in args or env that may not exist on this server.',
+          })
+          continue
+        }
+      }
+      const status = await getHostPreflightStatus(config, true)
+      results.push({
+        name,
+        ok: status === null,
+        ...(status?.statusDetail ? { statusDetail: status.statusDetail } : {}),
+      })
+    } catch (error) {
+      results.push({
+        name,
+        ok: false,
+        statusDetail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return Response.json({ results })
+}
+
 async function createServer(body: Record<string, unknown>): Promise<Response> {
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if (!name) {
@@ -1124,6 +1190,10 @@ export async function handleMcpApi(
         segments[4]
       ) {
         return toggleServerTool(serverName, decodeURIComponent(segments[4]), body)
+      }
+
+      if (req.method === 'POST' && serverName === 'preflight' && !action) {
+        return preflightServers(body ?? {})
       }
 
       if (req.method === 'POST' && !serverName) {

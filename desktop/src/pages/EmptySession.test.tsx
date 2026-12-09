@@ -190,7 +190,7 @@ vi.mock('../components/controls/PermissionModeSelector', () => ({
 vi.mock('../components/controls/ModelSelector', async () => {
   const React = await vi.importActual<typeof import('react')>('react')
   return {
-    ModelSelector: React.forwardRef<{ open: () => void }, { compact?: boolean; fluid?: boolean; lockedProviderId?: string | null }>(({ compact, fluid, lockedProviderId }, ref) => {
+    ModelSelector: React.forwardRef<{ open: () => void }, { compact?: boolean; fluid?: boolean; lockedProviderId?: string | null; onSelectComplete?: () => void }>(({ compact, fluid, lockedProviderId, onSelectComplete }, ref) => {
       const [open, setOpen] = React.useState(false)
       React.useImperativeHandle(ref, () => ({ open: () => setOpen(true) }), [])
       return (
@@ -201,10 +201,11 @@ vi.mock('../components/controls/ModelSelector', async () => {
             data-compact={compact ? 'true' : 'false'}
             data-fluid={fluid ? 'true' : 'false'}
             data-locked-provider-id={lockedProviderId ?? ''}
+            onClick={() => setOpen(true)}
           >
             Model
           </button>
-          {open && <div data-testid="model-selector-dropdown">Model selector opened</div>}
+          {open && <button type="button" data-testid="model-selector-dropdown" onClick={() => { setOpen(false); onSelectComplete?.() }}>Model selector opened</button>}
         </>
       )
     }),
@@ -229,6 +230,9 @@ import { browserHost } from '../lib/desktopHost/browserHost'
 import { AGENT_TEAMS_NOTICE_STORAGE_KEY } from '../lib/agentTeamsNotice'
 import { getComposerElement, getComposerText, getComposerView, setComposerSelection, setComposerText } from '../components/chat/composerTestUtils'
 import { useVoiceInputStore } from '../stores/voiceInputStore'
+import { browserUseApi } from '../api/browserUse'
+import { useBrowserUseStore } from '../stores/browserUseStore'
+import { useServerConnectionStore } from '../stores/serverConnectionStore'
 
 function okRepositoryContext(overrides: Partial<RepositoryContextResult> = {}): RepositoryContextResult {
   return {
@@ -327,7 +331,14 @@ describe('EmptySession', () => {
     mocks.isTauriRuntime = false
     mocks.voiceSupported.mockReturnValue(false)
     useVoiceInputStore.setState({ catalog: null, loading: false, error: null })
-    useSettingsStore.setState({ locale: 'en', activeProviderName: null, permissionMode: 'default', leanModeEnabled: false })
+    useSettingsStore.setState({
+      locale: 'en',
+      activeProviderName: null,
+      permissionMode: 'default',
+      leanModeEnabled: false,
+      agentTeamsEnabled: true,
+      agentTeamsDefaultForNewSessions: false,
+    })
     useSessionStore.setState(initialSessionState, true)
     useChatStore.setState(initialChatState, true)
     useTabStore.setState(initialTabState, true)
@@ -408,6 +419,37 @@ describe('EmptySession', () => {
     usePluginStore.setState(initialPluginState, true)
     useProviderStore.setState(initialProviderState, true)
     useWorkflowStore.setState(initialWorkflowState, true)
+  })
+
+  it('leaves the draft composer alone after a model pick on touch H5 (#2106)', async () => {
+    document.documentElement.setAttribute('data-touch-h5', '')
+    try {
+      render(<EmptySession />)
+      const editor = screen.getByTestId('empty-session-composer-shell').querySelector('[data-composer-editor]') as HTMLElement
+      const trigger = screen.getByTestId('model-selector')
+      trigger.focus()
+      fireEvent.click(trigger)
+      expect(editor).not.toHaveFocus()
+      fireEvent.click(screen.getByTestId('model-selector-dropdown'))
+
+      await waitFor(() => expect(screen.queryByTestId('model-selector-dropdown')).not.toBeInTheDocument())
+      expect(editor).not.toHaveFocus()
+    } finally {
+      document.documentElement.removeAttribute('data-touch-h5')
+    }
+  })
+
+  it('returns focus to the draft composer after selecting a model (#2106)', async () => {
+    render(<EmptySession />)
+    const editor = screen.getByTestId('empty-session-composer-shell').querySelector('[data-composer-editor]') as HTMLElement
+
+    const trigger = screen.getByTestId('model-selector')
+    trigger.focus()
+    fireEvent.click(trigger)
+    expect(editor).not.toHaveFocus()
+    fireEvent.click(screen.getByTestId('model-selector-dropdown'))
+
+    await waitFor(() => expect(editor).toHaveFocus())
   })
 
   it('drops a starter into the draft and keeps what was already typed', async () => {
@@ -3148,7 +3190,7 @@ describe('EmptySession', () => {
       expect(screen.queryByRole('radiogroup', { name: 'Agent engine' })).not.toBeInTheDocument()
     })
 
-    it('switches to Antigravity on desktop, isolates model/permission/slash controls, hides worktree, and launches with antigravity-acp', async () => {
+    it('switches to Antigravity on desktop, isolates model/permission/slash controls, supports isolated worktree, and launches with antigravity-acp', async () => {
       useProviderStore.setState({
         antigravity: readyAntigravity,
         antigravityEnabled: true,
@@ -3181,14 +3223,15 @@ describe('EmptySession', () => {
       expect(screen.queryByText('/btw')).not.toBeInTheDocument()
       expect(screen.queryByText('/doctor')).not.toBeInTheDocument()
 
-      // Location menu keeps Branch while hiding Worktree radio cards
+      // Location menu exposes both Branch and Worktree radio cards for Antigravity
       await openLaunchMenu()
       const locMenu = await screen.findByRole('menu', { name: 'Location' })
       expect(await within(locMenu).findByRole('menuitem', { name: /Branch/ })).toBeInTheDocument()
-      expect(within(locMenu).queryAllByRole('menuitemradio')).toHaveLength(0)
-      fireEvent.keyDown(document, { key: 'Escape' })
+      const isolatedCard = within(locMenu).getByRole('menuitemradio', { name: /Isolated worktree/ })
+      expect(isolatedCard).toBeInTheDocument()
+      fireEvent.click(isolatedCard)
 
-      // Submitting launches session with Antigravity provider & model
+      // Submitting launches session with Antigravity provider, model, and isolated worktree
       setComposerText('Audit the ACP bridge', 20)
       const runButton = screen.getByRole('button', { name: 'Run' })
       await waitFor(() => expect(runButton).not.toBeDisabled())
@@ -3201,7 +3244,7 @@ describe('EmptySession', () => {
           modelId: 'gemini-3.8-pro',
           effortLevel: 'high',
           permissionMode: 'default',
-          repository: { branch: 'main', worktree: false },
+          repository: { branch: 'main', worktree: true },
         }))
       })
     })
@@ -3463,6 +3506,424 @@ describe('EmptySession', () => {
       })
       expect(document.querySelector('.composer-mention')).toBeNull()
     })
+  })
+
+  describe('default Agent Teams for new sessions', () => {
+    beforeEach(() => {
+      window.localStorage.removeItem('cc-haha-composer-engine')
+      window.localStorage.removeItem('cc-haha-antigravity-last-selection')
+      window.localStorage.removeItem('cc-haha-antigravity-enabled')
+    })
+
+    it('auto-arms Agent Teams on fresh drafts without a cost dialog, wraps the first send, and lets x disarm only the current draft', async () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      mocks.createSession.mockResolvedValue({
+        sessionId: 'default-team-session-1',
+        workDir: '/workspace/project',
+      })
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'oauth' })
+
+      const { unmount } = render(<EmptySession />)
+      await pickProject()
+
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      setComposerText('Coordinate parallel audit', 25)
+      const runButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(runButton).not.toBeDisabled())
+      fireEvent.click(runButton)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('default-team-session-1', expect.objectContaining({
+          type: 'user_message',
+          content: expect.stringContaining('<agent-team-request>'),
+        }))
+      })
+
+      unmount()
+      mocks.wsSend.mockClear()
+      mocks.createSession.mockResolvedValue({
+        sessionId: 'default-team-session-2',
+        workDir: '/workspace/project',
+      })
+
+      // Opening a second fresh draft auto-arms again, and clicking × disarms only this draft.
+      render(<EmptySession />)
+      await pickProject()
+      const chip = screen.getByTestId('agent-team-chip')
+      fireEvent.click(within(chip).getByRole('button'))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+      expect(useSettingsStore.getState().agentTeamsDefaultForNewSessions).toBe(true)
+
+      setComposerText('Single agent question', 21)
+      const secondRunButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(secondRunButton).not.toBeDisabled())
+      fireEvent.click(secondRunButton)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('default-team-session-2', {
+          type: 'user_message',
+          content: 'Single agent question',
+          attachments: [],
+        })
+      })
+    })
+
+    it('gates auto-arming by agentTeamsEnabled for both Claude Code and Antigravity, while auto-arming /swarm on Antigravity when enabled', async () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: false,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      useProviderStore.setState({
+        antigravity: {
+          id: 'antigravity-acp',
+          kind: 'acp',
+          status: 'ready',
+          currentModelId: 'gemini-3.8-pro',
+          currentEffortLevel: 'high',
+          models: [{ id: 'gemini-3.8-pro', name: 'Gemini 3.8 Pro', supportedReasoningEfforts: ['low', 'medium', 'high'] }],
+        },
+        antigravityEnabled: true,
+        hasLoadedProviders: true,
+      })
+      mocks.createSession.mockResolvedValue({
+        sessionId: 'ag-default-team-session-1',
+        workDir: '/workspace/project',
+      })
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'antigravity-acp', antigravityStatus: 'ready' })
+
+      render(<EmptySession />)
+      await pickProject()
+
+      // When agentTeamsEnabled is false (hiding the default toggle in Settings),
+      // neither Claude Code nor Antigravity auto-arms.
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+      const switcher = screen.getByRole('radiogroup', { name: 'Agent engine' })
+      fireEvent.click(within(switcher).getByRole('radio', { name: 'Antigravity' }))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+
+      // Enabling agentTeamsEnabled auto-arms /swarm on Antigravity and wraps the first send.
+      act(() => useSettingsStore.setState({ agentTeamsEnabled: true }))
+      expect(await screen.findByTestId('agent-team-chip')).toBeInTheDocument()
+
+      setComposerText('Parallel investigation', 22)
+      const runButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(runButton).not.toBeDisabled())
+      fireEvent.click(runButton)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('ag-default-team-session-1', {
+          type: 'user_message',
+          content: '/swarm Parallel investigation',
+          attachments: [],
+        })
+      })
+    })
+
+    it('resets per-draft disarm when a retained blank draft moves to another project or when Settings toggles default ON', () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      const { rerender } = render(
+        <EmptySession draftRevision={1} initialWorkDir="/workspace/project-a" visible />,
+      )
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      // Disarm on blank Project A.
+      fireEvent.click(within(screen.getByTestId('agent-team-chip')).getByRole('button'))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+
+      // Moving the retained blank draft to Project B resets the override and auto-arms Project B.
+      rerender(<EmptySession draftRevision={1} initialWorkDir="/workspace/project-b" visible />)
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      // Disarm, toggle default OFF then ON in Settings while blank -> picks up new global default.
+      fireEvent.click(within(screen.getByTestId('agent-team-chip')).getByRole('button'))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+      act(() => useSettingsStore.setState({ agentTeamsDefaultForNewSessions: false }))
+      act(() => useSettingsStore.setState({ agentTeamsDefaultForNewSessions: true }))
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+    })
+
+    it('carries manual disarm across empty-text Run materialization into a 0-message ActiveSession', async () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      mocks.createSession.mockResolvedValue({
+        sessionId: 'materialized-empty-1',
+        workDir: '/workspace/project',
+      })
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'oauth' })
+
+      render(<EmptySession />)
+      await pickProject()
+      fireEvent.click(within(screen.getByTestId('agent-team-chip')).getByRole('button'))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+
+      // Empty-text Run opens a 0-message ActiveSession carrying agentTeamArmed: false.
+      const runButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(runButton).not.toBeDisabled())
+      fireEvent.click(runButton)
+
+      await waitFor(() => {
+        expect(useChatStore.getState().sessions['materialized-empty-1']?.composerPrefill).toMatchObject({
+          text: '',
+          agentTeamArmed: false,
+        })
+      })
+    })
+
+    it('drops auto-armed Agent Teams on mobile Lean switch and does not re-arm on return to Standard', async () => {
+      mocks.isMobile = true
+      useSettingsStore.setState({
+        leanModeEnabled: true,
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+
+      render(<EmptySession />)
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+      fireEvent.click(within(screen.getByTestId('mobile-composer-sheet')).getByRole('button', { name: /^Agent mode/ }))
+      fireEvent.click(within(await screen.findByTestId('agent-profile-sheet')).getByRole('radio', { name: /Lean · experimental/ }))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+      expect(useUIStore.getState().toasts.some((toast) => /team|Agent Team/i.test(toast.message))).toBe(true)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+      fireEvent.click(within(screen.getByTestId('mobile-composer-sheet')).getByRole('button', { name: /^Agent mode/ }))
+      fireEvent.click(within(await screen.findByTestId('agent-profile-sheet')).getByRole('radio', { name: /^Standard/ }))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+    })
+
+    it('does not auto-arm when the user switches the draft into Lean mode', async () => {
+      useSettingsStore.setState({
+        leanModeEnabled: true,
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+
+      render(<EmptySession />)
+      await pickProject()
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+      fireEvent.click(screen.getByRole('radio', { name: 'Lean' }))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+
+      // Switching back to Standard in the same draft does not silently re-arm Agent Teams.
+      fireEvent.click(screen.getByRole('radio', { name: 'Standard' }))
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+    })
+
+    it('does not wrap leading slash commands with Agent Team or /swarm when auto-armed on turn 1', async () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      mocks.createSession.mockResolvedValueOnce({
+        sessionId: 'slash-cc-1',
+        workDir: '/workspace/project',
+      })
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'oauth' })
+
+      const { unmount } = render(<EmptySession />)
+      await pickProject()
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      setComposerText('/init', 5)
+      const runButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(runButton).not.toBeDisabled())
+      fireEvent.click(runButton)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('slash-cc-1', expect.objectContaining({
+          type: 'user_message',
+          content: '/init',
+        }))
+      })
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+      unmount()
+
+      // Antigravity engine: /plan must not be hijacked into `/swarm /plan`.
+      mocks.wsSend.mockClear()
+      useProviderStore.setState({
+        antigravity: {
+          id: 'antigravity-acp',
+          kind: 'acp',
+          status: 'ready',
+          models: [],
+        },
+        antigravityEnabled: true,
+      })
+      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+      mocks.createSession.mockResolvedValueOnce({
+        sessionId: 'slash-agy-1',
+        workDir: '/workspace/project',
+      })
+
+      render(<EmptySession />)
+      await pickProject()
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      setComposerText('/plan refactor', 14)
+      const agyRun = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(agyRun).not.toBeDisabled())
+      fireEvent.click(agyRun)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('slash-agy-1', expect.objectContaining({
+          type: 'user_message',
+          content: '/plan refactor',
+        }))
+      })
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+    })
+
+    it('still wraps and disarms prompts starting with a Unix file path (/Users/..., /tmp/...)', async () => {
+      useSettingsStore.setState({
+        agentTeamsEnabled: true,
+        agentTeamsDefaultForNewSessions: true,
+      })
+      mocks.createSession.mockResolvedValueOnce({
+        sessionId: 'path-cc-1',
+        workDir: '/workspace/project',
+      })
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'oauth' })
+
+      const { unmount } = render(<EmptySession />)
+      await pickProject()
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      setComposerText('/Users/alice/spec.md implement in parallel', 42)
+      const runButton = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(runButton).not.toBeDisabled())
+      fireEvent.click(runButton)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('path-cc-1', expect.objectContaining({
+          type: 'user_message',
+          content: expect.stringContaining('<agent-team-request>'),
+        }))
+      })
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+      unmount()
+
+      // Antigravity engine: Unix path still wraps with /swarm and disarms.
+      mocks.wsSend.mockClear()
+      useProviderStore.setState({
+        antigravity: {
+          id: 'antigravity-acp',
+          kind: 'acp',
+          status: 'ready',
+          models: [],
+        },
+        antigravityEnabled: true,
+      })
+      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+      mocks.createSession.mockResolvedValueOnce({
+        sessionId: 'path-agy-1',
+        workDir: '/workspace/project',
+      })
+
+      render(<EmptySession />)
+      await pickProject()
+      expect(screen.getByTestId('agent-team-chip')).toBeInTheDocument()
+
+      setComposerText('/tmp/plan.md review', 19)
+      const agyRun = screen.getByRole('button', { name: 'Run' })
+      await waitFor(() => expect(agyRun).not.toBeDisabled())
+      fireEvent.click(agyRun)
+
+      await waitFor(() => {
+        expect(mocks.wsSend).toHaveBeenCalledWith('path-agy-1', expect.objectContaining({
+          type: 'user_message',
+          content: '/swarm /tmp/plan.md review',
+        }))
+      })
+      expect(screen.queryByTestId('agent-team-chip')).not.toBeInTheDocument()
+    })
+  })
+
+  it('locks Browser Use pill to the remote host in EmptySession and opens the live-view modal on click', async () => {
+    const previousHost = window.desktopHost
+    const previousConn = useServerConnectionStore.getState()
+    const originalWs = globalThis.WebSocket
+    class StubWs {
+      static OPEN = 1
+      static CLOSED = 3
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((e: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      send() {}
+      close() { this.readyState = 3 }
+    }
+    window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
+    vi.stubGlobal('WebSocket', StubWs)
+    useBrowserUseStore.getState().reset()
+    useBrowserUseStore.setState({
+      config: {
+        enabled: true,
+        preferredTarget: 'chrome',
+        showCursorOverlay: true,
+        autoOpenWorkspacePanel: true,
+        managedChromeHeadless: false,
+      },
+      loaded: true,
+    })
+    useServerConnectionStore.setState({
+      activeMode: 'remote',
+      hostInfo: { hostname: 'Mac-mini', platform: 'darwin', arch: 'arm64' } as never,
+      capabilities: { ...previousConn.capabilities, workspaceBrowserBridge: false },
+    })
+    const getConfigSpy = vi.spyOn(browserUseApi, 'getConfig').mockResolvedValue({
+      enabled: true,
+      preferredTarget: 'chrome',
+      showCursorOverlay: true,
+      autoOpenWorkspacePanel: true,
+      managedChromeHeadless: false,
+    })
+    const resolveSpy = vi.spyOn(browserUseApi, 'resolveLiveViewWsUrl').mockResolvedValue(
+      'ws://mac-mini.local:3456/ws/browser-use-live/active?ticket=wst_empty',
+    )
+
+    try {
+      render(<EmptySession />)
+      fireEvent.click(screen.getByLabelText('Open composer tools'))
+      const row = await screen.findByRole('option', { name: /Browser Use/ })
+      await waitFor(() => expect(row.querySelector('input[type="checkbox"]')).not.toBeNull())
+      fireEvent.click(row.querySelector('input[type="checkbox"]')!)
+
+      const pill = await screen.findByTestId('browser-use-target-pill')
+      expect(pill).toHaveTextContent('Remote (Mac-mini)')
+      expect(pill).not.toHaveTextContent('Workspace')
+
+      fireEvent.click(within(pill).getByRole('button', { name: /Open remote browser live view on Mac-mini/i }))
+      expect(await screen.findByRole('dialog')).toHaveTextContent(/Remote Browser Live View/i)
+      await waitFor(() => {
+        expect(resolveSpy).toHaveBeenCalled()
+      })
+    } finally {
+      window.desktopHost = previousHost
+      vi.unstubAllGlobals()
+      globalThis.WebSocket = originalWs
+      resolveSpy.mockRestore()
+      getConfigSpy.mockRestore()
+      useBrowserUseStore.getState().reset()
+      useServerConnectionStore.setState({
+        activeMode: previousConn.activeMode,
+        hostInfo: previousConn.hostInfo,
+        capabilities: previousConn.capabilities,
+      })
+    }
   })
 
 })

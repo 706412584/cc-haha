@@ -1,4 +1,8 @@
-import { getSideChat, isSideChatId } from '../services/sideChatRegistry.js'
+import { getSideChat, isSideChatId, THEME_DIY_PARENT_SENTINEL, type SideChat } from '../services/sideChatRegistry.js'
+
+function isThemeDiySideChat(side: SideChat | undefined): side is SideChat {
+  return Boolean(side && side.parentSessionId === THEME_DIY_PARENT_SENTINEL)
+}
 import { migrationMaintenance } from '../migrationMaintenance.js'
 /**
  * WebSocket connection handler
@@ -66,6 +70,7 @@ import {
   applyModel1mSupport,
   getPresetDefaultEnv,
   getPresetReasoningProviderKind,
+  resolveManagedSettingsModelForActiveProvider,
 } from '../services/providerRuntimeEnv.js'
 import { PROVIDER_PRESETS } from '../config/providerPresets.js'
 import { isOpenAIOfficialProviderId } from '../services/openaiOfficialProvider.js'
@@ -278,6 +283,7 @@ const sessionTitleState = new Map<string, {
   startedGenerationKeys: Set<string>
   generationSeq: number
 }>()
+const antigravityTitleSyncSeq = new Map<string, symbol>()
 
 export type RuntimeOverride = {
   providerId: string | null
@@ -1017,8 +1023,15 @@ function translateCliUsage(usage: unknown): TokenUsage {
 export type WebSocketData = {
   sessionId: string
   connectedAt: number
-  /** `p2p` is the desktop WebRTC endpoint's relay link; index.ts routes it to the P2P broker. */
-  channel: 'client' | 'sdk' | 'p2p'
+  /** `p2p` is the desktop WebRTC endpoint's relay link; `browser-live` streams CDP screencast frames. */
+  channel: 'client' | 'sdk' | 'p2p' | 'browser-live'
+  browserLiveTabId?: string
+  browserLiveSessionId?: string
+  browserLiveDetach?: () => void
+  browserLiveSwitchTab?: (tabId: string) => Promise<string>
+  browserLiveClosed?: boolean
+  /** True when the WebSocket client connected remotely (remote Desktop or remote H5 browser). */
+  remoteClient?: boolean
   clientKind?: 'full' | 'pet'
   /** Only a machine-token authenticated local socket may take over an IM lease. */
   powerActivityLeaseAuthorized?: boolean
@@ -1038,6 +1051,21 @@ export type WebSocketData = {
 // Active WebSocket clients, grouped by session. Desktop, H5, and IM adapters can
 // legitimately watch the same running session at the same time.
 const activeSessions = new Map<string, Set<SessionConnection>>()
+
+/**
+ * Returns true when at least one active WebSocket client attached to `sessionId`
+ * is a remote client (e.g. a laptop connected to a Mac mini Desktop Host or H5).
+ */
+export function isSessionObservedByRemoteClient(sessionId: string): boolean {
+  const clients = activeSessions.get(sessionId)
+  if (!clients || clients.size === 0) return false
+  for (const client of clients) {
+    if (client.data.channel === 'client' && client.data.remoteClient) {
+      return true
+    }
+  }
+  return false
+}
 let activePetClient: SessionConnection | null = null
 
 const clientOutputCallbacks = new Map<
@@ -2511,17 +2539,127 @@ function applyDeferredRuntimeRestartAfterActiveTurn(
     ) {
       return
     }
+    if (
+      currentOverride.providerId === ANTIGRAVITY_PROVIDER_ID &&
+      conversationService.getSessionRuntimeSelection(sessionId)?.providerId === ANTIGRAVITY_PROVIDER_ID
+    ) {
+      const liveBefore = conversationService.getSessionRuntimeSelection(sessionId)
+      const liveFallbackOverride: RuntimeOverride | undefined = liveBefore
+        ? {
+            providerId: liveBefore.providerId,
+            modelId: liveBefore.modelId ?? ANTIGRAVITY_DEFAULT_MODEL,
+            ...(liveBefore.effortLevel ? { effort: liveBefore.effortLevel } : {}),
+          }
+        : undefined
+      const applied = await applyInProcessAntigravityConfig(ws, sessionId, currentOverride, {
+        prevOverride: liveFallbackOverride,
+        prevOverrideVersion: undefined,
+        persistAndBroadcastOnRollback: true,
+        broadcastErrorToSession: true,
+      })
+      if (applied) return
+    }
+    if (isSideChatId(sessionId)) {
+      sendMessage(ws, {
+        type: 'error',
+        code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE',
+        message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change provider or reasoning effort.',
+      })
+      return
+    }
     await restartSessionWithRuntimeConfig(ws, sessionId)
   })
+}
+
+async function applyInProcessAntigravityConfig(
+  ws: SessionConnection,
+  sessionId: string,
+  nextOverride: RuntimeOverride,
+  rollback?: {
+    prevOverride: RuntimeOverride | undefined
+    prevOverrideVersion: number | undefined
+    persistAndBroadcastOnRollback?: boolean
+    broadcastErrorToSession?: boolean
+  },
+): Promise<boolean> {
+  const beforeLiveSelection = conversationService.getSessionRuntimeSelection(sessionId)
+  try {
+    const updated = await conversationService.setAntigravityConfig(sessionId, {
+      modelId: nextOverride.modelId,
+      effortLevel: nextOverride.effort,
+    })
+    if (!updated) return false
+    const afterLiveSelection = conversationService.getSessionRuntimeSelection(sessionId)
+    const effectiveOverride: RuntimeOverride = {
+      ...nextOverride,
+      providerId: ANTIGRAVITY_PROVIDER_ID,
+      modelId: afterLiveSelection?.modelId ?? nextOverride.modelId,
+      ...(afterLiveSelection?.effortLevel ? { effort: afterLiveSelection.effortLevel } : { effort: undefined }),
+    }
+    if (!effectiveOverride.effort) delete effectiveOverride.effort
+    runtimeOverrides.set(sessionId, effectiveOverride)
+    await persistSessionRuntimeConfig(sessionId, effectiveOverride)
+    broadcastAppliedRuntimeConfig(sessionId)
+    return true
+  } catch (err) {
+    const afterLiveSelection = conversationService.getSessionRuntimeSelection(sessionId)
+    const modelPartiallyApplied =
+      afterLiveSelection?.providerId === ANTIGRAVITY_PROVIDER_ID &&
+      afterLiveSelection.modelId !== beforeLiveSelection?.modelId
+    if (modelPartiallyApplied) {
+      const partialOverride: RuntimeOverride = {
+        providerId: ANTIGRAVITY_PROVIDER_ID,
+        modelId: afterLiveSelection.modelId ?? ANTIGRAVITY_DEFAULT_MODEL,
+        ...(afterLiveSelection.effortLevel ? { effort: afterLiveSelection.effortLevel } : {}),
+      }
+      runtimeOverrides.set(sessionId, partialOverride)
+      await persistSessionRuntimeConfig(sessionId, partialOverride).catch(() => undefined)
+      broadcastAppliedRuntimeConfig(sessionId)
+    } else if (rollback) {
+      if (rollback.prevOverride) {
+        runtimeOverrides.set(sessionId, rollback.prevOverride)
+      } else {
+        runtimeOverrides.delete(sessionId)
+      }
+      if (!rollback.persistAndBroadcastOnRollback) {
+        if (rollback.prevOverrideVersion === undefined) {
+          runtimeOverrideVersions.delete(sessionId)
+        } else {
+          runtimeOverrideVersions.set(sessionId, rollback.prevOverrideVersion)
+        }
+      } else if (rollback.prevOverride) {
+        await persistSessionRuntimeConfig(sessionId, rollback.prevOverride).catch(() => undefined)
+        broadcastAppliedRuntimeConfig(sessionId)
+      }
+    }
+    const errMsg = err instanceof Error ? err.message : String(err)
+    const code = err instanceof AntigravityError ? err.code : 'RUNTIME_CONFIG_INVALID'
+    if (rollback?.broadcastErrorToSession) {
+      sendToSession(sessionId, { type: 'error', message: errMsg, code })
+    } else {
+      sendMessage(ws, { type: 'error', message: errMsg, code })
+    }
+    return true
+  }
 }
 
 async function handleDesktopClearCommand(
   ws: SessionConnection,
 ) {
-  cancelQueuedUserAdmissions(ws.data.sessionId)
-  const turnToCancel = activeUserTurns.get(ws.data.sessionId)
+  const { sessionId } = ws.data
+  const side = getSideChat(sessionId)
+  if (isSideChatId(sessionId) && !isThemeDiySideChat(side)) {
+    sendToSession(sessionId, {
+      type: 'error',
+      message: 'Open a new side chat to clear temporary history',
+      code: 'SESSION_CLEAR_FAILED',
+    })
+    return
+  }
+  cancelQueuedUserAdmissions(sessionId)
+  const turnToCancel = activeUserTurns.get(sessionId)
   if (turnToCancel) turnToCancel.cancelled = true
-  await enqueueRuntimeTransition(ws.data.sessionId, () =>
+  await enqueueRuntimeTransition(sessionId, () =>
     performDesktopClearCommand(ws, turnToCancel),
   )
 }
@@ -2567,8 +2705,14 @@ async function performDesktopClearCommand(
     clearPrewarmState(sessionId)
   }
 
+  const side = getSideChat(sessionId)
   try {
-    await sessionService.clearSessionTranscript(sessionId, workDir || undefined, permissionMode)
+    if (isThemeDiySideChat(side)) {
+      side.started = false
+      side.cliSessionId = crypto.randomUUID()
+    } else {
+      await sessionService.clearSessionTranscript(sessionId, workDir || undefined, permissionMode)
+    }
     forgetAntigravitySwarmSessionMappingsForSession(sessionId)
   } catch (err) {
     sessionClearInProgress.delete(sessionId)
@@ -2594,6 +2738,7 @@ async function performDesktopClearCommand(
   taskNotificationPersistence.delete(sessionId)
   sessionSlashCommands.delete(sessionId)
   sessionTitleState.delete(sessionId)
+  antigravityTitleSyncSeq.delete(sessionId)
   cleanupStreamState(sessionId)
   sessionClearInProgress.delete(sessionId)
 
@@ -2622,6 +2767,9 @@ async function performDesktopClearCommand(
 
 async function handlePrewarmSession(ws: SessionConnection) {
   const { sessionId } = ws.data
+  if (isSideChatId(sessionId)) {
+    return
+  }
   if (conversationService.hasSession(sessionId) || sessionStartupPromises.has(sessionId)) {
     return
   }
@@ -2638,6 +2786,11 @@ async function handlePrewarmSession(ws: SessionConnection) {
 
   if (launchInfo?.repository) {
     console.log(`[WS] Skipping prewarm for pending repository launch session ${sessionId}`)
+    return
+  }
+
+  if (launchInfo?.antigravityForkSeedPending) {
+    console.log(`[WS] Skipping prewarm for pending Antigravity fork session ${sessionId}`)
     return
   }
 
@@ -2803,17 +2956,25 @@ function extractSessionModeUpdate(
   return undefined
 }
 
-function waitForTurnResultOrTimeout(sessionId: string, timeoutMs: number): Promise<void> {
+function waitForTurnResultOrTimeout(
+  sessionId: string,
+  timeoutMs: number,
+): Promise<{ observedPermissionMode?: PermissionMode }> {
   return new Promise((resolve) => {
+    let observedPermissionMode: PermissionMode | undefined
     const timeout = setTimeout(() => {
       conversationService.removeOutputCallback(sessionId, callback)
-      resolve()
+      resolve({ observedPermissionMode })
     }, timeoutMs)
     const callback = (msg: any) => {
+      const mode = getCliPermissionModeBroadcast(msg)
+      if (mode) {
+        observedPermissionMode = mode
+      }
       if (msg?.type !== 'result') return
       clearTimeout(timeout)
       conversationService.removeOutputCallback(sessionId, callback)
-      resolve()
+      resolve({ observedPermissionMode })
     }
     conversationService.onOutput(sessionId, callback)
   })
@@ -2826,7 +2987,7 @@ function rejectStartedSideChatProviderChange(
 ): boolean {
   const { sessionId } = ws.data
   const side = getSideChat(sessionId)
-  if (!side?.started) return false
+  if (!side?.started || isThemeDiySideChat(side)) return false
   const providerId = runtimeOverrides.get(sessionId)?.providerId ?? side.launchInfo.runtimeProviderId ?? null
   if (providerId === requestedProviderId) return false
   sendMessage(ws, {
@@ -2892,16 +3053,23 @@ async function handlePlanApprovalWithRuntimeOverride(
     return
   }
 
-  if (isSideChatId(sessionId) && (currentProviderId !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== currentEffort) || (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false))) {
+  const canSwitchAntigravityInProcess =
+    conversationService.hasSession(sessionId) &&
+    currentProviderId === ANTIGRAVITY_PROVIDER_ID &&
+    nextOverride.providerId === ANTIGRAVITY_PROVIDER_ID
+
+  if (isSideChatId(sessionId) && !canSwitchAntigravityInProcess && (currentProviderId !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== currentEffort) || (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false))) {
     sendMessage(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'Open a new side chat to change provider or reasoning effort.', permissionRequestId: message.requestId })
     return
   }
 
   const canSwitchInProcess =
-    conversationService.hasSession(sessionId) &&
-    currentProviderId === nextOverride.providerId &&
-    (nextOverride.effort === undefined || nextOverride.effort === currentEffort) &&
-    (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+    canSwitchAntigravityInProcess || (
+      conversationService.hasSession(sessionId) &&
+      currentProviderId === nextOverride.providerId &&
+      (nextOverride.effort === undefined || nextOverride.effort === currentEffort) &&
+      (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+    )
 
   if (canSwitchInProcess) {
     // Same provider: the CLI is blocked on this very permission request, so a
@@ -2910,10 +3078,28 @@ async function handlePlanApprovalWithRuntimeOverride(
     // On failure the transition rejects, the catch in handlePermissionResponse
     // reports it, and the permission stays pending (override untouched).
     await enqueueRuntimeTransition(sessionId, async () => {
-      if (!await conversationService.setModel(sessionId, nextOverride.modelId)) throw new Error('The planning runtime is no longer available.')
-      const appliedOverride = nextOverride.effort === undefined && currentEffort
-        ? { ...nextOverride, effort: currentEffort, requestedConfig: nextOverride.requestedConfig ?? message.runtimeOverride }
-        : nextOverride
+      let appliedOverride: RuntimeOverride
+      if (canSwitchAntigravityInProcess) {
+        if (!await conversationService.setAntigravityConfig(sessionId, {
+          modelId: nextOverride.modelId,
+          effortLevel: nextOverride.effort,
+        })) throw new Error('The planning runtime is no longer available.')
+        const afterLive = conversationService.getSessionRuntimeSelection(sessionId)
+        appliedOverride = {
+          ...nextOverride,
+          providerId: ANTIGRAVITY_PROVIDER_ID,
+          modelId: afterLive?.modelId ?? nextOverride.modelId,
+          ...(afterLive?.effortLevel ? { effort: afterLive.effortLevel } : { effort: undefined }),
+        }
+        if (!appliedOverride.effort) delete appliedOverride.effort
+      } else {
+        if (!await conversationService.setModel(sessionId, nextOverride.modelId)) {
+          throw new Error('The planning runtime is no longer available.')
+        }
+        appliedOverride = nextOverride.effort === undefined && currentEffort
+          ? { ...nextOverride, effort: currentEffort, requestedConfig: nextOverride.requestedConfig ?? message.runtimeOverride }
+          : nextOverride
+      }
       rejectedRuntimeConfigs.delete(sessionId)
       runtimeOverrides.set(sessionId, appliedOverride)
       runtimeOverrideVersions.set(
@@ -2931,6 +3117,9 @@ async function handlePlanApprovalWithRuntimeOverride(
   // so this automates the manual "respond → stop → switch model → continue"
   // flow. The interrupted turn may bill one partial request to the planning
   // model — same as the manual flow.
+  const explicitTargetMode = message.allowed
+    ? extractSessionModeUpdate(message.permissionUpdates)
+    : 'plan'
   await enqueueRuntimeTransition(sessionId, async () => {
     rejectedRuntimeConfigs.delete(sessionId)
     runtimeOverrides.set(sessionId, nextOverride)
@@ -2939,23 +3128,44 @@ async function handlePlanApprovalWithRuntimeOverride(
       (runtimeOverrideVersions.get(sessionId) ?? 0) + 1,
     )
     await persistSessionRuntimeConfig(sessionId, nextOverride)
-    const targetMode = message.allowed
-      ? extractSessionModeUpdate(message.permissionUpdates)
-      : 'plan'
-    if (targetMode) {
-      await persistSessionPermissionMode(sessionId, targetMode)
+    if (explicitTargetMode) {
+      await persistSessionPermissionMode(sessionId, explicitTargetMode)
     }
   })
 
-  await finalizePermissionResponse(ws, message)
+  // Register before sending the permission response and interrupt so any
+  // permission-mode status broadcast emitted by ExitPlanMode before the
+  // interrupted result is captured deterministically.
+  const turnSettled = waitForTurnResultOrTimeout(sessionId, 10_000)
+  finalizePermissionResponse(ws, message)
   handleStopGeneration(ws)
   // Let the CLI write the interrupted result before the restart kills the
   // process. The timeout only bounds a wedged interrupt — the restart's own
   // stopSession is the hard guarantee.
-  await waitForTurnResultOrTimeout(sessionId, 10_000)
+  const { observedPermissionMode } = await turnSettled
 
   let restarted = false
   await enqueueRuntimeTransition(sessionId, async () => {
+    if (message.allowed && !explicitTargetMode) {
+      // Plain "Approve plan" carries no explicit setMode update; ExitPlanMode
+      // restores prePlanMode ?? 'default'. Persist the mode observed from the
+      // old CLI (or fall back to 'default' if interrupted before broadcast while
+      // metadata is still 'plan') so restart never relaunches in plan mode.
+      let postApprovalMode: PermissionMode | undefined =
+        observedPermissionMode && observedPermissionMode !== 'plan'
+          ? observedPermissionMode
+          : undefined
+      if (!postApprovalMode) {
+        const persistedMode = await getSessionPermissionMode(sessionId)
+        const liveMode = conversationService.getSessionPermissionMode(sessionId)
+        if (persistedMode === 'plan' || liveMode === 'plan') {
+          postApprovalMode = 'default'
+        }
+      }
+      if (postApprovalMode) {
+        await persistSessionPermissionMode(sessionId, postApprovalMode)
+      }
+    }
     restarted = await restartSessionWithRuntimeConfig(ws, sessionId)
   })
   if (!restarted) return
@@ -3414,26 +3624,90 @@ async function handleSetRuntimeConfig(
     const previous = currentSelection ? currentSelection.providerId : launch?.runtimeProviderId
     const selectingAntigravity = nextOverride.providerId === ANTIGRAVITY_PROVIDER_ID
     const changingAgent = selectingAntigravity !== (previous === ANTIGRAVITY_PROVIDER_ID)
-    const workspaceUnsupported = selectingAntigravity && (!launch || isSideChatId(sessionId) || launch.agentProfile === 'lean' || launch.repository?.worktree || !sessionService.shouldPersistSession())
-    const lockedToAnotherAgent = changingAgent && (
+    const side = getSideChat(sessionId)
+    const isThemeDiy = isThemeDiySideChat(side)
+    const workspaceUnsupported = selectingAntigravity && (
+      !launch ||
+      launch.agentProfile === 'lean' ||
+      (!isThemeDiy && !sessionService.shouldPersistSession())
+    )
+    const isUnstartedStandaloneSideChat = Boolean(side && !side.started && !side.resumePath)
+    const lockedToAnotherAgent = !isThemeDiy && changingAgent && (
       conversationService.hasSession(sessionId) ||
       Boolean(launch?.nativeSessionId) ||
-      (launch?.transcriptMessageCount ?? 0) > 0
+      (launch?.transcriptMessageCount ?? 0) > 0 ||
+      (isSideChatId(sessionId) && !isUnstartedStandaloneSideChat)
     )
     if (workspaceUnsupported || lockedToAnotherAgent) {
       const detail = workspaceUnsupported
-        ? 'Antigravity requires a standard chat with history enabled in the original checkout.'
+        ? 'Antigravity requires a standard chat with history enabled.'
         : 'Start a new chat to switch between Antigravity and Claude Code.'
       rejectedRuntimeConfigs.set(sessionId, detail)
       sendMessage(ws, { type: 'error', message: detail, code: 'ANTIGRAVITY_UNSUPPORTED' })
       return
     }
-    const side = getSideChat(sessionId)
     if (side?.started) {
       const current = runtimeOverrides.get(sessionId)
       const provider = current?.providerId ?? side.launchInfo.runtimeProviderId ?? null
+      if (provider === ANTIGRAVITY_PROVIDER_ID && nextOverride.providerId === ANTIGRAVITY_PROVIDER_ID) {
+        if (!conversationService.hasSession(sessionId)) {
+          if (isThemeDiy) {
+            side.started = false
+            side.cliSessionId = crypto.randomUUID()
+            rejectedRuntimeConfigs.delete(sessionId)
+            runtimeOverrides.set(sessionId, nextOverride)
+            runtimeOverrideVersions.set(sessionId, (runtimeOverrideVersions.get(sessionId) ?? 0) + 1)
+            await persistSessionRuntimeConfig(sessionId, nextOverride)
+            broadcastAppliedRuntimeConfig(sessionId)
+            return
+          }
+          sendMessage(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change model or reasoning effort.' })
+          return
+        }
+        rejectedRuntimeConfigs.delete(sessionId)
+        const prevOverrideVersion = runtimeOverrideVersions.get(sessionId)
+        runtimeOverrides.set(sessionId, nextOverride)
+        runtimeOverrideVersions.set(sessionId, (prevOverrideVersion ?? 0) + 1)
+        if (deferAntigravityRuntimeRestart(ws, nextOverride)) {
+          await persistSessionRuntimeConfig(sessionId, nextOverride)
+          return
+        }
+        const handled = await applyInProcessAntigravityConfig(ws, sessionId, nextOverride, {
+          prevOverride: current,
+          prevOverrideVersion,
+          persistAndBroadcastOnRollback: true,
+        })
+        if (!handled) {
+          if (current) runtimeOverrides.set(sessionId, current)
+          else runtimeOverrides.delete(sessionId)
+          if (prevOverrideVersion === undefined) runtimeOverrideVersions.delete(sessionId)
+          else runtimeOverrideVersions.set(sessionId, prevOverrideVersion)
+          sendMessage(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change model or reasoning effort.' })
+        }
+        return
+      }
       const effort = current?.effort ?? side.launchInfo.effortLevel
-      if (!conversationService.hasSession(sessionId) || provider !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== effort) || (current?.openAIFastMode ?? side.launchInfo.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false)) {
+      const needsRestart = !conversationService.hasSession(sessionId) ||
+        provider !== nextOverride.providerId ||
+        (nextOverride.effort !== undefined && nextOverride.effort !== effort) ||
+        (current?.openAIFastMode ?? side.launchInfo.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false)
+      if (needsRestart) {
+        if (isThemeDiy) {
+          // Theme DIY state lives in ThemeService on the server, so switching between
+          // Antigravity and CC-Haha models (or changing provider/effort) can cleanly
+          // recycle the underlying subprocess while keeping the live theme draft intact.
+          await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
+          conversationService.clearOutputCallbacks(sessionId)
+          clearPrewarmState(sessionId)
+          side.started = false
+          side.cliSessionId = crypto.randomUUID()
+          rejectedRuntimeConfigs.delete(sessionId)
+          runtimeOverrides.set(sessionId, nextOverride)
+          runtimeOverrideVersions.set(sessionId, (runtimeOverrideVersions.get(sessionId) ?? 0) + 1)
+          await persistSessionRuntimeConfig(sessionId, nextOverride)
+          broadcastAppliedRuntimeConfig(sessionId)
+          return
+        }
         sendMessage(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change provider or reasoning effort.' })
         return
       }
@@ -3503,6 +3777,51 @@ async function handleSetRuntimeConfig(
       ) {
         return
       }
+      if (
+        nextOverride.providerId === ANTIGRAVITY_PROVIDER_ID &&
+        conversationService.getSessionRuntimeSelection(sessionId)?.providerId === ANTIGRAVITY_PROVIDER_ID
+      ) {
+        if (deferAntigravityRuntimeRestart(ws, nextOverride)) {
+          return
+        }
+        const handled = await applyInProcessAntigravityConfig(ws, sessionId, nextOverride, {
+          prevOverride,
+          prevOverrideVersion,
+          persistAndBroadcastOnRollback: true,
+        })
+        if (handled) return
+      }
+      if (isSideChatId(sessionId)) {
+        const liveRuntime = conversationService.getSessionRuntimeSelection(sessionId)
+        const sameProvider = (liveRuntime?.providerId ?? null) === nextOverride.providerId
+        const sameEffort = nextOverride.effort === undefined || nextOverride.effort === liveRuntime?.effortLevel
+        const sameFast = (liveRuntime?.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+        if (sameProvider && sameEffort && sameFast && nextOverride.providerId !== ANTIGRAVITY_PROVIDER_ID) {
+          await conversationService.setModel(sessionId, nextOverride.modelId)
+          broadcastAppliedRuntimeConfig(sessionId)
+          return
+        }
+        if (isThemeDiy && side) {
+          await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
+          conversationService.clearOutputCallbacks(sessionId)
+          clearPrewarmState(sessionId)
+          side.started = false
+          side.cliSessionId = crypto.randomUUID()
+          await persistSessionRuntimeConfig(sessionId, nextOverride)
+          broadcastAppliedRuntimeConfig(sessionId)
+          return
+        }
+        if (prevOverride) runtimeOverrides.set(sessionId, prevOverride)
+        else runtimeOverrides.delete(sessionId)
+        if (prevOverrideVersion === undefined) runtimeOverrideVersions.delete(sessionId)
+        else runtimeOverrideVersions.set(sessionId, prevOverrideVersion)
+        sendMessage(ws, {
+          type: 'error',
+          code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE',
+          message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change provider or reasoning effort.',
+        })
+        return
+      }
       await restartSessionWithRuntimeConfig(ws, sessionId)
       return
     }
@@ -3512,48 +3831,11 @@ async function handleSetRuntimeConfig(
         nextOverride.providerId === ANTIGRAVITY_PROVIDER_ID &&
         conversationService.getSessionRuntimeSelection(sessionId)?.providerId === ANTIGRAVITY_PROVIDER_ID
       ) {
-        const beforeLiveSelection = conversationService.getSessionRuntimeSelection(sessionId)
-        try {
-          const updated = await conversationService.setAntigravityConfig(sessionId, {
-            modelId: nextOverride.modelId,
-            effortLevel: nextOverride.effort,
-          })
-          if (updated) {
-            await persistSessionRuntimeConfig(sessionId, nextOverride)
-            broadcastAppliedRuntimeConfig(sessionId)
-            return
-          }
-        } catch (err) {
-          const afterLiveSelection = conversationService.getSessionRuntimeSelection(sessionId)
-          const modelPartiallyApplied =
-            afterLiveSelection?.providerId === ANTIGRAVITY_PROVIDER_ID &&
-            afterLiveSelection.modelId !== beforeLiveSelection?.modelId
-          if (modelPartiallyApplied) {
-            const partialOverride: RuntimeOverride = {
-              providerId: ANTIGRAVITY_PROVIDER_ID,
-              modelId: afterLiveSelection.modelId ?? ANTIGRAVITY_DEFAULT_MODEL,
-              ...(afterLiveSelection.effortLevel ? { effort: afterLiveSelection.effortLevel } : {}),
-            }
-            runtimeOverrides.set(sessionId, partialOverride)
-            await persistSessionRuntimeConfig(sessionId, partialOverride).catch(() => undefined)
-            broadcastAppliedRuntimeConfig(sessionId)
-          } else {
-            if (prevOverride) {
-              runtimeOverrides.set(sessionId, prevOverride)
-            } else {
-              runtimeOverrides.delete(sessionId)
-            }
-            if (prevOverrideVersion === undefined) {
-              runtimeOverrideVersions.delete(sessionId)
-            } else {
-              runtimeOverrideVersions.set(sessionId, prevOverrideVersion)
-            }
-          }
-          const errMsg = err instanceof Error ? err.message : String(err)
-          const code = err instanceof AntigravityError ? err.code : 'RUNTIME_CONFIG_INVALID'
-          sendMessage(ws, { type: 'error', message: errMsg, code })
-          return
-        }
+        const handled = await applyInProcessAntigravityConfig(ws, sessionId, nextOverride, {
+          prevOverride,
+          prevOverrideVersion,
+        })
+        if (handled) return
       }
       await persistSessionRuntimeConfig(sessionId, nextOverride)
       await restartSessionWithRuntimeConfig(ws, sessionId)
@@ -3657,6 +3939,12 @@ async function persistSessionPermissionMode(
   knownWorkDir?: string | null,
   previousMode?: string,
 ): Promise<boolean> {
+  const side = getSideChat(sessionId)
+  if (side) {
+    side.launchInfo.permissionMode = mode
+    return true
+  }
+
   const workDir =
     knownWorkDir ||
     conversationService.getSessionWorkDir(sessionId) ||
@@ -3685,6 +3973,26 @@ async function persistSessionRuntimeConfig(
   sessionId: string,
   runtime: RuntimeOverride,
 ): Promise<void> {
+  const side = getSideChat(sessionId)
+  if (side) {
+    side.launchInfo.runtimeProviderId = runtime.providerId
+    side.launchInfo.runtimeModelId = runtime.modelId
+    if (runtime.effort) {
+      side.launchInfo.effortLevel = runtime.effort
+    } else {
+      delete side.launchInfo.effortLevel
+    }
+    side.launchInfo.openAIFastMode = isOpenAIOfficialProviderId(runtime.providerId) && runtime.openAIFastMode === true
+    if (
+      runtime.providerId === ANTIGRAVITY_PROVIDER_ID &&
+      side.launchInfo.permissionMode &&
+      !isAntigravitySupportedPermissionMode(side.launchInfo.permissionMode)
+    ) {
+      side.launchInfo.permissionMode = 'bypassPermissions'
+    }
+    return
+  }
+
   const workDir =
     conversationService.getSessionWorkDir(sessionId) ||
     await sessionService.getSessionWorkDir(sessionId).catch(() => null)
@@ -3759,6 +4067,12 @@ async function restartSessionWithRuntimeConfig(
     runtimeExitFailedSessions.delete(sessionId)
 
     broadcastAppliedRuntimeConfig(sessionId)
+    if (isPermissionMode(runtimeSettings.permissionMode)) {
+      sendToSession(sessionId, {
+        type: 'permission_mode_changed',
+        mode: runtimeSettings.permissionMode,
+      })
+    }
     // Broadcast, not just the requesting socket: a renderer that reconnected
     // (1005/1006) while the old CLI was being stopped otherwise never sees the
     // idle boundary and keeps its spinner on "Thinking" forever — exactly the
@@ -4280,6 +4594,20 @@ async function requestStopTrackedAgentTask(
 
   if (current.localStopConfirmed) {
     await emitAuthoritativeAgentStopped(sessionId, current, ws)
+    return
+  }
+
+  const isAntigravityUnsupportedStop =
+    controlError instanceof AntigravityError && controlError.code === 'ANTIGRAVITY_UNSUPPORTED'
+  if (isAntigravityUnsupportedStop) {
+    current.stopRequested = false
+    current.stopIntent = false
+    if (shouldForceStopLatchedAgent(sessionId)) {
+      // Stop Generation cancels the Antigravity ACP turn gracefully via sendInterrupt();
+      // do not force-kill the shared ACP subprocess before cancel() settles its subagents.
+      return
+    }
+    reportAgentStopFailure(sessionId, ws, current, controlError)
     return
   }
 
@@ -4819,7 +5147,7 @@ function triggerTitleGeneration(
 
   // Generate polished titles after assistant output completes on turn 1 and 3.
   if (count !== 1 && count !== 3) return
-  // ACP 回合保留本地派生的标题，不调用 Claude Code 的模型路由。
+  // ACP 回合的 AI 标题由 Antigravity CLI 通过 session_info_update 异步推送，不调用 Claude Code 的模型路由。
   if (conversationService.getSessionRuntimeSelection(sessionId)?.providerId === ANTIGRAVITY_PROVIDER_ID) return
   const key = `complete:${count}`
   if (state.startedGenerationKeys.has(key)) return
@@ -4862,6 +5190,68 @@ async function getResponseLanguageSetting(): Promise<string | undefined> {
   return typeof userSettings.language === 'string'
     ? userSettings.language
     : undefined
+}
+
+async function readSessionTitleMetadataWithRetry(
+  sessionId: string,
+): Promise<{ customTitle: string | null; goalTitle: string | null; aiTitle: string | null }> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await sessionService.getSessionTitleMetadata(sessionId)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === 'HISTORY_CHANGED')) throw error
+      const delayMs = TITLE_STATE_HISTORY_RETRY_DELAYS_MS[attempt]
+      if (delayMs === undefined) {
+        return { customTitle: null, goalTitle: null, aiTitle: null }
+      }
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
+}
+
+function applyAntigravitySessionTitle(sessionId: string, title: string): void {
+  if (!title || migrationMaintenance.isActive || sessionClearInProgress.has(sessionId)) return
+  const state = sessionTitleState.get(sessionId)
+  if (state?.hasCustomTitle) return
+
+  const persist = (state ? state.persistTitleSource : true) && sessionService.shouldPersistSession()
+  const transcriptEpoch = sessionTranscriptEpochs.get(sessionId) ?? 0
+  const syncToken = Symbol('antigravity-title-sync')
+  antigravityTitleSyncSeq.set(sessionId, syncToken)
+
+  void migrationMaintenance.track((async () => {
+    try {
+      const titleMeta = await readSessionTitleMetadataWithRetry(sessionId)
+      if (antigravityTitleSyncSeq.get(sessionId) !== syncToken) return
+      if (migrationMaintenance.isActive || sessionClearInProgress.has(sessionId)) return
+      if ((sessionTranscriptEpochs.get(sessionId) ?? 0) !== transcriptEpoch) return
+      if (titleMeta.customTitle) {
+        const latestState = sessionTitleState.get(sessionId)
+        if (latestState) latestState.hasCustomTitle = true
+        return
+      }
+      if (titleMeta.goalTitle) return
+      if (persist && titleMeta.aiTitle === title) return
+
+      const effectivePersist =
+        persist &&
+        (sessionTitleState.get(sessionId)?.persistTitleSource ?? true) &&
+        sessionService.shouldPersistSession()
+      const saved = await saveAiTitle(sessionId, title, effectivePersist)
+      if (antigravityTitleSyncSeq.get(sessionId) !== syncToken) return
+      if (migrationMaintenance.isActive || sessionClearInProgress.has(sessionId)) return
+      if ((sessionTranscriptEpochs.get(sessionId) ?? 0) !== transcriptEpoch) return
+      if (!saved) {
+        const latestState = sessionTitleState.get(sessionId)
+        if (latestState) latestState.hasCustomTitle = true
+        return
+      }
+      if (conversationService.getSessionRuntimeSelection(sessionId)?.providerId !== ANTIGRAVITY_PROVIDER_ID) return
+      sendToSession(sessionId, { type: 'session_title_updated', sessionId, title })
+    } catch (err) {
+      console.error(`[Title] Failed to sync Antigravity title for ${sessionId}:`, err)
+    }
+  })())
 }
 
 function sendSessionTitleUpdated(
@@ -5125,6 +5515,7 @@ function cleanupSessionRuntimeState(
   cleanupStreamState(sessionId)
   sessionSlashCommands.delete(sessionId)
   sessionTitleState.delete(sessionId)
+  antigravityTitleSyncSeq.delete(sessionId)
   runtimeOverrides.delete(sessionId)
   coordinatorModeSessions.delete(sessionId)
   pipelineModeSessions.delete(sessionId)
@@ -5447,6 +5838,17 @@ async function ensureCliSessionStarted(
     console.log(`[WS] Starting CLI for ${sessionId} due to ${reason}`)
     await conversationService.startSession(sessionId, workDir, sdkUrl, startupSettings)
     const initMessage = conversationService.getSessionInitMessage(sessionId)
+    if (typeof initMessage?.cwd === 'string' && initMessage.cwd.trim()) {
+      sendToSession(sessionId, {
+        type: 'system_notification',
+        subtype: 'init',
+        message: `Model: ${initMessage.model || 'unknown'}`,
+        data: {
+          model: initMessage.model,
+          cwd: initMessage.cwd,
+        },
+      })
+    }
     if (initMessage?.slash_commands && Array.isArray(initMessage.slash_commands) && initMessage.slash_commands.length > 0) {
       updateSessionSlashCommands(sessionId, initMessage.slash_commands)
     }
@@ -5515,6 +5917,18 @@ export async function ensureCliSessionStartedForControl(
       sdkUrl.toString(),
       { ...runtimeSettings, resumeInterruptedTurn: false },
     )
+    const initMessage = conversationService.getSessionInitMessage(sessionId)
+    if (typeof initMessage?.cwd === 'string' && initMessage.cwd.trim()) {
+      sendToSession(sessionId, {
+        type: 'system_notification',
+        subtype: 'init',
+        message: `Model: ${initMessage.model || 'unknown'}`,
+        data: {
+          model: initMessage.model,
+          cwd: initMessage.cwd,
+        },
+      })
+    }
     bindSessionTurnObserver(sessionId)
     // Clients may already be watching a cold session. Attach them before
     // resuming workers, whose tool permission requests arrive on the lead.
@@ -5712,7 +6126,7 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
               ...(parentToolUseId ? { originalToolUseId: block.tool_use_id } : {}),
               content: normalizeAskUserQuestionToolResult(
                 block.content,
-                cliMsg.toolUseResult,
+                cliMsg.toolUseResult ?? cliMsg.tool_use_result,
                 toolResultBlocks.length === 1 ? cliMsg.message.content : undefined,
               ),
               isError: !!block.is_error,
@@ -5930,6 +6344,10 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
           ...(typeof cliMsg.request.supports_allow_always === 'boolean'
             ? { supportsAllowAlways: cliMsg.request.supports_allow_always }
             : {}),
+          ...(typeof cliMsg.request.allow_always_label === 'string' &&
+          cliMsg.request.allow_always_label.trim()
+            ? { allowAlwaysLabel: cliMsg.request.allow_always_label.trim() }
+            : {}),
         }]
       }
       return []
@@ -6121,6 +6539,14 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
         // 选择器就会一直卡在"计划模式"。
         if (isPermissionMode(cliMsg.permissionMode)) {
           return [{ type: 'permission_mode_changed', mode: cliMsg.permissionMode }]
+        }
+        if (cliMsg.status === 'waiting_subagent') {
+          return [{
+            type: 'status',
+            state: 'tool_executing',
+            verb: typeof cliMsg.verb === 'string' && cliMsg.verb.trim() ? cliMsg.verb.trim() : 'Waiting for subagent',
+            flushStream: true,
+          }]
         }
         if (cliMsg.status == null) {
           return [{ type: 'status', state: 'thinking', verb: 'Thinking' }]
@@ -6653,6 +7079,7 @@ function replayPendingPermissionRequests(
       ...(request.antigravityToolName ? { antigravityToolName: request.antigravityToolName } : {}),
       ...(request.subagentName ? { subagentName: request.subagentName } : {}),
       ...(request.supportsAllowAlways !== undefined ? { supportsAllowAlways: request.supportsAllowAlways } : {}),
+      ...(request.allowAlwaysLabel ? { allowAlwaysLabel: request.allowAlwaysLabel } : {}),
       ...(request.autoAnswerDeadline !== undefined ? { autoAnswerDeadline: request.autoAnswerDeadline } : {}),
     })
   }
@@ -7100,6 +7527,10 @@ function shouldSuppressCliOutputDuringStop(
 ): boolean {
   if (taskLifecycle !== null) return false
   if (isGoalClearedCliMessage(cliMsg)) return false
+  // Permission mode broadcasts (e.g. ExitPlanMode restoring prePlanMode right
+  // before a cross-provider restart interrupt) are authoritative session state,
+  // not stopped-turn foreground chat output.
+  if (getCliPermissionModeBroadcast(cliMsg) !== null) return false
   // Team workers have independent SDK tokens and Stop revokes their prompt
   // rights before exit. A newly resumed worker can request approval while the
   // lead's stopped-turn fence is still protecting the lead's own old output.
@@ -7380,10 +7811,10 @@ export async function getRuntimeSettings(sessionId?: string): Promise<RuntimeSet
     ? launchInfo?.permissionMode ?? await getSessionPermissionMode(sessionId)
     : undefined
   const persistedRuntimeOverride =
-    launchInfo?.runtimeModelId
+    launchInfo?.runtimeModelId || launchInfo?.runtimeProviderId === ANTIGRAVITY_PROVIDER_ID
       ? {
           providerId: launchInfo.runtimeProviderId ?? null,
-          modelId: launchInfo.runtimeModelId,
+          modelId: launchInfo.runtimeModelId ?? ANTIGRAVITY_DEFAULT_MODEL,
           ...(launchInfo.effortLevel ? { effort: launchInfo.effortLevel } : {}),
           ...(launchInfo.thinkingEnabled !== undefined
             ? { thinkingEnabled: launchInfo.thinkingEnabled }
@@ -7581,11 +8012,17 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
   const providerSettings = resolvedActiveId
     ? await providerService.getManagedSettings()
     : undefined
-  const modelSettings = providerSettings ?? userSettings
-  const modelContext =
-    typeof modelSettings.modelContext === 'string' && modelSettings.modelContext.trim()
-      ? modelSettings.modelContext
-      : undefined
+  const activeProvider = resolvedActiveId
+    ? providers.find((provider) => provider.id === resolvedActiveId)
+    : undefined
+  const managedModel = resolvedActiveId && providerSettings
+    ? resolveManagedSettingsModelForActiveProvider(providerSettings, resolvedActiveId, activeProvider)
+    : undefined
+  const modelContext = resolvedActiveId
+    ? managedModel?.modelContext
+    : (typeof userSettings.modelContext === 'string' && userSettings.modelContext.trim()
+      ? userSettings.modelContext
+      : undefined)
   let effort: string | undefined =
     resolveConfiguredEffortSetting(userSettings, {
       allowAntMaxEffortLevel: process.env.USER_TYPE === 'ant',
@@ -7597,12 +8034,9 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
 
   let model: string | undefined
   if (resolvedActiveId) {
-    // Provider is active — only consult provider-managed cc-haha settings.
-    // Global ~/.claude/settings.json model values must not bleed into provider mode.
-    const baseModel =
-      typeof modelSettings.model === 'string' && modelSettings.model.trim()
-        ? modelSettings.model
-        : ''
+    // Provider is active — only consult provider-managed cc-haha settings when
+    // owned by and in sync with the active provider.
+    const baseModel = managedModel?.model ?? ''
     if (baseModel) {
       model = baseModel
       if (modelContext) model += `:${modelContext}`
@@ -7618,7 +8052,6 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
       model = model || DEEPSEEK_ACCOUNT_PROVIDER.models.main
       effort = await normalizeSavedProviderRuntimeEffort(resolvedActiveId, model, effort)
     } else {
-      const activeProvider = providers.find((provider) => provider.id === resolvedActiveId)
       effort = await normalizeSavedProviderRuntimeEffort(
         resolvedActiveId,
         model ?? activeProvider?.models.main ?? '',
@@ -7816,6 +8249,25 @@ conversationService.onSlashCommandsUpdated((sessionId, commands) => {
   updateSessionSlashCommands(sessionId, commands)
 })
 
+conversationService.onRuntimeConfigUpdated((sessionId, selection) => {
+  // Never overwrite a user's queued deferred runtime switch while a turn is finishing.
+  if (deferredRuntimeRestarts.has(sessionId)) return
+  const existing = runtimeOverrides.get(sessionId)
+  const nextOverride: RuntimeOverride = {
+    ...(existing?.requestedConfig ? { requestedConfig: existing.requestedConfig } : {}),
+    providerId: selection.providerId,
+    modelId: selection.modelId ?? ANTIGRAVITY_DEFAULT_MODEL,
+    ...(selection.effortLevel ? { effort: selection.effortLevel } : {}),
+  }
+  runtimeOverrides.set(sessionId, nextOverride)
+  void persistSessionRuntimeConfig(sessionId, nextOverride).catch(() => undefined)
+  broadcastAppliedRuntimeConfig(sessionId)
+})
+
+conversationService.onSessionTitleUpdated((sessionId, title) => {
+  applyAntigravitySessionTitle(sessionId, title)
+})
+
 function normalizeSessionSlashCommand(command: unknown): SessionSlashCommand | null {
   if (typeof command === 'string') {
     return command.trim() ? { name: command, description: '' } : null
@@ -7884,6 +8336,7 @@ export function __clearWebSocketDisconnectTimersForTests(): void {
   clientOutputCallbacks.clear()
   taskNotificationPersistence.clear()
   observedTerminalTasks.clear()
+  antigravityTitleSyncSeq.clear()
   sessionTranscriptEpochs.clear()
   sessionCleanupTimers.clear()
   startupDeferredDisconnectCleanups.clear()

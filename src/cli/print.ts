@@ -417,6 +417,7 @@ import {
 import {
   partitionLeadMailboxMessages,
   resolveTeammatePermissionRequests,
+  takeLeadMailboxTurn,
 } from '../utils/swarm/printLeaderPermissionBridge.js'
 import { removeTeammateFromTeamFile, readTeamFile, getTeamFilePath, unregisterTeamForSessionCleanup } from '../utils/swarm/teamHelpers.js'
 import { clearLeaderTeamName, setLeaderTeamName } from '../utils/tasks.js'
@@ -467,6 +468,34 @@ export function hasTeammatesRequiringShutdown(state: AppState): boolean {
     return true
   }
   return false
+}
+
+export function hasRunningBackgroundAgentTasks(state: AppState): boolean {
+  return getRunningTasks(state).some(
+    t =>
+      (t.type === 'local_agent' || t.type === 'local_workflow') &&
+      isBackgroundTask(t),
+  )
+}
+
+export function hasPendingBackgroundAgentNotifications(state: AppState): boolean {
+  return Object.values(state.tasks ?? {}).some(t => {
+    if (t.type !== 'local_agent' && t.type !== 'local_workflow') {
+      return false
+    }
+    if (t.ownerAgentId) {
+      return false
+    }
+    if ('isBackgrounded' in t && t.isBackgrounded === false) {
+      return false
+    }
+    return (
+      t.status !== 'running' &&
+      t.status !== 'pending' &&
+      t.status !== 'paused' &&
+      t.notified === false
+    )
+  })
 }
 
 export function createShutdownTeamPrompt(): QueuedCommand {
@@ -528,43 +557,37 @@ export type LeadMailboxPollStep =
  */
 export async function takeLeadMailboxBatch(
   state: LeadMailboxPollState,
-  options: { teamName: string | undefined; hasActiveTeammates: boolean },
+  options: { teamName: string | undefined; hasActiveTeammates: boolean; canPoll?: () => boolean },
 ): Promise<LeadMailboxPollStep> {
-  const { teamName, hasActiveTeammates } = options
+  const { teamName, hasActiveTeammates, canPoll } = options
   const revision = state.revision
-  const fresh = () => !state.held && state.revision === revision
+  const fresh = () => !state.held && state.revision === revision && (canPoll?.() ?? true)
   if (!fresh()) return { kind: 'held' }
   const unread = await readUnreadMessages(TEAM_LEAD_NAME, teamName)
   if (!fresh()) return { kind: 'held' }
 
-  if (!hasActiveTeammates) {
-    if (
-      unread.length === 0 ||
-      state.finalDrainDone ||
-      state.consecutiveAckFailures >= MAX_LEAD_MAILBOX_ACK_FAILURES
-    ) {
-      if (unread.length === 0) {
-        Object.assign(state, createLeadMailboxPollState(), { revision })
-      }
-      return { kind: 'stop' }
-    }
-    state.finalDrainDone = true
-  } else {
-    state.finalDrainDone = false
-  }
-
+  if (hasActiveTeammates) state.finalDrainDone = false
   if (unread.length === 0) {
     state.consecutiveAckFailures = 0
-    return { kind: 'idle' }
+    state.finalDrainDone = false
+    return { kind: hasActiveTeammates ? 'idle' : 'stop' }
   }
+  if (!hasActiveTeammates && state.finalDrainDone) return { kind: 'stop' }
 
-  const claimed = await claimMailboxMessages(TEAM_LEAD_NAME, teamName, unread, fresh)
+  const turn = takeLeadMailboxTurn(unread)
+  const candidates = [
+    ...turn.permissionRequests.map(({ message }) => message),
+    ...turn.sandboxPermissionRequests.map(({ message }) => message),
+    ...turn.remaining,
+  ]
+  const claimed = await claimMailboxMessages(TEAM_LEAD_NAME, teamName, candidates, fresh)
   if (!fresh()) {
     if (claimed) await returnClaimedMailboxMessages(TEAM_LEAD_NAME, teamName, claimed)
     return { kind: 'held' }
   }
   if (claimed) {
     state.consecutiveAckFailures = 0
+    state.finalDrainDone = !hasActiveTeammates && candidates.length === unread.length
     if (claimed.length === 0) {
       // Another consumer (a mid-turn attachment) took the whole batch.
       return hasActiveTeammates ? { kind: 'idle' } : { kind: 'stop' }
@@ -587,7 +610,8 @@ export async function takeLeadMailboxBatch(
     `[print.ts] Could not mark ${unread.length} inbox message(s) read for ${state.consecutiveAckFailures} polls; processing the batch unmarked`,
     { level: 'warn' },
   )
-  return { kind: 'batch', messages: unread }
+  if (!hasActiveTeammates) state.finalDrainDone = true
+  return { kind: 'batch', messages: candidates }
 }
 
 /**
@@ -1411,6 +1435,7 @@ function runHeadlessStreaming(
   let disposed = false
   let shutdownPromptInjected = false
   const leadMailboxPoll = createLeadMailboxPollState()
+  let pollingLeadMailbox = false
   const teamFinishedReminder: TeamFinishedReminderState = {}
   let heldBackResult: StdoutMessage | null = null
   const deferredAgentNotifications = new TaskNotificationFollowUpBatch()
@@ -2471,7 +2496,7 @@ function runHeadlessStreaming(
     }
   })
 
-  const run = async () => {
+  const run = async (leadMail?: { teamName: string; revision: number; messages: TeammateMessage[] }) => {
     if (running || disposed) {
       return
     }
@@ -2554,10 +2579,18 @@ function runHeadlessStreaming(
         const isCurrentMainThreadCommand = (candidate: QueuedCommand) =>
           isMainThread(candidate) &&
           isCurrentAgentCompletionCommand(candidate, getAppState())
-        while ((command = dequeue(isCurrentMainThreadCommand))) {
+        while (true) {
+          // Mail starts its own turn. Never leave it in the SDK prompt queue,
+          // where Stop could miss it or batching could merge it with a command.
+          const mail = leadMail
+          leadMail = undefined
+          command = mail
+            ? { mode: 'prompt', value: formatTeammateMessages(mail.messages), uuid: randomUUID(), isSynthetic: true }
+            : dequeue(isCurrentMainThreadCommand)
+          if (!command) break
           const ownedCompletionCommands: QueuedCommand[] = [command]
           try {
-            if (
+          if (
             command.mode !== 'prompt' &&
             command.mode !== 'orphaned-permission' &&
             command.mode !== 'task-notification'
@@ -2571,9 +2604,9 @@ function runHeadlessStreaming(
           // side effects or orphanedPermission state, so they process singly.
           // Prompt commands greedily collect followers with matching workload.
           const batch: QueuedCommand[] = [command]
-          if (command.mode === 'prompt') {
-            while (canBatchWith(command, peek(isMainThread))) {
-              batch.push(dequeue(isMainThread)!)
+          if (!mail && command.mode === 'prompt') {
+            while (canBatchWith(command, peek(isCurrentMainThreadCommand))) {
+              batch.push(dequeue(isCurrentMainThread)!)
             }
             ownedCompletionCommands.push(...batch.slice(1))
             if (batch.length > 1) {
@@ -2654,6 +2687,12 @@ function runHeadlessStreaming(
           }
 
           const allTools = buildAllTools(appState)
+
+          if (mail && (leadMailboxPoll.held || leadMailboxPoll.revision !== mail.revision || peek(isMainThread))) {
+            leadMailboxPoll.finalDrainDone = false
+            await returnClaimedMailboxMessages(TEAM_LEAD_NAME, mail.teamName, mail.messages)
+            continue
+          }
 
           for (const uuid of batchUuids) {
             notifyCommandLifecycle(uuid, 'started')
@@ -2842,12 +2881,8 @@ function runHeadlessStreaming(
                 const currentState = getAppState()
                 if (
                   !suppressBackgroundTaskFollowUp &&
-                  getRunningTasks(currentState).some(
-                    t =>
-                      (t.type === 'local_agent' ||
-                        t.type === 'local_workflow') &&
-                      isBackgroundTask(t),
-                  )
+                  (hasRunningBackgroundAgentTasks(currentState) ||
+                    hasPendingBackgroundAgentNotifications(currentState))
                 ) {
                   heldBackResult = message
                 } else {
@@ -2919,6 +2954,32 @@ function runHeadlessStreaming(
         }
       }
 
+      const flushHeldBackResult = () => {
+        if (!heldBackResult) return
+        output.enqueue(heldBackResult)
+        heldBackResult = null
+        // Agents settled without a follow-up turn: predict for the finished
+        // user turn now that its result is out.
+        const owedContext = takeOwedSdkSuggestionContext(
+          suggestionState,
+          !!options.promptSuggestions,
+          getLastCacheSafeParams(),
+        )
+        if (owedContext) startPushSuggestion(owedContext)
+        if (suggestionState.pendingSuggestion) {
+          output.enqueue(suggestionState.pendingSuggestion)
+          // Now that the suggestion is actually delivered, record it for acceptance tracking
+          if (suggestionState.pendingLastEmittedEntry) {
+            suggestionState.lastEmitted = {
+              ...suggestionState.pendingLastEmittedEntry,
+              emittedAt: Date.now(),
+            }
+            suggestionState.pendingLastEmittedEntry = null
+          }
+          suggestionState.pendingSuggestion = null
+        }
+      }
+
       // Use a do-while loop to drain commands and then wait for any
       // background agents that are still running. When agents complete,
       // their notifications are enqueued and the loop re-drains.
@@ -2947,17 +3008,26 @@ function runHeadlessStreaming(
           const hasRunningBg = getRunningTasks(state).some(
             t => isBackgroundTask(t) && t.type !== 'in_process_teammate',
           )
+          const hasRunningBgAgents = hasRunningBackgroundAgentTasks(state)
+          const hasPendingBgAgents =
+            hasRunningBgAgents ||
+            (!suppressBackgroundTaskFollowUp &&
+              hasPendingBackgroundAgentNotifications(state))
+          // Fork: only a completion the current agent context can consume
+          // counts as "queued main-thread work" for the follow-up decision.
           const hasMainThreadQueued = peek(candidate =>
             isMainThread(candidate) &&
             isCurrentAgentCompletionCommand(candidate, state),
           ) !== undefined
           const agentFollowUp = suppressBackgroundTaskFollowUp
             ? undefined
-            : deferredAgentNotifications.takeIfSettled(hasRunningBg || hasMainThreadQueued)
+            : deferredAgentNotifications.takeIfSettled(hasPendingBgAgents || hasMainThreadQueued)
           if (agentFollowUp) {
             enqueue({ mode: 'prompt', value: agentFollowUp, priority: 'later', isMeta: true, origin: { kind: 'task-notification' } })
+          } else if (heldBackResult && !hasPendingBgAgents && !hasMainThreadQueued) {
+            flushHeldBackResult()
           }
-          if (hasRunningBg || hasMainThreadQueued || agentFollowUp) {
+          if (hasRunningBg || hasPendingBgAgents || hasMainThreadQueued || agentFollowUp) {
             waitingForAgents = true
             if (!hasMainThreadQueued && !agentFollowUp) {
               runPhase = 'waiting_for_agents'
@@ -2969,30 +3039,7 @@ function runHeadlessStreaming(
         }
       } while (waitingForAgents)
 
-      if (heldBackResult) {
-        output.enqueue(heldBackResult)
-        heldBackResult = null
-        // Agents settled without a follow-up turn: predict for the finished
-        // user turn now that its result is out.
-        const owedContext = takeOwedSdkSuggestionContext(
-          suggestionState,
-          !!options.promptSuggestions,
-          getLastCacheSafeParams(),
-        )
-        if (owedContext) startPushSuggestion(owedContext)
-        if (suggestionState.pendingSuggestion) {
-          output.enqueue(suggestionState.pendingSuggestion)
-          // Now that the suggestion is actually delivered, record it for acceptance tracking
-          if (suggestionState.pendingLastEmittedEntry) {
-            suggestionState.lastEmitted = {
-              ...suggestionState.pendingLastEmittedEntry,
-              emittedAt: Date.now(),
-            }
-            suggestionState.pendingLastEmittedEntry = null
-          }
-          suggestionState.pendingSuggestion = null
-        }
-      }
+      flushHeldBackResult()
     } catch (error) {
       // Emit error result message before shutting down
       // Write directly to structuredIO to ensure immediate delivery
@@ -3058,7 +3105,6 @@ function runHeadlessStreaming(
     ) {
       if (peek(isMainThread) === undefined && !inputClosed) {
         scheduleProactiveTick!()
-        return
       }
     }
 
@@ -3072,44 +3118,37 @@ function runHeadlessStreaming(
       return
     }
 
-    // Check for unread teammate messages and process them
-    // This mirrors what useInboxPoller does in interactive REPL mode
-    // Poll until no more messages (teammates may still be working)
-    {
-      const currentAppState = getAppState()
-      const teamContext = currentAppState.teamContext
-
-      if (teamContext && isTeamLead(teamContext)) {
-        // Poll for messages while teammates are active
-        // This is needed because teammates may send messages while we're waiting
-        // Keep polling until the team is shut down
+    if (pollingLeadMailbox) return
+    const leadContext = getAppState().teamContext
+    if (leadContext && isTeamLead(leadContext)) {
+      pollingLeadMailbox = true
+      try {
         const POLL_INTERVAL_MS = 500
-
         while (true) {
-          if (disposed) return
-          // Check if teammates are still active
+          if (disposed || running) return
           const refreshedState = getAppState()
           const teamName = refreshedState.teamContext?.teamName
-          // Claims exactly the batch it read before handing it out, and
-          // drains leftover mail once after the last teammate is gone.
+          if (!teamName) break
+          const canPoll = () => !disposed && !running && getAppState().teamContext?.teamName === teamName
           const pollRevision = leadMailboxPoll.revision
+          const canDeliver = () => canPoll() && !leadMailboxPoll.held && leadMailboxPoll.revision === pollRevision
           const step = await takeLeadMailboxBatch(leadMailboxPoll, {
             teamName,
             hasActiveTeammates: hasTeammatesRequiringShutdown(refreshedState),
+            canPoll,
           })
-          if (disposed) return
-
+          if (!canDeliver()) {
+            if (step.kind === 'batch') {
+              leadMailboxPoll.finalDrainDone = false
+              await returnClaimedMailboxMessages(TEAM_LEAD_NAME, teamName, step.messages)
+            }
+            if (disposed || running) return
+            if (leadMailboxPoll.held) break
+            continue
+          }
           if (step.kind === 'stop') {
             logForDebugging(
               '[print.ts] No more active teammates, stopping poll',
-            )
-            break
-          }
-
-          if (step.kind === 'held') {
-            if (!leadMailboxPoll.held) { void run(); return }
-            logForDebugging(
-              '[print.ts] Team paused by the host; teammate mail waits for the next user message',
             )
             break
           }
@@ -3207,23 +3246,12 @@ function runHeadlessStreaming(
               continue
             }
 
-            // Format remaining teammate chat the same way as useInboxPoller.
-            // Permission requests stay out of the model context.
-            const formatted = formatTeammateMessages(partitioned.remaining)
-
-            if (leadMailboxPoll.held || leadMailboxPoll.revision !== pollRevision) {
+            if (!canDeliver()) {
+              leadMailboxPoll.finalDrainDone = false
               await returnClaimedMailboxMessages(TEAM_LEAD_NAME, teamName, partitioned.remaining)
-              if (!leadMailboxPoll.held) { void run(); return }
-              break
+              continue
             }
-            // Enqueue and process
-            enqueue({
-              mode: 'prompt',
-              value: formatted,
-              uuid: randomUUID(),
-              isSynthetic: true,
-            })
-            void run()
+            void run({ teamName, revision: pollRevision, messages: partitioned.remaining })
             return // run() will come back here after processing
           }
 
@@ -3245,7 +3273,7 @@ function runHeadlessStreaming(
             teamFinishedReminder,
             teamName,
           )
-          if (disposed) return
+          if (!canDeliver()) continue
           if (teamFinishedPrompt) {
             logForDebugging(
               '[print.ts] Approved team finished, reminding the lead to shut it down',
@@ -3258,6 +3286,8 @@ function runHeadlessStreaming(
           // Wait and check again
           await sleep(POLL_INTERVAL_MS)
         }
+      } finally {
+        pollingLeadMailbox = false
       }
     }
 
@@ -3485,6 +3515,7 @@ function runHeadlessStreaming(
             setLeaderTeamName(teamContext.teamName)
             setAppState(prev => ({ ...prev, teamContext }))
             sendControlResponseSuccess(message)
+            if (!leadMailboxPoll.held) void run()
           } catch (error) {
             sendControlResponseError(message, error instanceof Error ? error.message : String(error))
           }
@@ -3505,6 +3536,7 @@ function runHeadlessStreaming(
             unregisterTeamForSessionCleanup(endedTeam)
             clearTeammateColors()
             clearLeaderTeamName()
+            Object.assign(leadMailboxPoll, createLeadMailboxPollState(), { revision: leadMailboxPoll.revision + 1 })
             setAppState(prev => ({ ...prev, teamContext: undefined, inbox: { messages: [] } }))
           }
           sendControlResponseSuccess(message)
@@ -3533,6 +3565,8 @@ function runHeadlessStreaming(
           suggestionState.abortController = null
           suggestionState.lastEmitted = null
           suggestionState.pendingSuggestion = null
+          suggestionState.pendingLastEmittedEntry = null
+          suggestionState.deferredUntilAgentsSettle = false
           await recordGoalClearedMessage(clearedMessage)
           sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'end_session') {
@@ -3549,6 +3583,8 @@ function runHeadlessStreaming(
           suggestionState.abortController = null
           suggestionState.lastEmitted = null
           suggestionState.pendingSuggestion = null
+          suggestionState.pendingLastEmittedEntry = null
+          suggestionState.deferredUntilAgentsSettle = false
           sendControlResponseSuccess(message)
           break // exits for-await → falls through to inputClosed=true drain below
         } else if (message.request.subtype === 'initialize') {
@@ -5036,10 +5072,13 @@ function runHeadlessStreaming(
         trackReceivedMessageUuid(message.uuid)
       }
 
-      // The user speaking again ends a host pause: mail held since then reaches
-      // the lead after this turn, alongside whatever the user now wants.
-      leadMailboxPoll.held = false
-      leadMailboxPoll.revision++
+      // Only a human message ends a host pause; SDK notices can still arrive
+      // while the team is stopped.
+      if (!message.isSynthetic) {
+        leadMailboxPoll.held = false
+        leadMailboxPoll.finalDrainDone = false
+        leadMailboxPoll.revision++
+      }
       resumeBackgroundTaskFollowUp()
       enqueue({
         mode: 'prompt' as const,

@@ -97,6 +97,7 @@ describe('bundled provider presets', () => {
     const selectableIds = selectableProviderPresets(BUNDLED_PROVIDER_PRESETS).map((p) => p.id)
     expect(selectableIds).not.toContain('shengsuanyun')
     expect(selectableIds).toContain('jiekouai')
+    expect(selectableIds).not.toContain('atlascloud')
     expect(selectableIds).toContain('custom')
   })
 
@@ -128,6 +129,21 @@ describe('bundled provider presets', () => {
       expect(preset?.promoText).toBeUndefined()
       expect(preset?.featured).toBeUndefined()
     }
+  })
+
+  it('retires Atlas Cloud without removing what saved providers resolve from the preset', () => {
+    const preset = BUNDLED_PROVIDER_PRESETS.find((candidate) => candidate.id === 'atlascloud')
+
+    expect(preset?.deprecated).toBe(true)
+    expect(preset?.apiKeyUrl).toBeUndefined()
+    expect(preset?.promoText).toBeUndefined()
+    expect(preset?.featured).toBeUndefined()
+    expect(preset?.baseUrl).toBe('https://api.atlascloud.ai')
+    expect(preset?.apiFormat).toBe('openai_chat')
+    expect(preset?.authStrategy).toBe('api_key')
+    expect(preset?.modelContextWindows?.['deepseek-ai/deepseek-v4-pro']).toBe(1000000)
+    expect(selectableProviderPresets(BUNDLED_PROVIDER_PRESETS).map((candidate) => candidate.id))
+      .not.toContain('atlascloud')
   })
 
   it('bundles Modelflare selectable without sponsor badges and with Claude 5.5 context windows', () => {

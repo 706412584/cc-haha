@@ -1,12 +1,20 @@
 import { TaskEditorHost } from '@/components/tasks/TaskEditorHost'
+import { ThemeDiyStudioHost } from '@/features/themeDiy/ThemeDiyStudioHost'
+import { ThemeVisualBackdrop } from '@/features/themeDiy/ThemeVisualBackdrop'
+import { useCustomThemeStore } from '@/stores/customThemeStore'
 import { useScheduledTasksSync } from '@/hooks/useScheduledTasksSync'
-import { useCallback, useEffect, useState } from 'react'
+import { Monitor } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
+import { LOCAL_SERVER_PROFILE_ID } from '@/lib/desktopHost/serverProfileConfiguration'
 import { Sidebar } from './Sidebar'
 import { ContentRouter } from './ContentRouter'
 import { AgentOfficeModal } from '../../pages/AgentOffice'
 import { ToastContainer } from '@/components/layout/Toast'
 import { UpdateChecker } from '@/components/layout/UpdateChecker'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { useProviderStore } from '../../stores/providerStore'
 import { useUIStore, type SettingsTab } from '../../stores/uiStore'
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { useElectronWindowDragRegions } from '../../hooks/useElectronWindowDragRegions'
@@ -29,10 +37,12 @@ import {
 } from '../../stores/projectDisplayNameStore'
 import { openDesktopNotificationTarget } from '../../lib/desktopNotificationNavigation'
 import { TabBar } from './TabBar'
+import { WindowControls, hasCustomWindowControls } from './WindowControls'
 import { WorkspaceHeaderProvider } from './WorkspaceHeaderContext'
 import { StartupErrorView } from './StartupErrorView'
 import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
 import { useChatStore } from '../../stores/chatStore'
+import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useUsageSummaryStore } from '../../stores/usageSummaryStore'
@@ -52,11 +62,33 @@ function isChatTab(tab: Tab | undefined) {
 export function AppShell() {
   const fetchSettings = useSettingsStore((s) => s.fetchAll)
   const sidebarOpen = useUIStore((s) => s.sidebarOpen)
+  const sidebarPosition = useUIStore((s) => s.sidebarPosition)
   const [ready, setReady] = useState(false)
   useScheduledTasksSync(ready)
   const [startupError, setStartupError] = useState<string | null>(null)
   const [h5StartupError, setH5StartupError] = useState<H5ConnectionRequiredError | null>(null)
   const [bootstrapNonce, setBootstrapNonce] = useState(0)
+  const bootstrapAbortRef = useRef<AbortController | null>(null)
+  const activeMode = useServerConnectionStore((s) => s.activeMode)
+  const activeProfileId = useServerConnectionStore((s) => s.activeProfileId)
+  const profiles = useServerConnectionStore((s) => s.profiles)
+  const switching = useServerConnectionStore((s) => s.switching)
+  const switchGeneration = useServerConnectionStore((s) => s.switchGeneration)
+  const activeRemoteProfile = useMemo(
+    () => (activeMode === 'remote' ? profiles.find((entry) => entry.id === activeProfileId) ?? null : null),
+    [activeMode, activeProfileId, profiles],
+  )
+  const handleSwitchBackToLocal = useCallback(async () => {
+    bootstrapAbortRef.current?.abort()
+    try {
+      await useServerConnectionStore.getState().requestSwitchProfile(LOCAL_SERVER_PROFILE_ID)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setStartupError(message)
+      setH5StartupError(null)
+      setReady(false)
+    }
+  }, [])
   const [desktopUiPreferencesRequest, setDesktopUiPreferencesRequest] = useState<
     Promise<DesktopUiPreferencesResponse> | null
   >(null)
@@ -131,6 +163,8 @@ export function AppShell() {
 
   useEffect(() => {
     let cancelled = false
+    const abortController = new AbortController()
+    bootstrapAbortRef.current = abortController
 
     const bootstrap = async () => {
       if (!cancelled) {
@@ -141,9 +175,17 @@ export function AppShell() {
       }
 
       try {
-        await initializeDesktopServerUrl()
+        if (desktopRuntime) {
+          await useServerConnectionStore.getState().hydrateFromHost()
+          if (cancelled || abortController.signal.aborted) return
+        }
+        await initializeDesktopServerUrl({ signal: abortController.signal })
+        if (cancelled || abortController.signal.aborted) return
+        if (desktopRuntime) {
+          void useServerConnectionStore.getState().refreshServerStatus()
+        }
         await fetchSettings()
-        if (cancelled) return
+        if (cancelled || abortController.signal.aborted) return
 
         const displayNameHydrationRevision = captureProjectDisplayNameHydrationRevision()
         const preferencesRequest = desktopUiPreferencesApi.getPreferences()
@@ -173,6 +215,7 @@ export function AppShell() {
           .catch(() => undefined)
 
         setReady(true)
+        void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
 
         void (async () => {
           await useTabStore.getState().restoreTabs()
@@ -184,12 +227,19 @@ export function AppShell() {
           }
         })().catch(() => {})
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && !abortController.signal.aborted) {
           if (!desktopRuntime && isH5ConnectionRequiredError(error)) {
             setH5StartupError(error)
             setStartupError(null)
           } else {
-            setStartupError(error instanceof Error ? error.message : String(error))
+            const message = error instanceof Error ? error.message : String(error)
+            if (desktopRuntime) {
+              useServerConnectionStore.setState({
+                connectionStatus: 'error',
+                lastError: message,
+              })
+            }
+            setStartupError(message)
             setH5StartupError(null)
           }
           setReady(false)
@@ -201,8 +251,12 @@ export function AppShell() {
 
     return () => {
       cancelled = true
+      abortController.abort()
+      if (bootstrapAbortRef.current === abortController) {
+        bootstrapAbortRef.current = null
+      }
     }
-  }, [bootstrapNonce, fetchSettings, desktopRuntime])
+  }, [bootstrapNonce, fetchSettings, desktopRuntime, switchGeneration])
 
   // Listen for macOS native menu navigation events (About / Settings)
   useEffect(() => {
@@ -258,6 +312,22 @@ export function AppShell() {
     }
   }, [])
 
+  // Re-sync providers.json and active model when the user returns to the window
+  // after changing providers externally (e.g. connecting or switching in Magpie).
+  useEffect(() => {
+    if (!ready) return
+    const syncOnReturn = () => {
+      if (document.visibilityState === 'hidden') return
+      void useProviderStore.getState().syncExternalChanges?.()
+    }
+    window.addEventListener('focus', syncOnReturn)
+    document.addEventListener('visibilitychange', syncOnReturn)
+    return () => {
+      window.removeEventListener('focus', syncOnReturn)
+      document.removeEventListener('visibilitychange', syncOnReturn)
+    }
+  }, [ready])
+
   // Keep macOS menu bar / tray usage title fresh while menuBarEnabled is active.
   useEffect(() => {
     if (!desktopRuntime || !ready || !usagePreferencesLoaded || !usageMenuBarEnabled) return
@@ -308,10 +378,50 @@ export function AppShell() {
   }
 
   if (startupError) {
-    return <StartupErrorView error={startupError} />
+    return (
+      <StartupErrorView
+        error={startupError}
+        onRetry={() => setBootstrapNonce((value) => value + 1)}
+        onSwitchBackToLocal={handleSwitchBackToLocal}
+      />
+    )
   }
 
   if (!ready || (shellLayout !== 'desktop' && mobileHandoff !== 'unavailable')) {
+    if (desktopRuntime && activeMode === 'remote') {
+      return (
+        <div className="app-shell-viewport v6c-main-canvas flex flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="flex flex-col items-center gap-1.5">
+            <div className="flex items-center gap-2 text-[13px] text-[var(--color-text-secondary)]">
+              <Spinner size={14} />
+              <span>
+                {activeRemoteProfile?.name
+                  ? t('app.connectingRemote', { name: activeRemoteProfile.name })
+                  : t('app.connectingRemoteGeneric')}
+              </span>
+            </div>
+            {activeRemoteProfile?.baseUrl ? (
+              <span className="font-mono text-[12px] text-[var(--color-text-tertiary)]">
+                {activeRemoteProfile.baseUrl}
+              </span>
+            ) : null}
+          </div>
+          <div className="[-webkit-app-region:no-drag]">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={switching}
+              icon={<Monitor size={14} strokeWidth={1.75} aria-hidden="true" />}
+              onClick={() => void handleSwitchBackToLocal()}
+            >
+              {t('serverConnection.switchBackToLocal')}
+            </Button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div className="app-shell-viewport v6c-main-canvas flex items-center justify-center text-[13px] text-[var(--color-text-tertiary)]">
         {t('app.launching')}
@@ -320,16 +430,33 @@ export function AppShell() {
   }
 
   if (shellLayout !== 'desktop') {
-    return <><MobileShell layout={shellLayout} preferencesRequest={desktopUiPreferencesRequest} /><TaskEditorHost /></>
+    return (
+      <>
+        <MobileShell
+          layout={shellLayout}
+          preferencesRequest={desktopUiPreferencesRequest}
+          onPreferencesConsumed={consumeDesktopUiPreferencesRequest}
+        />
+        <TaskEditorHost />
+        <ThemeDiyStudioHost />
+      </>
+    )
   }
 
+  const isRightSidebar = sidebarPosition === 'right'
+  const showRightSidebarWindowControls = isRightSidebar && hasCustomWindowControls()
+
   return (
-    <div className="app-shell app-shell-viewport v6c-ambient-shell flex overflow-hidden">
+    <div
+      data-sidebar-position={sidebarPosition}
+      className={`app-shell app-shell-viewport v6c-ambient-shell flex overflow-hidden${isRightSidebar ? ' flex-row-reverse' : ''}`}
+    >
       <div
         id="sidebar-shell"
         ref={sidebarResize.shellRef}
         data-testid="sidebar-shell"
         data-state={sidebarOpen ? 'open' : 'closed'}
+        data-position={sidebarPosition}
         data-mobile="false"
         className="sidebar-shell"
       >
@@ -341,6 +468,7 @@ export function AppShell() {
           data-testid="sidebar-glass-backdrop"
           className="v6c-sidebar-glass pointer-events-none absolute inset-0"
         />
+        <ThemeVisualBackdrop surface="sidebar" />
         <Sidebar
           desktopUiPreferencesRequest={desktopUiPreferencesRequest}
           onDesktopUiPreferencesConsumed={consumeDesktopUiPreferencesRequest}
@@ -359,18 +487,34 @@ export function AppShell() {
       <main
         id="content-area"
         data-sidebar-state={sidebarOpen ? 'open' : 'closed'}
+        data-sidebar-position={sidebarPosition}
         data-canvas-inset="false"
-        className={`min-w-0 flex-1 flex flex-col overflow-hidden v6c-main-canvas ${
+        className={`relative min-w-0 flex-1 flex flex-col overflow-hidden v6c-main-canvas ${
           isWorkspaceFullscreen
             ? ''
-            : 'border-l border-[var(--color-border)]'
+            : isRightSidebar
+              ? 'border-r border-[var(--color-border)]'
+              : 'border-l border-[var(--color-border)]'
         }`}
       >
-        <WorkspaceHeaderProvider>
-          <TabBar />
-          <ContentRouter />
-        </WorkspaceHeaderProvider>
+        <ThemeVisualBackdrop surface="canvas" hideCornerMascot={!isActiveChatTab && activeTab?.type !== 'settings'} />
+        <div className="relative z-[3] flex min-h-0 flex-1 flex-col overflow-hidden">
+          <WorkspaceHeaderProvider>
+            <TabBar />
+            <ContentRouter />
+          </WorkspaceHeaderProvider>
+        </div>
       </main>
+      {showRightSidebarWindowControls && (
+        <div
+          data-testid="app-shell-window-controls"
+          className={`absolute right-0 top-0 z-[var(--z-sticky)] flex h-[52px] items-stretch [-webkit-app-region:no-drag] ${
+            sidebarOpen ? '' : 'border-b border-[var(--color-border)] bg-[var(--color-surface)]'
+          }`}
+        >
+          <WindowControls />
+        </div>
+      )}
       {desktopRuntime && officeModalSessionId ? (
         <AgentOfficeModal
           sessionId={officeModalSessionId}
@@ -381,6 +525,7 @@ export function AppShell() {
       <ToastContainer />
       <UpdateChecker />
       <TaskEditorHost />
+      <ThemeDiyStudioHost />
     </div>
   )
 }

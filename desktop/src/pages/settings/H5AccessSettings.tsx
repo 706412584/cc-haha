@@ -23,9 +23,6 @@ import { useUIStore } from '../../stores/uiStore'
 import { isBrowserSafePort } from '../../lib/browserSafePort'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getDesktopHost } from '@/lib/desktopHost'
-import { h5AccessApi, type H5TunnelStatusView } from '../../api/h5Access'
-import type { H5TunnelProvider } from '../../types/settings'
-import { findCloudflareTunnelToken } from '../../lib/desktopHost/publicAccessConfiguration'
 
 /**
  * The H5 access panel — current monolith implementation including tunnel controls.
@@ -193,7 +190,13 @@ export function H5AccessSettings() {
     stopH5Tunnel,
   } = useSettingsStore()
   const t = useTranslation()
-  const [connectionMethod, setConnectionMethod] = useState<'lan' | 'remote'>(() => getDesktopHost().kind === 'electron' ? 'remote' : 'lan')
+  const remoteServerMode = useServerConnectionStore((s) => s.activeMode === 'remote')
+  const [connectionMethod, setConnectionMethod] = useState<'lan' | 'remote'>(() => (
+    getDesktopHost().kind === 'electron' && !useServerConnectionStore.getState().activeMode.includes('remote')
+      ? 'remote'
+      : 'lan'
+  ))
+  const effectiveConnectionMethod = remoteServerMode ? 'lan' : connectionMethod
   const connectionMethodsId = useId()
   const connectionMethodsRef = useRef<HTMLDivElement>(null)
   const addToast = useUIStore((s) => s.addToast)
@@ -578,8 +581,7 @@ export function H5AccessSettings() {
                     className="shrink-0"
                     icon={<Copy size={14} strokeWidth={1.75} aria-hidden="true" />}
                     aria-label={t('settings.general.h5AccessCopyUrl')}
-                    onClick={() => void handleH5UrlCopy()}
-                  >
+                    onClick={() => void handleH5UrlCopy()}                  >
                     {t('settings.general.h5AccessCopy')}
                   </Button>
                 </div>
@@ -1016,17 +1018,18 @@ export function H5AccessSettings() {
           </p>
           {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
         </div>
-
-        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={connectionMethod !== 'remote'}>
-          <PublicAccessSettings />
-          {h5TunnelSettings}
-          {h5BrowserAccessSettings}
-          {h5AdvancedSettings}
-          <p className="mt-3 px-0.5 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">
-            {t('settings.general.h5AccessSafetyNote')}
-          </p>
-          {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
-        </div>
+        {!remoteServerMode && (
+          <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={effectiveConnectionMethod !== 'remote'}>
+            <PublicAccessSettings />
+            {h5TunnelSettings}
+            {h5BrowserAccessSettings}
+            {h5AdvancedSettings}
+            <p className="mt-3 px-0.5 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">
+              {t('settings.general.h5AccessSafetyNote')}
+            </p>
+            {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
+          </div>
+        )}
       </section>
 
       <ConfirmDialog

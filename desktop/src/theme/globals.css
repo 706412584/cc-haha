@@ -1734,7 +1734,9 @@
   --sidebar-rail-width: 72px;
   --titlebar-height: 52px;
   --motion-sidebar-duration: 280ms;
-  --motion-sidebar-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-sidebar-open-duration: 300ms;
+  --motion-sidebar-close-duration: 260ms;
+  --motion-sidebar-easing: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* Tactile bevel tokens (Safari 15 safe, zero color-mix). Surface grain removed for crisp studio surfaces. */
@@ -2678,6 +2680,12 @@ body > :not(#root, [role="tooltip"]) * {
     background: var(--v6c-canvas-top-light), var(--color-surface);
   }
 
+  /* When a custom theme wallpaper is active, child views inside `#content-area`
+     let `#content-area`'s subtle wallpaper layer breathe through cleanly. */
+  html[data-custom-wallpaper="true"] #content-area .v6c-main-canvas {
+    background: transparent;
+  }
+
   /* The frosted sidebar over the wall. */
   .v6c-sidebar-glass {
     background: var(--color-sidebar-glass);
@@ -3080,7 +3088,7 @@ html[data-reduced-transparency="true"] .dialog-backdrop {
   width: var(--sidebar-width);
   flex-shrink: 0;
   overflow: hidden;
-  transition: width var(--motion-sidebar-duration) var(--motion-sidebar-easing);
+  transition: width var(--motion-sidebar-open-duration) var(--motion-sidebar-easing);
   /* Do not promote this shell with will-change. A permanent compositing
      layer makes Electron drop -webkit-app-region hits on macOS, so the
      title padding around the traffic lights cannot drag the window. */
@@ -3088,13 +3096,23 @@ html[data-reduced-transparency="true"] .dialog-backdrop {
 
 .sidebar-shell[data-state="closed"] {
   width: var(--sidebar-rail-width);
+  transition: width var(--motion-sidebar-close-duration) var(--motion-sidebar-easing);
 }
 
 /* While the pointer is driving the width, the animation must be off or every
    frame chases the previous one and the edge lags behind the cursor. */
 .sidebar-shell--resizing,
-.sidebar-shell--resizing .sidebar-panel {
-  transition: none;
+.sidebar-shell--resizing .sidebar-panel,
+.sidebar-shell--resizing .sidebar-layer,
+.sidebar-shell--resizing .sidebar-band {
+  transition: none !important;
+  animation: none !important;
+}
+
+.sidebar-shell--resizing .sidebar-layer--expanded-exiting,
+.sidebar-shell--resizing .sidebar-layer--rail-exiting {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .sidebar-resize-handle {
@@ -3142,9 +3160,14 @@ body.sidebar-resizing * {
   cursor: col-resize !important;
 }
 
+/* Tracks the shell's animated width 1:1 instead of snapping to the rail width
+   on frame 0 (which used to leave a 208px empty void while collapsing). Inner
+   `.sidebar-layer` surfaces lock their own layout widths so text never wraps
+   or reflows mid-glide. */
 .sidebar-panel {
-  width: var(--sidebar-width);
-  min-width: var(--sidebar-width);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   background-image: var(--sidebar-panel-bg-image);
   background-repeat: no-repeat;
   transition:
@@ -3152,18 +3175,119 @@ body.sidebar-resizing * {
     border-color var(--motion-sidebar-duration) var(--motion-sidebar-easing);
 }
 
-.sidebar-panel[data-state="closed"] {
+.sidebar-layer {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sidebar-layer--expanded {
+  width: var(--sidebar-width);
+  min-width: var(--sidebar-width);
+}
+
+.sidebar-layer--rail {
   width: var(--sidebar-rail-width);
   min-width: var(--sidebar-rail-width);
+}
+
+/* Asymmetric dual-layer choreography:
+   - Collapse: expanded content accelerates out cleanly before the shrinking
+     shell clips text, while the icon rail enters with an overlapping 65ms
+     delay so it settles right as the shell reaches 72px.
+   - Expand: icon rail yields briskly (100ms) while expanded bands glide in
+     from the left with a subtle 20ms cascade behind the opening edge.
+   - At rest (`settled`), layers hold `transform: none` and no animation so
+     macOS Electron `-webkit-app-region: drag` never loses hits to a stray
+     compositing layer. */
+.sidebar-layer--expanded-exiting {
+  opacity: 0;
+  animation: sidebar-expanded-exit 140ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.sidebar-layer--rail-entering {
+  animation: sidebar-rail-enter 205ms cubic-bezier(0.22, 1, 0.36, 1) 65ms both;
+}
+
+.sidebar-layer--rail-exiting {
+  opacity: 0;
+  animation: sidebar-rail-exit 100ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.sidebar-layer--expanded-entering .sidebar-band--header {
+  animation: sidebar-expanded-band-enter 215ms cubic-bezier(0.22, 1, 0.36, 1) 25ms both;
+}
+
+.sidebar-layer--expanded-entering .sidebar-band--search {
+  animation: sidebar-expanded-band-enter 225ms cubic-bezier(0.22, 1, 0.36, 1) 45ms both;
+}
+
+.sidebar-layer--expanded-entering .sidebar-band--nav {
+  animation: sidebar-expanded-band-enter 235ms cubic-bezier(0.22, 1, 0.36, 1) 65ms both;
+}
+
+.sidebar-layer--expanded-entering .sidebar-band--list {
+  animation: sidebar-expanded-band-enter 245ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+.sidebar-layer--expanded-entering .sidebar-band--dock {
+  animation: sidebar-expanded-band-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) 50ms both;
+}
+
+@keyframes sidebar-expanded-exit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+@keyframes sidebar-expanded-band-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-rail-enter {
+  from {
+    opacity: 0;
+    transform: translateX(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-rail-exit {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.96);
+  }
 }
 
 .sidebar-toggle-button {
   color: var(--color-text-secondary-a72);
   background: transparent;
   transition:
-    color 180ms ease,
-    background-color 180ms ease,
-    transform 180ms ease;
+    color 160ms ease,
+    background-color 160ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   border: 0;
   /* No `box-shadow: none` here: Tailwind's ring utilities ARE box-shadows,
      and this unlayered declaration silently killed every `focus-visible:ring-*`
@@ -3176,7 +3300,7 @@ body.sidebar-resizing * {
 }
 
 .sidebar-toggle-button:active {
-  transform: translateY(0.5px);
+  transform: scale(0.92);
   background: var(--color-surface-hover-a54);
 }
 
@@ -3188,6 +3312,10 @@ body.sidebar-resizing * {
   color: var(--color-text-primary-a82);
 }
 
+.sidebar-toggle-button--open:hover .sidebar-toggle-chevron {
+  transform: translateX(-1.5px);
+}
+
 .sidebar-toggle-button--collapsed {
   color: var(--color-text-primary-a78);
 }
@@ -3196,7 +3324,8 @@ body.sidebar-resizing * {
   color: var(--color-text-primary);
 }
 
-.sidebar-toggle-button--collapsed:active {
+.sidebar-toggle-button--collapsed:hover .sidebar-toggle-chevron {
+  transform: translateX(1.5px);
 }
 
 .sidebar-toggle-icon {
@@ -3205,18 +3334,15 @@ body.sidebar-resizing * {
 
 .sidebar-toggle-chevron {
   stroke: currentColor;
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
-  vector-effect: non-scaling-stroke;
-}
-
-.sidebar-toggle-chevron {
   opacity: 0.95;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.85;
   transform-origin: 50% 50%;
+  vector-effect: non-scaling-stroke;
+  transition:
+    opacity 160ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar-toggle-icon--open .sidebar-toggle-chevron {
@@ -3263,12 +3389,118 @@ body.sidebar-resizing * {
   transform: translateX(0);
 }
 
+/* Right-docked primary sidebar overrides: move the resize handle to the inner
+   (left) edge, anchor fixed-width layers to the outer (right) edge so the
+   collapse/expand glide clips cleanly, and mirror horizontal motion & chevron
+   hover nudges. */
+.sidebar-shell[data-position="right"] .sidebar-resize-handle {
+  left: 0;
+  right: auto;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-resize-handle::after {
+  left: 0;
+  right: auto;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-layer {
+  left: auto;
+  right: 0;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-exiting {
+  animation-name: sidebar-expanded-exit-right;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-layer--rail-entering {
+  animation-name: sidebar-rail-enter-right;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-layer--rail-exiting {
+  animation-name: sidebar-rail-exit-right;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-entering .sidebar-band--header,
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-entering .sidebar-band--search,
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-entering .sidebar-band--nav,
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-entering .sidebar-band--list,
+.sidebar-shell[data-position="right"] .sidebar-layer--expanded-entering .sidebar-band--dock {
+  animation-name: sidebar-expanded-band-enter-right;
+}
+
+.sidebar-shell[data-position="right"] .sidebar-toggle-button--open:hover .sidebar-toggle-chevron {
+  transform: translateX(1.5px);
+}
+
+.sidebar-shell[data-position="right"] .sidebar-toggle-button--collapsed:hover .sidebar-toggle-chevron {
+  transform: translateX(-1.5px);
+}
+
+.sidebar-shell[data-position="right"] .sidebar-copy--hidden {
+  transform: translateX(10px);
+}
+
+@keyframes sidebar-expanded-exit-right {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@keyframes sidebar-expanded-band-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-rail-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-rail-exit-right {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(8px) scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sidebar-shell,
   .sidebar-panel,
+  .sidebar-layer,
+  .sidebar-band,
+  .sidebar-toggle-button,
+  .sidebar-toggle-chevron,
   .sidebar-copy,
   .sidebar-section {
     transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+
+  .sidebar-layer--expanded-exiting,
+  .sidebar-layer--rail-exiting {
+    opacity: 0;
+    visibility: hidden;
   }
 }
 
@@ -3480,13 +3712,15 @@ body.sidebar-resizing * {
 .scroll-edge-fade {
   --scroll-edge-fade-top: var(--scroll-edge-fade-size);
   --scroll-edge-fade-bottom: var(--scroll-edge-fade-size);
+  --scroll-edge-fade-top-color: transparent;
+  --scroll-edge-fade-bottom-color: transparent;
   -webkit-mask-image:
     linear-gradient(
       to bottom,
-      transparent 0%,
+      var(--scroll-edge-fade-top-color) 0%,
       #000000 var(--scroll-edge-fade-top),
       #000000 calc(100% - var(--scroll-edge-fade-bottom)),
-      transparent 100%
+      var(--scroll-edge-fade-bottom-color) 100%
     ),
     linear-gradient(#000000, #000000);
   -webkit-mask-position: left, right;
@@ -3497,10 +3731,10 @@ body.sidebar-resizing * {
   mask-image:
     linear-gradient(
       to bottom,
-      transparent 0%,
+      var(--scroll-edge-fade-top-color) 0%,
       #000000 var(--scroll-edge-fade-top),
       #000000 calc(100% - var(--scroll-edge-fade-bottom)),
-      transparent 100%
+      var(--scroll-edge-fade-bottom-color) 100%
     ),
     linear-gradient(#000000, #000000);
   mask-position: left, right;
@@ -3512,10 +3746,17 @@ body.sidebar-resizing * {
 
 .scroll-edge-fade[data-fade-top="false"] {
   --scroll-edge-fade-top: 0px;
+  --scroll-edge-fade-top-color: #000000;
 }
 
 .scroll-edge-fade[data-fade-bottom="false"] {
   --scroll-edge-fade-bottom: 0px;
+  --scroll-edge-fade-bottom-color: #000000;
+}
+
+.scroll-edge-fade[data-fade-top="false"][data-fade-bottom="false"] {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 /* Clears the settings dock (8px inset + 30px row + 8px + hairline) with a
@@ -3697,28 +3938,37 @@ body.sidebar-resizing * {
   --edge-fade-distance: 1rem;
   --edge-fade-top: var(--edge-fade-distance);
   --edge-fade-bottom: var(--edge-fade-distance);
+  --edge-fade-top-color: transparent;
+  --edge-fade-bottom-color: transparent;
   -webkit-mask-image: linear-gradient(
     to bottom,
-    transparent 0,
+    var(--edge-fade-top-color) 0,
     #000000 var(--edge-fade-top),
     #000000 calc(100% - var(--edge-fade-bottom)),
-    transparent 100%
+    var(--edge-fade-bottom-color) 100%
   );
   mask-image: linear-gradient(
     to bottom,
-    transparent 0,
+    var(--edge-fade-top-color) 0,
     #000000 var(--edge-fade-top),
     #000000 calc(100% - var(--edge-fade-bottom)),
-    transparent 100%
+    var(--edge-fade-bottom-color) 100%
   );
 }
 
 .codex-edge-fade[data-fade-top="false"] {
   --edge-fade-top: 0px;
+  --edge-fade-top-color: #000000;
 }
 
 .codex-edge-fade[data-fade-bottom="false"] {
   --edge-fade-bottom: 0px;
+  --edge-fade-bottom-color: #000000;
+}
+
+.codex-edge-fade[data-fade-top="false"][data-fade-bottom="false"] {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 /* Hoisted thinking & turn-status rules (avoids per-instance inline <style> tags). */

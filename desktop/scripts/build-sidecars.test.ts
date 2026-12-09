@@ -385,8 +385,10 @@ describe('build-sidecars Windows x64 target mapping', () => {
     expect(extractWindowsX64BunTarget(readBuildScript())).toBe('bun-windows-x64-baseline')
   })
 
-  it('compiles the sidecar with the transcript classifier feature', () => {
-    expect(readBuildScript()).toContain("features: ['TRANSCRIPT_CLASSIFIER']")
+  it('compiles the sidecar with the transcript classifier and PowerShell auto mode features', () => {
+    expect(readBuildScript()).toContain(
+      "features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE']",
+    )
   })
 
   it('refuses to compile when NODE_ENV=test would be inlined into the sidecar', () => {
@@ -399,8 +401,10 @@ describe('build-sidecars Windows x64 target mapping', () => {
     expect(source).toContain('Refusing to compile sidecars with NODE_ENV=test')
   })
 
-  it('starts the development CLI with the transcript classifier feature', () => {
-    expect(readCliLauncher()).toContain('--feature=TRANSCRIPT_CLASSIFIER')
+  it('starts the development CLI with the transcript classifier and PowerShell auto mode features', () => {
+    const launcher = readCliLauncher()
+    expect(launcher).toContain('--feature=TRANSCRIPT_CLASSIFIER')
+    expect(launcher).toContain('--feature=POWERSHELL_AUTO_MODE')
   })
 
   it('keeps the restricted compiled LSP launcher in the sidecar entrypoint', () => {

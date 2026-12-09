@@ -194,7 +194,6 @@ export async function normalizeRevealPath(
   if (platform === 'win32' && fileUrl?.hostname) {
     throw new Error('System file paths must be local paths')
   }
-
   const filePath = expandTildePath(
     fileUrl ? fileURLToPath(fileUrl) : target,
     platform,
@@ -225,8 +224,7 @@ export async function normalizeOpenPath(
 ): Promise<string> {
   const realPath = await normalizeRevealPath(target, platform, deps)
   const stat = statSync(realPath)
-  if (isBlockedSystemPath(realPath, stat.isDirectory(), platform)) {
-    throw new Error('System file paths must not point to executable apps or scripts')
+  if (isBlockedSystemPath(realPath, stat.isDirectory(), platform)) {    throw new Error('System file paths must not point to executable apps or scripts')
   }
   return realPath
 }
@@ -274,5 +272,4 @@ export async function openSystemPath(target: string): Promise<void> {
  */
 export async function showItemInFolder(target: string): Promise<void> {
   const { shell } = await import('electron')
-  shell.showItemInFolder(await normalizeRevealPath(target))
-}
+  shell.showItemInFolder(await normalizeRevealPath(target))}

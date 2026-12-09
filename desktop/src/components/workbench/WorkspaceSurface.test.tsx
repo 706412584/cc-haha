@@ -61,6 +61,7 @@ vi.mock('../../api/review', () => ({
 
 import { useTabStore } from '../../stores/tabStore'
 import { useBrowserUseStore } from '../../stores/browserUseStore'
+import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useWorkspaceBrowserStore } from '../../stores/workspaceBrowserStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { WorkspaceSurface, useBrowserUseEventBridge, useWorkspaceBrowserEventBridge } from './WorkspaceSurface'
@@ -69,6 +70,7 @@ import type { BrowserUseHostEvent } from '../../lib/desktopHost/types'
 import { WorkspaceHeaderProvider } from '../layout/WorkspaceHeaderContext'
 import { TabBar } from '../layout/TabBar'
 import type { WorkspaceBrowserTab } from '../../lib/workspace/types'
+import { registerSideChatSession, unregisterSideChatSession } from '../../lib/sideChatSessions'
 import { installFakeBrowserGuests } from '../../test/fakeBrowserGuests'
 
 const SESSION = 'session-a'
@@ -147,6 +149,26 @@ it('reloads a crashed page in place but rebuilds a page whose guest was lost', a
   const [first, second] = mocks.workspaceBrowserHost.create.mock.calls as unknown as Array<[string, { webContentsId: number, url?: string }]>
   expect(second![1].webContentsId).not.toBe(first![1].webContentsId)
   expect(second![1].url).toBe('https://lost.test/')
+})
+
+it('handles suspended and resource-limit destroyed events appropriately', async () => {
+  mocks.isWorkspaceBrowserAvailable.mockReturnValue(true)
+  const tabId = useWorkspaceStore.getState().openTarget(SESSION, { kind: 'browser', url: 'https://heavy.test/' })!
+  const browserTabId = (useWorkspaceStore.getState().getTab(SESSION, tabId) as WorkspaceBrowserTab).browserTabId
+  renderSurface()
+  await waitFor(() => expect(screen.getByTestId('workspace-browser-address')).toBeEnabled())
+  renderHook(() => useWorkspaceBrowserEventBridge(true))
+  await act(async () => { await Promise.resolve() })
+  const emitEvent = (event: unknown) => act(() => { mocks.subscribeWorkspaceBrowserEvents.mock.calls[0]![0](event) })
+
+  // Idle suspension disposes the guest without setting a scary loadError.
+  emitEvent({ type: 'destroyed', tabId: browserTabId, reason: 'suspended' })
+  expect(useWorkspaceStore.getState().getTab(SESSION, tabId)).toMatchObject({ loadError: null })
+
+  // Resource-limit termination disposes the guest and displays the resource-limit error with retry.
+  emitEvent({ type: 'destroyed', tabId: browserTabId, reason: 'resource-limit' })
+  expect(screen.getByRole('alert')).toHaveTextContent('memory or CPU')
+  expect(document.querySelectorAll('webview').length).toBe(0)
 })
 
 it('updates downloads after close without resurrecting page state', async () => {
@@ -941,6 +963,115 @@ describe('useBrowserUseEventBridge', () => {
       )
     } finally {
       Reflect.deleteProperty(window, 'desktopHost')
+    }
+  })
+
+  it('completes ensure-tab for a side chat without splitting store ownership or leaving an orphan parent tab', async () => {
+    const sideChatId = 'side-browser-use'
+    registerSideChatSession(sideChatId, SESSION, '/repo')
+    let listener: ((event: BrowserUseHostEvent) => void) | null = null
+    const reportTabReady = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(window, 'desktopHost', {
+      configurable: true,
+      value: {
+        ...browserHost,
+        browserUse: {
+          ...browserHost.browserUse,
+          onEvent: vi.fn(async (cb: (event: BrowserUseHostEvent) => void) => {
+            listener = cb
+            return () => { listener = null }
+          }),
+          reportTabReady,
+          reportCursorArrived: vi.fn().mockResolvedValue(undefined),
+        },
+      },
+    })
+
+    try {
+      useWorkspaceStore.getState().openTarget(SESSION, { kind: 'side-chat', sideChatId })
+      renderHook(() => useBrowserUseEventBridge())
+      await waitFor(() => expect(listener).not.toBeNull())
+
+      act(() => {
+        listener!({
+          type: 'ensure-tab',
+          requestId: 'req-side-chat',
+          sessionId: sideChatId,
+          url: 'https://side.example.test/',
+        })
+      })
+
+      await waitFor(() => {
+        expect(reportTabReady).toHaveBeenCalledWith(expect.objectContaining({
+          requestId: 'req-side-chat',
+          ok: true,
+        }))
+      })
+      const sideBrowserTabs = useWorkspaceStore.getState().getTabs(sideChatId, 'side')
+      expect(sideBrowserTabs).toHaveLength(1)
+      expect(sideBrowserTabs[0]?.kind).toBe('browser')
+      const createdBrowserTabId = (sideBrowserTabs[0] as WorkspaceBrowserTab).browserTabId
+      expect(mocks.workspaceBrowserHost.create).toHaveBeenCalledWith(
+        createdBrowserTabId,
+        expect.objectContaining({ sessionId: sideChatId, url: 'https://side.example.test/' }),
+      )
+      // Parent workspace must keep only its side-chat tab, with no uninitialized orphan browser tab.
+      expect(useWorkspaceStore.getState().getTabs(SESSION, 'side').map((tab) => tab.kind)).toEqual(['side-chat'])
+    } finally {
+      unregisterSideChatSession(sideChatId)
+      Reflect.deleteProperty(window, 'desktopHost')
+    }
+  })
+
+  it('auto-opens a remote-browser tab in the right workspace when remote Chrome Browser Use runs and updates on takeover', async () => {
+    const prevMode = useServerConnectionStore.getState().activeMode
+    const prevHostInfo = useServerConnectionStore.getState().hostInfo
+    useServerConnectionStore.setState({
+      activeMode: 'remote',
+      hostInfo: { hostname: 'Mac-mini', platform: 'darwin', arch: 'arm64' } as never,
+    })
+    useTabStore.setState({
+      tabs: [{ sessionId: SESSION, title: 'Remote Session', type: 'session', status: 'idle' }],
+      activeTabId: SESSION,
+    })
+    useBrowserUseStore.setState({
+      config: {
+        enabled: true,
+        preferredTarget: 'chrome',
+        showCursorOverlay: true,
+        autoOpenWorkspacePanel: true,
+        managedChromeHeadless: false,
+      },
+      loaded: true,
+    })
+
+    try {
+      renderHook(() => useBrowserUseEventBridge())
+
+      act(() => {
+        useBrowserUseStore.getState().applyActivityEvent(SESSION, {
+          id: 'act-remote-1',
+          timestamp: Date.now(),
+          sessionId: SESSION,
+          tabId: 'chrome-target-1',
+          target: 'chrome',
+          kind: 'navigate',
+          action: 'goto',
+          humanLabel: 'Opening github.com',
+          url: 'https://github.com',
+          title: 'GitHub',
+          status: 'running',
+        })
+      })
+
+      const sessionState = useWorkspaceStore.getState().getSession(SESSION)
+      expect(sessionState.layout).toBe('split')
+      const remoteTab = sessionState.tabs.find((tab) => tab.kind === 'remote-browser')
+      expect(remoteTab).toBeDefined()
+      expect(remoteTab?.kind === 'remote-browser' && remoteTab.remoteTabId).toBe('chrome-target-1')
+      expect(remoteTab?.kind === 'remote-browser' && remoteTab.hostLabel).toBe('Mac-mini')
+    } finally {
+      useServerConnectionStore.setState({ activeMode: prevMode, hostInfo: prevHostInfo })
     }
   })
 })

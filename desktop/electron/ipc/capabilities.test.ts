@@ -422,6 +422,7 @@ describe('Electron IPC capabilities', () => {
       ELECTRON_IPC_CHANNELS.runtimeGetLocalAccessToken,
       ELECTRON_IPC_CHANNELS.shellOpen,
       ELECTRON_IPC_CHANNELS.shellOpenPath,
+      ELECTRON_IPC_CHANNELS.shellShowItemInFolder,
       ELECTRON_IPC_CHANNELS.dialogOpen,
       ELECTRON_IPC_CHANNELS.petsCreateFromImage,
       ELECTRON_IPC_CHANNELS.petsCreateFromAtlas,
@@ -461,6 +462,7 @@ describe('Electron IPC capabilities', () => {
       ELECTRON_IPC_CHANNELS.appearanceSetApplied,
       ELECTRON_IPC_CHANNELS.zoomSet,
       ELECTRON_IPC_CHANNELS.shellOpen,
+      ELECTRON_IPC_CHANNELS.shellShowItemInFolder,
       ELECTRON_IPC_CHANNELS.terminalSpawn,
       ELECTRON_IPC_CHANNELS.commandInvoke,
     ]) {

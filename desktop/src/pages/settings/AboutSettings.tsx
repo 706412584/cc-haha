@@ -162,7 +162,9 @@ export function AboutSettings() {
     if (updateStatus === 'downloading') {
       return hasKnownProgress
         ? t('update.progress', { progress: String(progressPercent) })
-        : t('update.progressBytes', { downloaded: downloadedText })
+        : downloadedBytes > 0
+          ? t('update.progressBytes', { downloaded: downloadedText })
+          : t('update.downloading')
     }
     if (updateStatus === 'downloaded') return t('update.downloaded')
     if (updateStatus === 'installing') return t('update.installing')
@@ -187,10 +189,31 @@ export function AboutSettings() {
         </div>
       )}
 
-      {/* GitHub Repo */}
-      <div className="mt-6 w-full">
-        <button
-          onClick={() => openUrl(GITHUB_REPO)}
+      <SettingsGroup className="mt-7">
+        {/* Product identity */}
+        <SettingsBlock className="flex items-center gap-4 py-4">
+          <BrandSeal size="lg" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[15px] font-semibold text-[var(--color-text-primary)]">Code Council</div>
+            {version && (
+              <div className="mt-0.5 flex items-center gap-2 text-xs tabular-nums text-[var(--color-text-tertiary)]">
+                <span>{t('settings.about.version')} {version}</span>
+                <span aria-hidden="true">·</span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={() => openUrl(GITHUB_RELEASES)}
+                >
+                  {t('settings.about.changelog')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </SettingsBlock>
+        <LinkRow
+          icon={<img src={publicAssetPath('icons/github.svg')} alt="GitHub" className="h-4 w-4 opacity-70" />}
+          title="706412584/cc-haha"
+          description={t('settings.about.starHint')}          onClick={() => openUrl(GITHUB_REPO)}
           className="w-full flex items-center gap-3 px-4 py-3 rounded-[var(--radius-xl)] border border-[var(--color-border)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
         >
           <img src={publicAssetPath('icons/github.svg')} alt="GitHub" className="w-5 h-5 opacity-70" />
@@ -247,15 +270,22 @@ export function AboutSettings() {
             </div>
 
             {availableVersion && (
-              <div className="text-right">
-                <div className="text-xs uppercase tracking-[0.14em] text-[var(--color-text-tertiary)]">
-                  {t('update.availableLabel')}
-                </div>
-                <div className="text-sm font-medium text-[var(--color-text-primary)] mt-1">
-                  {availableVersion}
-                </div>
-              </div>
-            )}
+              <Button
+                size="base"
+                onClick={() => void installUpdate()}
+                loading={updateStatus === 'downloading' || updateStatus === 'installing' || updateStatus === 'restarting'}
+                disabled={updateStatus === 'checking' || updateStatus === 'downloading'}
+              >
+                {updateStatus === 'downloaded'
+                  ? t('update.installAndRestart')
+                  : updateStatus === 'downloading'
+                    ? t('update.downloading')
+                    : updateStatus === 'installing'
+                      ? t('update.installing')
+                      : updateStatus === 'restarting'
+                        ? t('update.restarting')
+                        : t('update.now')}
+              </Button>            )}
           </div>
 
           <p className={`mt-3 text-sm ${error ? 'text-[var(--color-error)]' : 'text-[var(--color-text-secondary)]'}`}>

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Archive, Bell, CalendarClock, Check, ChevronRight, Clock, Copy, Download, Ellipsis, Folder, FolderOpen, FolderPlus, ListChecks, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, SquarePen, Store, Trash2, X } from 'lucide-react'
 import { releaseWorkspaceSession } from '../../lib/workspace/releaseSession'
 import { useSessionStore } from '../../stores/sessionStore'
-import { useUIStore } from '../../stores/uiStore'
+import { useUIStore, type SidebarPosition } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { BrandSeal } from '@/components/composite/BrandSeal'
 import { Button } from '@/components/ui/Button'
@@ -18,6 +18,8 @@ import { useDismissable } from '@/hooks/useDismissable'
 import { GlobalSearchModal } from '../search/GlobalSearchModal'
 import { FindInPageModal } from '../search/FindInPageModal'
 import { ProjectEditorModal, type ProjectEditorSubmission } from './ProjectEditorModal'
+import { ServerEnvironmentSwitcher } from './ServerEnvironmentSwitcher'
+import { hasCustomWindowControls } from './WindowControls'
 import { SidebarSessionCard } from './SidebarSessionCard'
 import { SidebarTaskList } from './SidebarTaskList'
 import { SIDEBAR_PROJECT_SESSION_PREVIEW_LIMIT } from '../../lib/sessionListPagination'
@@ -71,7 +73,12 @@ import {
   type SidebarProjectSortBy,
 } from './sidebarProjectPreferenceStorage'
 import { useSessionListAutoRefresh } from '../../hooks/useSessionListAutoRefresh'
+import { useSidebarTransition } from '../../hooks/useSidebarTransition'
+import { useTeamRunningSessionIds } from '@/hooks/useTeamRunningSessionIds'
 import { runSessionMarkdownAction, type SessionMarkdownActionMode } from '@/lib/sessionMarkdown'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { SERVER_CONNECTION_UI_ENABLED } from '@/lib/serverModeState'
+import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 
 const desktopHost = getDesktopHost()
 const isDesktopRuntime = desktopHost.isDesktop
@@ -157,6 +164,7 @@ export function Sidebar({
   const setSessionsArchived = useSessionStore((s) => s.setSessionsArchived)
   const addToast = useUIStore((s) => s.addToast)
   const sidebarOpen = useUIStore((s) => s.sidebarOpen)
+  const sidebarPosition = useUIStore((s) => s.sidebarPosition)
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const activeModal = useUIStore((s) => s.activeModal)
@@ -165,7 +173,9 @@ export function Sidebar({
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
   const activeSettingsTab = useUIStore((s) => s.activeSettingsTab)
+  const isRemoteMode = useServerConnectionStore((s) => s.activeMode === 'remote')
   const showPhoneConnection = getDesktopHost().isDesktop
+  const showServerEnvironmentSwitcher = SERVER_CONNECTION_UI_ENABLED && showPhoneConnection
   const phoneConnectionActive = showPhoneConnection && activeTabId === SETTINGS_TAB_ID && activeSettingsTab === 'h5Access'
   // Only which sessions are running or waiting, never the session map itself:
   // that changes on every streamed token of every session, and re-rendering the
@@ -200,6 +210,7 @@ export function Sidebar({
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useState<Set<string>>(() => readStoredProjectCollapsed())
   const [projectOrder, setProjectOrder] = useState<string[]>(() => readStoredProjectOrder())
   const [pinnedProjectKeys, setPinnedProjectKeys] = useState<Set<string>>(() => readStoredProjectPins())
+  const pinnedSessionIds = useSessionStore((s) => s.pinnedSessionIds)
   const [hiddenProjectKeys, setHiddenProjectKeys] = useState<Set<string>>(() => readStoredProjectHidden())
   const [projectOrganization, setProjectOrganizationState] = useState<SidebarProjectOrganization>(() => readStoredProjectOrganization())
   const [projectSortBy, setProjectSortByState] = useState<SidebarProjectSortBy>(() => readStoredProjectSortBy())
@@ -220,6 +231,11 @@ export function Sidebar({
   const projectHeaderSubmenuRef = useRef<HTMLDivElement>(null)
   const projectHeaderActionsRef = useRef<HTMLDivElement>(null)
   const sidebarPreferenceRevisionRef = useRef(0)
+  const pinnedSessionIdsRef = useRef<string[]>(pinnedSessionIds)
+  pinnedSessionIdsRef.current = pinnedSessionIds
+  useEffect(() => {
+    useSessionStore.getState().hydratePinnedSessionsFromCache()
+  }, [])
   const sessionScrollAreaRef = useRef<HTMLDivElement>(null)
   const pendingSessionScrollAnchorRef = useRef<SessionScrollAnchor | null>(null)
   const refreshSessionsNow = useSessionListAutoRefresh(fetchSessions, indexBuilding)
@@ -265,9 +281,9 @@ export function Sidebar({
   }, [sidebarOpen])
 
   useEffect(() => {
-    if (!projectContextMenu) return
+    if (!projectContextMenu || isRemoteMode) return
     void ensureOpenTargets()
-  }, [ensureOpenTargets, projectContextMenu])
+  }, [ensureOpenTargets, isRemoteMode, projectContextMenu])
 
   const closeAllSidebarMenus = useCallback(() => {
     setContextMenu(null)
@@ -303,6 +319,8 @@ export function Sidebar({
     }
   }, [closeAllSidebarMenus, hasOpenSidebarMenu])
 
+  const isRightSidebar = sidebarPosition === 'right'
+
   const sessionContextMenuPosition = useAnchoredPosition({
     open: contextMenu !== null,
     anchorRect: {
@@ -312,12 +330,36 @@ export function Sidebar({
       right: contextMenu?.x ?? 0,
     },
     floatingRef: sessionContextMenuRef,
+    placement: isRightSidebar ? 'bottom-end' : 'bottom-start',
     offset: 0,
     clampHeight: true,
   })
 
   // Open archive tabs keep their metadata in the store, outside the default list.
   const filteredSessions = useMemo(() => sessions.filter((session) => !session.archived), [sessions])
+  const pinnedSessionIdSet = useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds])
+  const visiblePinnedSessions = useMemo(() => {
+    if (pinnedSessionIds.length === 0) return []
+    const visibleById = new Map<string, SessionListItem>()
+    for (const session of filteredSessions) {
+      if (hiddenProjectKeys.size > 0 && hiddenProjectKeys.has(getSessionProjectKey(session))) continue
+      visibleById.set(session.id, session)
+    }
+    const ordered: SessionListItem[] = []
+    for (const id of pinnedSessionIds) {
+      const session = visibleById.get(id)
+      if (session) ordered.push(session)
+    }
+    return ordered
+  }, [filteredSessions, hiddenProjectKeys, pinnedSessionIds])
+  const visiblePinnedSessionIdSet = useMemo(
+    () => new Set(visiblePinnedSessions.map((session) => session.id)),
+    [visiblePinnedSessions],
+  )
+  const visiblePinnedSessionIds = useMemo(
+    () => visiblePinnedSessions.map((session) => session.id),
+    [visiblePinnedSessions],
+  )
 
   const projectGroups = useMemo(
     () => groupByProject(filteredSessions, projectSortBy, resolveProjectDisplayName, projectArchivedTotals),
@@ -346,20 +388,26 @@ export function Sidebar({
   // the list is read from — the rows, their order, and search results stay
   // identical — so it stays silent in both the visible sidebar and the live
   // region instead of taking a row to explain itself.
-  const filteredSessionIds = useMemo(() => filteredSessions.map((session) => session.id), [filteredSessions])
   const selectedCount = selectedSessionIds.size
+  const batchArchiveLabel = isBatchMode ? t('sidebar.batchArchiveSelected', { count: selectedCount }) : ''
+  const batchDeleteLabel = isBatchMode ? t('sidebar.batchDeleteSelected', { count: selectedCount }) : ''
   const sessionsById = useMemo(
     () => new Map(sessions.map((session) => [session.id, session])),
     [sessions],
   )
+  // A lead whose own turn is idle while its teammates still work (#2111).
+  // Merged into `runningSessionIds` so the row spinner, task-view grouping, and
+  // single/batch archive guards stay consistent with the tab bar (#1524).
+  const teamRunningSessionIds = useTeamRunningSessionIds()
   const runningSessionIds = useMemo(() => {
     const ids = new Set<string>()
     for (const tab of tabs) {
       if (tab.type === 'session' && tab.status === 'running') ids.add(tab.sessionId)
     }
     for (const sessionId of runningChatSessionIds) ids.add(sessionId)
+    for (const sessionId of teamRunningSessionIds) ids.add(sessionId)
     return ids
-  }, [runningChatSessionIds, tabs])
+  }, [runningChatSessionIds, tabs, teamRunningSessionIds])
   // 停在权限请求上的会话在 `runningSessionIds` 里也算「没结束」，但它不是在
   // 干活而是在等人。两个视图都要把这两种状态分开显示。
   // 判定看挂起的请求记录而不是 `chatState`：`status` / `session_state` 消息会在
@@ -382,8 +430,53 @@ export function Sidebar({
       : filteredSessions.filter((session) => !hiddenProjectKeys.has(getSessionProjectKey(session)))
     // `clockMinute` only schedules the regrouping; the buckets read the clock now.
     void clockMinute
-    return buildSidebarTaskGroups(visibleSessions, runningSessionIds, Date.now())
-  }, [clockMinute, filteredSessions, hiddenProjectKeys, isTaskView, runningSessionIds])
+    return buildSidebarTaskGroups(visibleSessions, runningSessionIds, Date.now(), pinnedSessionIds)
+  }, [clockMinute, filteredSessions, hiddenProjectKeys, isTaskView, pinnedSessionIds, runningSessionIds])
+  // Batch Shift+Click range selection must follow visual rendered order so
+  // adjacent rows in the Pinned section or across projects never select
+  // intermediate unpinned or hidden-project rows by timestamp.
+  const renderedSessionIds = useMemo(() => {
+    if (isTaskView) {
+      return taskGroups.flatMap((group) => group.sessions.map((session) => session.id))
+    }
+    const ids = [...visiblePinnedSessionIds]
+    for (const project of visibleProjectGroups) {
+      if (collapsedProjectKeys.has(project.key)) continue
+      const unpinnedSessions = visiblePinnedSessionIdSet.size === 0
+        ? project.sessions
+        : project.sessions.filter((session) => !visiblePinnedSessionIdSet.has(session.id))
+      const visibleItems = getVisibleProjectSessions(
+        unpinnedSessions,
+        expandedProjectKeys.has(project.key),
+        activeTabId,
+        attentionSessionIds,
+      )
+      for (const session of visibleItems) ids.push(session.id)
+    }
+    return ids
+  }, [
+    activeTabId,
+    attentionSessionIds,
+    collapsedProjectKeys,
+    expandedProjectKeys,
+    isTaskView,
+    taskGroups,
+    visiblePinnedSessionIdSet,
+    visiblePinnedSessionIds,
+    visibleProjectGroups,
+  ])
+  const visibleBatchSessionIds = useMemo(() => {
+    if (isTaskView) {
+      return taskGroups.flatMap((group) => group.sessions.map((session) => session.id))
+    }
+    const ids = [...visiblePinnedSessionIds]
+    for (const project of visibleProjectGroups) {
+      for (const session of project.sessions) {
+        if (!visiblePinnedSessionIdSet.has(session.id)) ids.push(session.id)
+      }
+    }
+    return ids
+  }, [isTaskView, taskGroups, visiblePinnedSessionIdSet, visiblePinnedSessionIds, visibleProjectGroups])
   const workspaceLabelFor = useCallback(
     (session: SessionListItem) => getSessionWorkspaceLabel(session, resolveProjectDisplayName),
     // 改过的项目名要跟着变；与 projectGroups 同一个 revision 依赖。
@@ -413,15 +506,27 @@ export function Sidebar({
     }
   }, [])
 
-  const applySidebarProjectPreferences = useCallback((preferences: SidebarProjectPreferences) => {
-    setProjectOrder(preferences.projectOrder)
-    setPinnedProjectKeys(new Set(preferences.pinnedProjects))
-    setHiddenProjectKeys(new Set(preferences.hiddenProjects))
-    setProjectOrganizationState(preferences.projectOrganization)
-    setProjectSortByState(preferences.projectSortBy)
+  const applySidebarProjectPreferences = useCallback((
+    preferences: SidebarProjectPreferences,
+    options?: { authoritative?: boolean },
+  ) => {
+    const normalized = normalizeSidebarProjectPreferences(preferences)
+    setProjectOrder(normalized.projectOrder)
+    setPinnedProjectKeys(new Set(normalized.pinnedProjects))
+    if (options?.authoritative) {
+      useSessionStore.getState().hydratePinnedSessionsFromPreferences(normalized.pinnedSessions, {
+        authoritative: true,
+      })
+    }
+    setHiddenProjectKeys(new Set(normalized.hiddenProjects))
+    setProjectOrganizationState(normalized.projectOrganization)
+    setProjectSortByState(normalized.projectSortBy)
   }, [])
 
-  const persistSidebarProjectPreferences = useCallback((preferences: SidebarProjectPreferences) => {
+  const persistSidebarProjectPreferences = useCallback((
+    preferences: SidebarProjectPreferences,
+    serverPatch?: Partial<SidebarProjectPreferences>,
+  ) => {
     const normalized = normalizeSidebarProjectPreferences(preferences)
     sidebarPreferenceRevisionRef.current += 1
     writeCachedSidebarProjectPreferences(normalized)
@@ -429,7 +534,16 @@ export function Sidebar({
       const request = desktopUiPreferencesRequest
       queueMicrotask(() => onDesktopUiPreferencesConsumed?.(request))
     }
-    void desktopUiPreferencesApi.updateSidebarPreferences(normalized).catch(() => undefined)
+    // Send field-scoped patches so project-level sidebar edits on Desktop
+    // never overwrite `pinnedSessions` modified from Mobile/H5 (and vice versa).
+    const payload: Partial<SidebarProjectPreferences> = serverPatch ?? {
+      projectOrder: normalized.projectOrder,
+      pinnedProjects: normalized.pinnedProjects,
+      hiddenProjects: normalized.hiddenProjects,
+      projectOrganization: normalized.projectOrganization,
+      projectSortBy: normalized.projectSortBy,
+    }
+    return desktopUiPreferencesApi.updateSidebarPreferences(payload).catch(() => undefined)
   }, [desktopUiPreferencesRequest, onDesktopUiPreferencesConsumed])
 
   const restoreHiddenProjectForWorkDir = useCallback((workDir: string | null | undefined, exact = false) => {
@@ -445,6 +559,7 @@ export function Sidebar({
         next,
         projectOrganization,
         projectSortBy,
+        pinnedSessionIdsRef.current,
       ))
       return next
     })
@@ -466,11 +581,28 @@ export function Sidebar({
         const serverPreferences = normalizeSidebarProjectPreferences(response.preferences.sidebar)
         const effectivePreferences = response.exists ? serverPreferences : localPreferences
 
-        applySidebarProjectPreferences(effectivePreferences)
-        writeCachedSidebarProjectPreferences(effectivePreferences)
+        applySidebarProjectPreferences(effectivePreferences, { authoritative: response.exists })
+        if (!response.exists && serverPreferences.pinnedSessions.length > 0) {
+          useSessionStore.getState().hydratePinnedSessionsFromPreferences(serverPreferences.pinnedSessions, {
+            authoritative: true,
+          })
+        }
+        writeCachedSidebarProjectPreferences({
+          ...effectivePreferences,
+          pinnedSessions: useSessionStore.getState().pinnedSessionIds,
+        })
 
         if (!response.exists && hasSidebarProjectPreferences(localPreferences)) {
-          void desktopUiPreferencesApi.updateSidebarPreferences(localPreferences).catch(() => undefined)
+          // Omit `pinnedSessions` from legacy localStorage backfill: pins are
+          // server-authoritative in `session-pins.json`, so backfilling local
+          // cache would race startup and could upload pins across servers.
+          void desktopUiPreferencesApi.updateSidebarPreferences({
+            projectOrder: localPreferences.projectOrder,
+            pinnedProjects: localPreferences.pinnedProjects,
+            hiddenProjects: localPreferences.hiddenProjects,
+            projectOrganization: localPreferences.projectOrganization,
+            projectSortBy: localPreferences.projectSortBy,
+          }).catch(() => undefined)
         }
       })
       .catch(() => {
@@ -553,7 +685,7 @@ export function Sidebar({
       dropPosition,
     )
     setProjectOrder(nextOrder)
-    persistSidebarProjectPreferences(buildSidebarProjectPreferences(nextOrder, pinnedProjectKeys, hiddenProjectKeys, projectOrganization, projectSortBy))
+    persistSidebarProjectPreferences(buildSidebarProjectPreferences(nextOrder, pinnedProjectKeys, hiddenProjectKeys, projectOrganization, projectSortBy, pinnedSessionIdsRef.current))
     clearProjectDragState()
   }, [clearProjectDragState, draggingProjectKey, hiddenProjectKeys, orderedProjectGroups, persistSidebarProjectPreferences, pinnedProjectKeys, projectDropTarget, projectOrganization, projectSortBy])
 
@@ -609,9 +741,11 @@ export function Sidebar({
     event.stopPropagation()
     const rect = event.currentTarget.getBoundingClientRect()
     const width = type === 'sort' ? 230 : 260
+    const fitsRight = rect.right + 8 + width <= window.innerWidth - 10
+    const preferredX = fitsRight ? rect.right + 8 : rect.left - width - 8
     setProjectHeaderSubmenu({
       type,
-      x: Math.max(10, Math.min(rect.right + 8, window.innerWidth - width - 10)),
+      x: Math.max(10, Math.min(preferredX, window.innerWidth - width - 10)),
       y: Math.max(10, Math.min(rect.top - 8, window.innerHeight - 170)),
     })
   }, [])
@@ -628,6 +762,7 @@ export function Sidebar({
       hiddenProjectKeys,
       organization,
       projectSortBy,
+      pinnedSessionIdsRef.current,
     ))
   }, [hiddenProjectKeys, persistSidebarProjectPreferences, pinnedProjectKeys, projectOrder, projectSortBy])
 
@@ -656,6 +791,7 @@ export function Sidebar({
       hiddenProjectKeys,
       projectOrganization,
       sortBy,
+      pinnedSessionIdsRef.current,
     ))
   }, [hiddenProjectKeys, persistSidebarProjectPreferences, pinnedProjectKeys, projectOrganization])
 
@@ -750,6 +886,18 @@ export function Sidebar({
     }
   }, [t])
 
+  const togglePinnedSession = useCallback((sessionId: string) => {
+    setContextMenu(null)
+    const nextPinned = !useSessionStore.getState().pinnedSessionIds.includes(sessionId)
+    void useSessionStore.getState().setSessionPinned(sessionId, nextPinned).catch(() => {
+      addToast({ type: 'error', message: t('sidebar.pinSessionFailed') })
+    })
+  }, [addToast, t])
+
+  const prunePinnedSessions = useCallback((deletedIds: readonly string[]) => {
+    useSessionStore.getState().pruneLocalPinnedSessions(deletedIds)
+  }, [])
+
   const togglePinnedProject = useCallback((projectKey: string) => {
     setProjectContextMenu(null)
     setPinnedProjectKeys((current) => {
@@ -759,7 +907,7 @@ export function Sidebar({
       } else {
         next.add(projectKey)
       }
-      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, next, hiddenProjectKeys, projectOrganization, projectSortBy))
+      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, next, hiddenProjectKeys, projectOrganization, projectSortBy, pinnedSessionIdsRef.current))
       return next
     })
   }, [hiddenProjectKeys, persistSidebarProjectPreferences, projectOrder, projectOrganization, projectSortBy])
@@ -776,6 +924,7 @@ export function Sidebar({
         next,
         projectOrganization,
         projectSortBy,
+        pinnedSessionIdsRef.current,
       ))
       return next
     })
@@ -791,7 +940,7 @@ export function Sidebar({
       } else {
         next.add(project.key)
       }
-      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, pinnedProjectKeys, next, projectOrganization, projectSortBy))
+      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, pinnedProjectKeys, next, projectOrganization, projectSortBy, pinnedSessionIdsRef.current))
       return next
     })
     if (!wasHidden) {
@@ -810,7 +959,7 @@ export function Sidebar({
       if (current.has(project.key)) return current
       const next = new Set(current)
       next.add(project.key)
-      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, pinnedProjectKeys, next, projectOrganization, projectSortBy))
+      persistSidebarProjectPreferences(buildSidebarProjectPreferences(projectOrder, pinnedProjectKeys, next, projectOrganization, projectSortBy, pinnedSessionIdsRef.current))
       return next
     })
     addToast({
@@ -818,6 +967,16 @@ export function Sidebar({
       message: t('sidebar.projectHidden', { project: project.title }),
     })
   }, [addToast, hiddenProjectKeys, persistSidebarProjectPreferences, pinnedProjectKeys, projectOrder, projectOrganization, projectSortBy, t])
+
+  const copyRemoteProjectPath = useCallback(async (project: ProjectGroup) => {
+    setProjectContextMenu(null)
+    if (!project.workDir) return
+    const ok = await copyTextToClipboard(project.workDir)
+    addToast({
+      type: ok ? 'success' : 'error',
+      message: ok ? t('serverConnection.remotePathCopied') : t('common.copyFailed'),
+    })
+  }, [addToast, t])
 
   const openProjectInFileManager = useCallback(async (project: ProjectGroup) => {
     setProjectContextMenu(null)
@@ -887,20 +1046,22 @@ export function Sidebar({
 
   const confirmDelete = useCallback(async () => {
     if (!pendingDeleteSessionId) return
-    await deleteSession(pendingDeleteSessionId)
-    disconnectSession(pendingDeleteSessionId)
-    releaseWorkspaceSession(pendingDeleteSessionId)
-    closeTab(pendingDeleteSessionId)
+    const sessionId = pendingDeleteSessionId
+    await deleteSession(sessionId)
+    prunePinnedSessions([sessionId])
+    disconnectSession(sessionId)
+    releaseWorkspaceSession(sessionId)
+    closeTab(sessionId)
     setPendingDeleteSessionId(null)
-  }, [closeTab, deleteSession, disconnectSession, pendingDeleteSessionId])
+  }, [closeTab, deleteSession, disconnectSession, pendingDeleteSessionId, prunePinnedSessions])
 
   const handleBatchSessionClick = useCallback((event: React.MouseEvent, id: string) => {
     if (event.shiftKey && lastSelectedSessionId) {
-      const start = filteredSessionIds.indexOf(lastSelectedSessionId)
-      const end = filteredSessionIds.indexOf(id)
+      const start = renderedSessionIds.indexOf(lastSelectedSessionId)
+      const end = renderedSessionIds.indexOf(id)
       if (start >= 0 && end >= 0) {
         const [from, to] = start < end ? [start, end] : [end, start]
-        selectSessions(filteredSessionIds.slice(from, to + 1))
+        selectSessions(renderedSessionIds.slice(from, to + 1))
         setLastSelectedSessionId(id)
         return
       }
@@ -908,7 +1069,7 @@ export function Sidebar({
 
     toggleSessionSelected(id)
     setLastSelectedSessionId(id)
-  }, [filteredSessionIds, lastSelectedSessionId, selectSessions, toggleSessionSelected])
+  }, [lastSelectedSessionId, renderedSessionIds, selectSessions, toggleSessionSelected])
 
   /** 两个视图共用一份「点会话行」的行为，避免任务视图漏掉批量模式这一支。 */
   const handleSessionRowClick = useCallback((event: React.MouseEvent, session: SessionListItem) => {
@@ -1099,6 +1260,7 @@ export function Sidebar({
     setIsBatchDeleting(true)
     try {
       const result = await deleteSessions(ids)
+      prunePinnedSessions(result.successes)
       for (const sessionId of result.successes) {
         disconnectSession(sessionId)
         releaseWorkspaceSession(sessionId)
@@ -1126,7 +1288,7 @@ export function Sidebar({
     } finally {
       setIsBatchDeleting(false)
     }
-  }, [addToast, closeTab, deleteSessions, disconnectSession, handleExitBatchMode, pendingBatchDeleteSessionIds, t])
+  }, [addToast, closeTab, deleteSessions, disconnectSession, handleExitBatchMode, pendingBatchDeleteSessionIds, prunePinnedSessions, t])
 
   const toggleGroupSelection = useCallback((ids: string[]) => {
     const allSelected = ids.every((id) => selectedSessionIds.has(id))
@@ -1185,6 +1347,7 @@ export function Sidebar({
         nextHidden,
         nextOrganization,
         projectSortBy,
+        pinnedSessionIdsRef.current,
       ))
     }
 
@@ -1252,7 +1415,7 @@ export function Sidebar({
     headerButton?.focus({ preventScroll: true })
   }, [archiveView, highlightedProject, isTaskView, sidebarOpen, visibleProjectGroups])
 
-  const toggleProjectSessionExpansion = useCallback((projectKey: string) => {
+  const toggleProjectSessionExpansion = useCallback((projectKey: string, shouldLoadMore = false) => {
     setExpandedProjectKeys((current) => {
       const next = new Set(current)
       if (next.has(projectKey)) {
@@ -1262,6 +1425,9 @@ export function Sidebar({
       }
       return next
     })
+    if (shouldLoadMore) {
+      void useSessionStore.getState().loadMoreProjectSessions(projectKey)
+    }
   }, [])
 
   const handleStartRename = useCallback((id: string, currentTitle: string) => {
@@ -1296,125 +1462,245 @@ export function Sidebar({
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
         event.preventDefault()
-        selectSessions(filteredSessionIds)
+        selectSessions(visibleBatchSessionIds)
       }
     }
 
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [filteredSessionIds, handleExitBatchMode, isBatchMode, selectSessions])
+  }, [handleExitBatchMode, isBatchMode, selectSessions, visibleBatchSessionIds])
 
   const isMacDesktop = getDesktopHost().isDesktop && detectPlatform() === 'mac'
-  const navIconSize = expanded ? 15 : 16
-  const primaryNav = (
-    <div
-      data-testid="sidebar-primary-nav"
-      className={expanded ? 'flex flex-none flex-col gap-0.5 px-2 pb-1.5' : 'mt-0.5 flex flex-col items-center gap-1.5'}
-    >
-      <NavItem
-        active={activeTabId === SCHEDULED_TAB_ID}
-        collapsed={!expanded}
-        label={t('sidebar.scheduled')}
-        onClick={() => {
-          useTabStore.getState().openTab(SCHEDULED_TAB_ID, t('sidebar.scheduled'), 'scheduled')
-        }}
-        icon={<CalendarClock size={navIconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+  const reserveMacTrafficLights = isMacDesktop && !isRightSidebar
+  const reserveWindowsControls = hasCustomWindowControls() && isRightSidebar
+  const reserveRailTopBar = reserveMacTrafficLights || reserveWindowsControls
+  const sidebarTransition = useSidebarTransition(expanded)
+  const expandedLayerRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) node.inert = sidebarTransition.expandedExiting
+  }, [sidebarTransition.expandedExiting])
+  const railLayerRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) node.inert = sidebarTransition.railExiting
+  }, [sidebarTransition.railExiting])
+
+  const renderPrimaryNav = (collapsed: boolean, activeLayer: boolean, extraClassName = '') => {
+    const iconSize = collapsed ? 16 : 15
+    return (
+      <div
+        data-testid={activeLayer ? 'sidebar-primary-nav' : undefined}
+        className={`${collapsed ? 'mt-0.5 flex flex-col items-center gap-1.5' : 'flex flex-none flex-col gap-0.5 px-2 pb-1.5'}${extraClassName ? ` ${extraClassName}` : ''}`}
       >
-        {t('sidebar.scheduled')}
-      </NavItem>
-      {showPhoneConnection && (
         <NavItem
-          active={phoneConnectionActive}
-          collapsed={!expanded}
-          label={t('settings.tab.h5Access')}
+          active={activeTabId === SCHEDULED_TAB_ID}
+          collapsed={collapsed}
+          label={t('sidebar.scheduled')}
+          tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
           onClick={() => {
-            useUIStore.getState().setPendingSettingsTab('h5Access')
-            useUIStore.getState().setActiveSettingsTab('h5Access')
-            useTabStore.getState().openTab(SETTINGS_TAB_ID, t('sidebar.settings'), 'settings')
+            useTabStore.getState().openTab(SCHEDULED_TAB_ID, t('sidebar.scheduled'), 'scheduled')
           }}
-          icon={<Smartphone size={navIconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+          icon={<CalendarClock size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
         >
-          {t('settings.tab.h5Access')}
+          {t('sidebar.scheduled')}
         </NavItem>
-      )}
-      <NavItem
-        active={activeTabId === MARKET_TAB_ID || activeTabId === CONNECTORS_TAB_ID}
-        collapsed={!expanded}
-        label={t('sidebar.extensions')}
-        onClick={() => {
-          useTabStore.getState().openTab(MARKET_TAB_ID, t('sidebar.extensions'), 'market')
-        }}
-        icon={<Store size={navIconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+        {showPhoneConnection && (
+          <NavItem
+            active={phoneConnectionActive}
+            collapsed={collapsed}
+            label={t('settings.tab.h5Access')}
+            tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+            onClick={() => {
+              useUIStore.getState().setPendingSettingsTab('h5Access')
+              useUIStore.getState().setActiveSettingsTab('h5Access')
+              useTabStore.getState().openTab(SETTINGS_TAB_ID, t('sidebar.settings'), 'settings')
+            }}
+            icon={<Smartphone size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+          >
+            {t('settings.tab.h5Access')}
+          </NavItem>
+        )}
+        <NavItem
+          active={activeTabId === MARKET_TAB_ID || activeTabId === CONNECTORS_TAB_ID}
+          collapsed={collapsed}
+          label={t('sidebar.extensions')}
+          tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+          onClick={() => {
+            useTabStore.getState().openTab(MARKET_TAB_ID, t('sidebar.extensions'), 'market')
+          }}
+          icon={<Store size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+        >
+          {t('sidebar.extensions')}
+        </NavItem>
+      </div>
+    )
+  }
+
+  const renderSettingsDock = (collapsed: boolean, activeLayer: boolean, extraClassName = '') => {
+    const iconSize = collapsed ? 16 : 15
+    return (
+      <div
+        data-testid={activeLayer ? 'sidebar-settings-dock' : undefined}
+        className={`sidebar-settings-dock absolute bottom-0 left-0 right-0 flex items-center border-t border-[var(--color-border)] p-2 ${
+          collapsed ? 'justify-center' : 'gap-1'
+        }${extraClassName ? ` ${extraClassName}` : ''}`}
       >
-        {t('sidebar.extensions')}
-      </NavItem>
-    </div>
-  )
+        <div className={collapsed ? 'flex' : 'flex min-w-0 flex-1'}>
+          <NavItem
+            active={activeTabId === SETTINGS_TAB_ID && !phoneConnectionActive}
+            collapsed={collapsed}
+            label={t('sidebar.settings')}
+            tooltip={appVersion ? `${t('sidebar.settings')} · v${appVersion}` : t('sidebar.settings')}
+            tooltipPlacement={isRightSidebar ? 'top-end' : 'top-start'}
+            icon={<Settings size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+            onClick={() => {
+              if (showPhoneConnection && activeSettingsTab === 'h5Access') {
+                useUIStore.getState().setPendingSettingsTab(null)
+                useUIStore.getState().setActiveSettingsTab('general')
+              }
+              useTabStore.getState().openTab(SETTINGS_TAB_ID, t('sidebar.settings'), 'settings')
+            }}
+          >
+            {t('sidebar.settings')}
+          </NavItem>
+        </div>
+        {!collapsed && appVersion ? (
+          <Tooltip placement="top-end" appearance="surface" content={`cc-haha v${appVersion}`}>
+            <span
+              data-testid={activeLayer ? 'sidebar-app-version' : undefined}
+              className="shrink-0 cursor-default px-2 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]"
+            >
+              v{appVersion}
+            </span>
+          </Tooltip>
+        ) : null}
+      </div>
+    )
+  }
+
+  const expandedLayerActive = !sidebarTransition.expandedExiting
+  const railLayerActive = !sidebarTransition.railExiting
 
   return (
     <aside
-      className="sidebar-panel relative h-full flex flex-col select-none"
+      className="sidebar-panel relative h-full select-none"
       data-state={expanded ? 'open' : 'closed'}
+      data-position={sidebarPosition}
+      data-transition-phase={sidebarTransition.phase}
       aria-label={t('sidebar.regionLabel')}
     >
-      <div
-        data-testid="sidebar-title-region"
-        data-desktop-drag-region
-        className={
-          expanded
-            ? `flex h-[52px] shrink-0 items-center pr-2 ${isMacDesktop ? 'pl-[76px]' : 'pl-2.5'}`
-            : `px-2 pb-2 ${isMacDesktop ? 'pt-[52px]' : 'pt-3'}`
-        }
-      >
-        <div className={`flex w-full ${expanded ? 'items-center justify-between gap-2' : 'flex-col items-center gap-2'}`}>
-          {/* The mark only stands in for the wordmark on the rail. Expanded,
-              the name sits cleanly beside the macOS traffic lights (x ≈ 16..68px)
-              inside the shared 52px window topbar. */}
-          <div className={`flex min-w-0 items-center ${expanded ? 'gap-2' : 'justify-center'}`}>
-            {!expanded ? <BrandSeal size="sm" /> : null}
-            {/* One form, at every width. The header used to carry "Claude Code
-                Haha" and swap to this below ~230px of title region, which meant
-                the app answered to two names depending on how the sidebar was
-                dragged. It goes by the short one. (Fork: "Code Council" — the
-                upstream merge rewrote this to "cc-haha"; CLAUDE.md pins the
-                wordmark.) */}
-            <span
-              className={`sidebar-copy ${expanded ? 'sidebar-copy--visible' : 'sidebar-copy--hidden'} text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]`}
-            >
-              Code <span className="text-[var(--color-brand)]">Council</span>
-            </span>
-          </div>
-          <div className={`flex items-center ${expanded ? 'gap-0.5' : 'flex-col gap-2'}`}>
-            <a
-              href="https://github.com/706412584/cc-haha"
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`sidebar-copy ${expanded ? 'sidebar-copy--visible' : 'sidebar-copy--hidden'} inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-sidebar-item-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]`}
-              title="GitHub"
-              tabIndex={expanded ? undefined : -1}
-              aria-hidden={!expanded}
-            >
-              <GitHubIcon />
-            </a>
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              data-testid={expanded ? 'sidebar-collapse-button' : 'sidebar-expand-button'}
-              className={`sidebar-toggle-button ${expanded ? 'sidebar-toggle-button--open h-7 w-7' : 'sidebar-toggle-button--collapsed h-8 w-8'} flex items-center justify-center rounded-[var(--radius-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-sidebar)]`}
-              aria-label={expanded ? t('sidebar.collapse') : t('sidebar.expand')}
-              title={expanded ? t('sidebar.collapse') : t('sidebar.expand')}
-            >
-              <SidebarToggleIcon collapsed={!expanded} />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {expanded ? (
-        <>
+      {sidebarTransition.renderExpanded && (
+        <div
+          ref={expandedLayerRef}
+          data-sidebar-layer="expanded"
+          data-sidebar-layer-state={
+            sidebarTransition.expandedExiting
+              ? 'exiting'
+              : sidebarTransition.expandedEntering
+                ? 'entering'
+                : 'settled'
+          }
+          aria-hidden={sidebarTransition.expandedExiting || undefined}
+          className={`sidebar-layer sidebar-layer--expanded ${
+            sidebarTransition.expandedExiting
+              ? 'sidebar-layer--expanded-exiting pointer-events-none'
+              : sidebarTransition.expandedEntering
+                ? 'sidebar-layer--expanded-entering'
+                : ''
+          }`}
+        >
           <div
-            data-testid="sidebar-search-controls-section"
-            className="sidebar-section sidebar-section--visible relative z-[var(--z-sticky)] flex-none px-2 pb-1.5 pt-1"
+            data-testid={expandedLayerActive ? 'sidebar-title-region' : undefined}
+            data-desktop-drag-region={expandedLayerActive ? true : undefined}
+            style={reserveMacTrafficLights
+              ? { paddingLeft: 'calc(88px / var(--app-zoom, 1))' }
+              : reserveWindowsControls
+                ? { paddingRight: '142px' }
+                : undefined}
+            className={`sidebar-band sidebar-band--header flex h-[52px] shrink-0 items-center ${
+              isRightSidebar
+                ? `pl-2 ${reserveWindowsControls ? '' : 'pr-2.5'}`
+                : `pr-2 ${reserveMacTrafficLights ? '' : 'pl-2.5'}`
+            }`}
+          >
+            {isRightSidebar ? (
+              <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleSidebar}
+                    data-testid={expandedLayerActive ? 'sidebar-collapse-button' : undefined}
+                    className="sidebar-toggle-button sidebar-toggle-button--open flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-sidebar)]"
+                    aria-label={t('sidebar.collapse')}
+                    title={t('sidebar.collapse')}
+                    tabIndex={expandedLayerActive ? undefined : -1}
+                  >
+                    <SidebarToggleIcon collapsed={false} position={sidebarPosition} />
+                  </button>
+                  <div
+                    data-testid={expandedLayerActive ? 'sidebar-brand-slot' : undefined}
+                    className="flex min-w-0 items-center gap-2"
+                  >
+                    <span className="truncate text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]">
+                      Code <span className="text-[var(--color-brand)]">Council</span>
+                    </span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <a
+                    href="https://github.com/706412584/cc-haha"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-sidebar-item-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                    title="GitHub"
+                    tabIndex={expandedLayerActive ? undefined : -1}
+                    aria-hidden={!expandedLayerActive || undefined}
+                  >
+                    <GitHubIcon />
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <div className="flex w-full items-center justify-between gap-2">
+                {/* Expanded, the wordmark sits cleanly beside the macOS traffic lights
+                    (x ≈ 16..76 DIPs on macOS 26+, 16..68 DIPs on earlier releases, unscaled
+                    by webContents zoom) inside the shared 52px window topbar. */}
+                <div
+                  data-testid={expandedLayerActive ? 'sidebar-brand-slot' : undefined}
+                  className="flex min-w-0 items-center gap-2"
+                >
+                  <span className="truncate text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]">
+                    Code <span className="text-[var(--color-brand)]">Council</span>
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <a
+                    href="https://github.com/706412584/cc-haha"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-sidebar-item-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                    title="GitHub"
+                    tabIndex={expandedLayerActive ? undefined : -1}
+                    aria-hidden={!expandedLayerActive || undefined}
+                  >
+                    <GitHubIcon />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={toggleSidebar}
+                    data-testid={expandedLayerActive ? 'sidebar-collapse-button' : undefined}
+                    className="sidebar-toggle-button sidebar-toggle-button--open flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-sidebar)]"
+                    aria-label={t('sidebar.collapse')}
+                    title={t('sidebar.collapse')}
+                    tabIndex={expandedLayerActive ? undefined : -1}
+                  >
+                    <SidebarToggleIcon collapsed={false} position={sidebarPosition} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid={expandedLayerActive ? 'sidebar-search-controls-section' : undefined}
+            className="sidebar-band sidebar-band--search sidebar-section sidebar-section--visible relative z-[var(--z-sticky)] flex-none px-2 pb-1.5 pt-1"
             style={{ overflow: 'visible' }}
           >
             <div className="flex h-8 items-center gap-1">
@@ -1438,7 +1724,7 @@ export function Sidebar({
                 pressed={isTaskView}
                 bordered={isTaskView}
                 surface="sidebar"
-                data-testid="sidebar-task-view-toggle"
+                data-testid={expandedLayerActive ? 'sidebar-task-view-toggle' : undefined}
               />
               <Tooltip
                 placement="bottom-end"
@@ -1459,17 +1745,23 @@ export function Sidebar({
                   tone="default"
                   filled
                   surface="sidebar"
-                  data-testid="sidebar-new-session-button"
+                  data-testid={expandedLayerActive ? 'sidebar-new-session-button' : undefined}
                 />
               </Tooltip>
             </div>
           </div>
 
-          {primaryNav}
+          {showServerEnvironmentSwitcher && (
+            <div className="sidebar-band sidebar-band--nav flex-none">
+              <ServerEnvironmentSwitcher expanded activeLayer={expandedLayerActive} />
+            </div>
+          )}
+
+          {renderPrimaryNav(false, expandedLayerActive, 'sidebar-band sidebar-band--nav')}
 
           <div
-            data-testid="sidebar-session-list-section"
-            className="sidebar-section sidebar-section--visible flex flex-1 min-h-0 flex-col"
+            data-testid={expandedLayerActive ? 'sidebar-session-list-section' : undefined}
+            className="sidebar-band sidebar-band--list sidebar-section sidebar-section--visible flex flex-1 min-h-0 flex-col"
           >
             {isBatchMode && (
               <div className="v6c-glass-card mx-2 mb-1 mt-1.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] p-2">
@@ -1480,16 +1772,16 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => {
-                      if (filteredSessionIds.every((id) => selectedSessionIds.has(id))) {
-                        deselectSessions(filteredSessionIds)
+                      if (visibleBatchSessionIds.every((id) => selectedSessionIds.has(id))) {
+                        deselectSessions(visibleBatchSessionIds)
                       } else {
-                        selectSessions(filteredSessionIds)
+                        selectSessions(visibleBatchSessionIds)
                       }
                     }}
-                    disabled={filteredSessionIds.length === 0}
+                    disabled={visibleBatchSessionIds.length === 0}
                     className="h-6 flex-shrink-0 rounded-[var(--radius-sm)] px-1.5 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-50"
                   >
-                    {filteredSessionIds.length > 0 && filteredSessionIds.every((id) => selectedSessionIds.has(id))
+                    {visibleBatchSessionIds.length > 0 && visibleBatchSessionIds.every((id) => selectedSessionIds.has(id))
                       ? t('sidebar.batchDeselectAll')
                       : t('sidebar.batchSelectAll')}
                   </button>
@@ -1505,12 +1797,14 @@ export function Sidebar({
                   <Button
                     variant="secondary"
                     size="base"
-                    icon={<Archive size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                    icon={<Archive size={14} strokeWidth={ICON_STROKE} className="shrink-0" aria-hidden="true" />}
+                    className="min-w-0 whitespace-nowrap tabular-nums"
+                    title={batchArchiveLabel}
                     onClick={() => void handleBatchArchive([...selectedSessionIds])}
                     disabled={selectedCount === 0 || isBatchArchiving}
                     loading={isBatchArchiving}
                   >
-                    {t('sidebar.batchArchiveSelected', { count: selectedCount })}
+                    <span className="min-w-0 truncate">{batchArchiveLabel}</span>
                   </Button>
                   <Button
                     variant="secondary"
@@ -1526,10 +1820,13 @@ export function Sidebar({
                   <Button
                     variant="danger"
                     size="base"
+                    icon={<Trash2 size={14} strokeWidth={ICON_STROKE} className="shrink-0" aria-hidden="true" />}
+                    className="min-w-0 whitespace-nowrap tabular-nums"
+                    title={batchDeleteLabel}
                     onClick={() => requestBatchDelete([...selectedSessionIds])}
                     disabled={selectedCount === 0 || isBatchArchiving}
                   >
-                    {t('sidebar.batchDeleteSelected', { count: selectedCount })}
+                    <span className="min-w-0 truncate">{batchDeleteLabel}</span>
                   </Button>
                 </div>
               </div>
@@ -1583,6 +1880,7 @@ export function Sidebar({
                   activeTabId={activeTabId}
                   runningSessionIds={runningSessionIds}
                   attentionSessionIds={attentionSessionIds}
+                  pinnedSessionIds={pinnedSessionIdSet}
                   selectedSessionIds={selectedSessionIds}
                   isBatchMode={isBatchMode}
                   renamingId={renamingId}
@@ -1596,23 +1894,109 @@ export function Sidebar({
                   onSessionOpenMenu={handleOpenSessionMenu}
                   t={t}
                 />
-              ) : visibleProjectGroups.map((project) => {
-                const projectCollapsed = collapsedProjectKeys.has(project.key)
-                const sessionsExpanded = expandedProjectKeys.has(project.key)
-                const visibleItems = projectCollapsed
-                  ? []
-                  : getVisibleProjectSessions(project.sessions, sessionsExpanded, activeTabId, attentionSessionIds)
-                const hiddenCount = project.sessions.length - visibleItems.length
-                const projectSessionTotal = projectSessionTotals[project.key]
-                // Kept in the list only by its archive: no session left to show.
-                const archiveOnly = project.sessions.length === 0 && !projectSessionTotal
-                const hasUnloadedSessions = projectSessionTotal === undefined
-                  ? false
-                  : projectSessionTotal > project.sessions.length
-                const showSessionFoldControl = project.sessions.length > PROJECT_GROUP_VISIBLE_COUNT ||
-                  (projectSessionTotal ?? 0) > PROJECT_GROUP_VISIBLE_COUNT
-                const groupIds = project.sessions.map((session) => session.id)
-                const groupSelectedCount = groupIds.filter((id) => selectedSessionIds.has(id)).length
+              ) : (
+                <>
+                  {visiblePinnedSessions.length > 0 && (() => {
+                    const pinnedSelectedCount = visiblePinnedSessionIds.filter((id) => selectedSessionIds.has(id)).length
+                    return (
+                      <section
+                        data-testid="sidebar-pinned-sessions-section"
+                        aria-label={t('sidebar.pinnedSessions')}
+                        className="mb-3"
+                      >
+                        <div className="flex h-7 items-center gap-1.5 px-2">
+                          <Pin size={12} strokeWidth={ICON_STROKE} className="flex-shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-text-secondary)]">
+                            {t('sidebar.pinnedSessions')}
+                          </span>
+                          {isBatchMode ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleGroupSelection(visiblePinnedSessionIds)}
+                              className={`h-6 rounded-[var(--radius-sm)] px-1.5 text-[11px] font-medium transition-colors hover:bg-[var(--color-sidebar-item-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
+                                pinnedSelectedCount > 0
+                                  ? 'text-[var(--color-text-primary)]'
+                                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
+                              }`}
+                              aria-label={t('sidebar.batchSelectGroup', { group: t('sidebar.pinnedSessions') })}
+                            >
+                              {pinnedSelectedCount === visiblePinnedSessionIds.length
+                                ? t('sidebar.batchDeselectAll')
+                                : t('sidebar.batchSelectAll')}
+                            </button>
+                          ) : (
+                            <span
+                              data-testid="sidebar-pinned-sessions-count"
+                              className="flex-shrink-0 text-[11px] font-medium tabular-nums text-[var(--color-text-tertiary)]"
+                            >
+                              {visiblePinnedSessions.length}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-px">
+                          {visiblePinnedSessions.map((session) => (
+                            <div
+                              key={session.id}
+                              data-sidebar-session-id={session.id}
+                              className="group/session-row relative mb-px last:mb-0"
+                            >
+                              {renamingId === session.id ? (
+                                <input
+                                  autoFocus
+                                  aria-label={t('common.rename')}
+                                  value={renameValue}
+                                  onChange={(e) => setRenameValue(e.target.value)}
+                                  onBlur={handleFinishRename}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleFinishRename()
+                                    if (e.key === 'Escape') cancelRename()
+                                  }}
+                                  className="v6c-field h-[30px] w-full rounded-[var(--radius-control)] border border-[var(--color-border-focus)] px-2 text-[13px] text-[var(--color-text-primary)] outline-none"
+                                />
+                              ) : (
+                                <SidebarSessionCard
+                                  session={session}
+                                  variant="task"
+                                  workspaceLabel={workspaceLabelFor(session)}
+                                  isPinned
+                                  isActive={session.id === activeTabId}
+                                  isSelected={selectedSessionIds.has(session.id)}
+                                  isRunning={runningSessionIds.has(session.id)}
+                                  needsAttention={attentionSessionIds.has(session.id)}
+                                  isBatchMode={isBatchMode}
+                                  onClick={handleSessionRowClick}
+                                  onContextMenu={handleContextMenu}
+                                  onOpenMenu={handleOpenSessionMenu}
+                                  t={t}
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )
+                  })()}
+                  {visibleProjectGroups.map((project) => {
+                    const projectCollapsed = collapsedProjectKeys.has(project.key)
+                    const sessionsExpanded = expandedProjectKeys.has(project.key)
+                    const unpinnedSessions = visiblePinnedSessionIdSet.size === 0
+                      ? project.sessions
+                      : project.sessions.filter((session) => !visiblePinnedSessionIdSet.has(session.id))
+                    const visibleItems = projectCollapsed
+                      ? []
+                      : getVisibleProjectSessions(unpinnedSessions, sessionsExpanded, activeTabId, attentionSessionIds)
+                    const hiddenCount = unpinnedSessions.length - visibleItems.length
+                    const projectSessionTotal = projectSessionTotals[project.key]
+                    // Kept in the list only by its archive: no session left to show.
+                    const archiveOnly = project.sessions.length === 0 && !projectSessionTotal
+                    const hasUnloadedSessions = projectSessionTotal === undefined
+                      ? false
+                      : projectSessionTotal > project.sessions.length
+                    const showSessionFoldControl = unpinnedSessions.length > PROJECT_GROUP_VISIBLE_COUNT ||
+                      hasUnloadedSessions ||
+                      (sessionsExpanded && project.sessions.length > PROJECT_GROUP_VISIBLE_COUNT)
+                    const groupIds = unpinnedSessions.map((session) => session.id)
+                    const groupSelectedCount = groupIds.filter((id) => selectedSessionIds.has(id)).length
                 const history = projectHistory[project.key]
                 const isProjectDragging = draggingProjectKey === project.key
                 const isProjectPinned = pinnedProjectKeys.has(project.key)
@@ -1687,7 +2071,7 @@ export function Sidebar({
                         )}
                       </button>
                       <div className="flex flex-shrink-0 items-center gap-1">
-                        {isBatchMode && !archiveOnly && (
+                        {isBatchMode && !archiveOnly && groupIds.length > 0 && (
                           <button
                             type="button"
                             onClick={() => toggleGroupSelection(groupIds)}
@@ -1759,6 +2143,7 @@ export function Sidebar({
                               {renamingId === session.id ? (
                                 <input
                                   autoFocus
+                                  aria-label={t('common.rename')}
                                   value={renameValue}
                                   onChange={(e) => setRenameValue(e.target.value)}
                                   onBlur={handleFinishRename}
@@ -1797,7 +2182,10 @@ export function Sidebar({
                           <div className="mt-px flex justify-start">
                             <button
                               type="button"
-                              onClick={() => toggleProjectSessionExpansion(project.key)}
+                              onClick={() => toggleProjectSessionExpansion(
+                                project.key,
+                                !sessionsExpanded && hiddenCount === 0 && hasUnloadedSessions,
+                              )}
                               className="inline-flex h-7 items-center justify-start rounded-[var(--radius-control)] pl-8 pr-2 text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
                               aria-expanded={sessionsExpanded}
                             >
@@ -1813,88 +2201,110 @@ export function Sidebar({
                       <div className="pointer-events-none absolute -bottom-1 left-1 right-1 z-[var(--z-raised)] h-0.5 rounded-full bg-[var(--color-brand)]" />
                     )}
                   </section>
-                )
-              })}
+                    )
+                  })}
+                </>
+              )}
             </ScrollArea>
           </div>
-        </>
-      ) : (
-        <div className="flex flex-1 flex-col items-center gap-1.5 px-2 pt-1">
-          <Tooltip
-            placement="bottom-start"
-            appearance="surface"
-            content={(
-              <span className="flex items-center gap-2 whitespace-nowrap font-medium">
-                {t('sidebar.newSession')}
-                <Kbd size="xs">{MOD_KEY}N</Kbd>
-              </span>
-            )}
-          >
-            <IconButton
-              icon={<Plus size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-              label={t('sidebar.newSession')}
-              showTooltip={false}
-              onClick={createSessionInCurrentProject}
-              size="lg"
-              tone="default"
-              filled
-              surface="sidebar"
-            />
-          </Tooltip>
-          {primaryNav}
-          {/* Kept clamped and removed from AT/tab order while collapsed. */}
-          <span className="sidebar-copy sidebar-copy--hidden inline-flex" aria-hidden="true">
-            <IconButton
-              icon={<Bell size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-              label={t('sidebar.taskView')}
-              onClick={toggleTaskView}
-              size="sm"
-              tone="muted"
-              pressed={isTaskView}
-              surface="sidebar"
-              tabIndex={-1}
-              data-testid="sidebar-task-view-toggle"
-            />
-          </span>
+
+          {renderSettingsDock(false, expandedLayerActive, 'sidebar-band sidebar-band--dock')}
         </div>
       )}
 
-      <div
-        data-testid="sidebar-settings-dock"
-        className={`sidebar-settings-dock absolute bottom-0 left-0 right-0 flex items-center border-t border-[var(--color-border)] p-2 ${
-          expanded ? 'gap-1' : 'justify-center'
-        }`}
-      >
-        <div className={expanded ? 'flex min-w-0 flex-1' : 'flex'}>
-          <NavItem
-            active={activeTabId === SETTINGS_TAB_ID && !phoneConnectionActive}
-            collapsed={!expanded}
-            label={t('sidebar.settings')}
-            tooltip={appVersion ? `${t('sidebar.settings')} · v${appVersion}` : t('sidebar.settings')}
-            tooltipPlacement="top-start"
-            icon={<Settings size={navIconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-            onClick={() => {
-              if (showPhoneConnection && activeSettingsTab === 'h5Access') {
-                useUIStore.getState().setPendingSettingsTab(null)
-                useUIStore.getState().setActiveSettingsTab('general')
-              }
-              useTabStore.getState().openTab(SETTINGS_TAB_ID, t('sidebar.settings'), 'settings')
-            }}
+      {sidebarTransition.renderRail && (
+        <div
+          ref={railLayerRef}
+          data-sidebar-layer="rail"
+          data-sidebar-layer-state={
+            sidebarTransition.railExiting
+              ? 'exiting'
+              : sidebarTransition.railEntering
+                ? 'entering'
+                : 'settled'
+          }
+          aria-hidden={sidebarTransition.railExiting || undefined}
+          className={`sidebar-layer sidebar-layer--rail ${
+            sidebarTransition.railExiting
+              ? 'sidebar-layer--rail-exiting pointer-events-none'
+              : sidebarTransition.railEntering
+                ? 'sidebar-layer--rail-entering'
+                : ''
+          }`}
+        >
+          <div
+            data-testid={railLayerActive ? 'sidebar-title-region' : undefined}
+            data-desktop-drag-region={railLayerActive ? true : undefined}
+            className={`px-2 pb-2 ${reserveRailTopBar ? 'pt-[52px]' : 'pt-3'}`}
           >
-            {t('sidebar.settings')}
-          </NavItem>
-        </div>
-        {expanded && appVersion ? (
-          <Tooltip placement="top-end" appearance="surface" content={`cc-haha v${appVersion}`}>
-            <span
-              data-testid="sidebar-app-version"
-              className="shrink-0 cursor-default px-2 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]"
+            <div className="flex w-full flex-col items-center gap-2">
+              <div
+                data-testid={railLayerActive ? 'sidebar-brand-slot' : undefined}
+                className="flex min-w-0 items-center justify-center"
+              >
+                <BrandSeal size="sm" />
+              </div>
+              <div className="flex shrink-0 flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleSidebar}
+                  data-testid={railLayerActive ? 'sidebar-expand-button' : undefined}
+                  className="sidebar-toggle-button sidebar-toggle-button--collapsed flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-sidebar)]"
+                  aria-label={t('sidebar.expand')}
+                  title={t('sidebar.expand')}
+                  tabIndex={railLayerActive ? undefined : -1}
+                >
+                  <SidebarToggleIcon collapsed position={sidebarPosition} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-1 flex-col items-center gap-1.5 px-2 pt-1">
+            <Tooltip
+              placement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+              appearance="surface"
+              content={(
+                <span className="flex items-center gap-2 whitespace-nowrap font-medium">
+                  {t('sidebar.newSession')}
+                  <Kbd size="xs">{MOD_KEY}N</Kbd>
+                </span>
+              )}
             >
-              v{appVersion}
+              <IconButton
+                icon={<Plus size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                label={t('sidebar.newSession')}
+                showTooltip={false}
+                onClick={createSessionInCurrentProject}
+                size="lg"
+                tone="default"
+                filled
+                surface="sidebar"
+              />
+            </Tooltip>
+            {showServerEnvironmentSwitcher && (
+              <ServerEnvironmentSwitcher expanded={false} activeLayer={railLayerActive} />
+            )}
+            {renderPrimaryNav(true, railLayerActive)}
+            {/* Kept clamped and removed from AT/tab order while collapsed. */}
+            <span className="sidebar-copy sidebar-copy--hidden inline-flex" aria-hidden="true">
+              <IconButton
+                icon={<Bell size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                label={t('sidebar.taskView')}
+                onClick={toggleTaskView}
+                size="sm"
+                tone="muted"
+                pressed={isTaskView}
+                surface="sidebar"
+                tabIndex={-1}
+                data-testid={railLayerActive ? 'sidebar-task-view-toggle' : undefined}
+              />
             </span>
-          </Tooltip>
-        ) : null}
-      </div>
+          </div>
+
+          {renderSettingsDock(true, railLayerActive)}
+        </div>
+      )}
 
       {contextMenu && createPortal(
         <div
@@ -1903,6 +2313,14 @@ export function Sidebar({
           className="dropdown-glass popover-motion fixed z-[var(--z-dropdown)] min-w-[180px] overflow-y-auto rounded-[var(--radius-xl)] p-[5px] [-webkit-app-region:no-drag]"
           style={sessionContextMenuPosition.style}
         >
+          <SidebarMenuItem
+            icon={pinnedSessionIdSet.has(contextMenu.id)
+              ? <PinOff size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+              : <Pin size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+            onClick={() => togglePinnedSession(contextMenu.id)}
+          >
+            {t(pinnedSessionIdSet.has(contextMenu.id) ? 'sidebar.unpinSession' : 'sidebar.pinSession')}
+          </SidebarMenuItem>
           <SidebarMenuItem
             icon={<Pencil size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
             onClick={() => {
@@ -1997,12 +2415,21 @@ export function Sidebar({
             >
               {t(pinned ? 'sidebar.unpinProject' : 'sidebar.pinProject')}
             </SidebarMenuItem>
-            <SidebarMenuItem
-              icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-              onClick={() => void openProjectInFileManager(project)}
-            >
-              {t(openInFileManagerKey(fileManagerPlatform))}
-            </SidebarMenuItem>
+            {isRemoteMode ? (
+              <SidebarMenuItem
+                icon={<Copy size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                onClick={() => void copyRemoteProjectPath(project)}
+              >
+                {t('serverConnection.copyRemotePath')}
+              </SidebarMenuItem>
+            ) : (
+              <SidebarMenuItem
+                icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                onClick={() => void openProjectInFileManager(project)}
+              >
+                {t(openInFileManagerKey(fileManagerPlatform))}
+              </SidebarMenuItem>
+            )}
             <SidebarMenuItem
               icon={hidden ? <RotateCcw size={16} strokeWidth={ICON_STROKE} aria-hidden="true" /> : <X size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
               onClick={() => toggleHiddenProject(project)}
@@ -2597,7 +3024,7 @@ function NavItem({
   collapsed: boolean
   label: string
   tooltip?: string
-  tooltipPlacement?: 'top-start' | 'bottom-start'
+  tooltipPlacement?: 'top-start' | 'top-end' | 'bottom-start' | 'bottom-end'
   onClick: () => void
   icon: React.ReactNode
   /** Shown as a kbd on hover; desktop only. */
@@ -2652,7 +3079,8 @@ function GitHubIcon() {
   )
 }
 
-function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
+function SidebarToggleIcon({ collapsed, position = 'left' }: { collapsed: boolean; position?: SidebarPosition }) {
+  const pointsRight = position === 'right' ? !collapsed : collapsed
   return (
     <svg
       width={collapsed ? 16 : 14}
@@ -2663,7 +3091,7 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
       aria-hidden="true"
     >
       <path
-        d={collapsed ? 'M5 3 9 7l-4 4' : 'M9 3 5 7l4 4'}
+        d={pointsRight ? 'M5 3 9 7l-4 4' : 'M9 3 5 7l4 4'}
         className="sidebar-toggle-chevron"
       />
     </svg>

@@ -10,7 +10,6 @@ import {
   normalizeRevealPath,
   normalizeSystemSettingsUrl,
 } from './shell'
-
 describe('Electron shell service', () => {
   it('allows only explicit external URL schemes', () => {
     expect(normalizeExternalUrl('https://example.com/path')).toBe('https://example.com/path')
@@ -142,8 +141,7 @@ describe('Electron shell service', () => {
       expect(isBlockedSystemPath('C:\\outputs\\task.output', false, 'win32')).toBe(true)
     } finally {
       rmSync(rootDir, { recursive: true, force: true })
-    }
-  })
+    }  })
 
   it('expands tilde paths per platform', () => {
     expect(expandTildePath('~', 'darwin')).toBe(homedir())

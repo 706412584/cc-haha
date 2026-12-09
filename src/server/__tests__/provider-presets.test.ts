@@ -148,6 +148,66 @@ describe('provider presets API', () => {
     })
   })
 
+  test('exposes ModelGo third among sponsors with its new badge and dotted Claude defaults', async () => {
+    const { req, url, segments } = makeRequest('GET', '/api/providers/presets')
+    const response = await handleProvidersApi(req, url, segments)
+    expect(response.status).toBe(200)
+    const { presets } = await response.json()
+    const sponsors = presets.filter((preset: { featured?: boolean }) => preset.featured)
+    expect(sponsors.map((preset: { id: string }) => preset.id))
+      .toEqual(['aruhub', 'modelflare', 'modelgo'])
+    expect(sponsors[2]).toMatchObject({
+      id: 'modelgo',
+      name: 'ModelGo',
+      baseUrl: 'https://api.modelgo.ai',
+      apiFormat: 'anthropic',
+      authStrategy: 'auth_token',
+      websiteUrl: 'https://modelgo.ai',
+      apiKeyUrl: 'https://modelgo.ai/?utm_source=cc-haha&utm_medium=sponsorship&utm_content=app&campaign_id=cc-haha&ad_group_id=app',
+      promoText: '通过 cc-haha 链接注册 ModelGo 并充值最高可享25美元赠金',
+      featured: true,
+      isNew: true,
+      needsApiKey: true,
+      defaultModels: {
+        main: 'claude-opus-5.5',
+        fable: 'claude-fable-5.2',
+        haiku: 'claude-sonnet-5.5',
+        sonnet: 'claude-sonnet-5.5',
+        opus: 'claude-opus-5.5',
+      },
+      modelContextWindows: {
+        'claude-fable-5.2': 1000000,
+        'claude-opus-5.5': 1000000,
+        'claude-sonnet-5.5': 1000000,
+      },
+    })
+
+    const preset = PROVIDER_PRESETS.find((candidate) => candidate.id === 'modelgo')!
+    expect(providerNeedsProxy(preset.apiFormat, undefined)).toBe(false)
+    const env = buildProviderManagedEnv({
+      id: 'modelgo-test', presetId: preset.id, name: preset.name,
+      baseUrl: preset.baseUrl, apiFormat: preset.apiFormat,
+      authStrategy: preset.authStrategy, apiKey: 'fake-modelgo-key',
+      models: preset.defaultModels,
+    })
+    expect(env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.modelgo.ai',
+      ANTHROPIC_AUTH_TOKEN: 'fake-modelgo-key',
+      ANTHROPIC_MODEL: 'claude-opus-5.5',
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5.2',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5.5',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-5.5',
+      // ModelGo's catalog lists no Haiku; keep Sonnet for background work.
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-sonnet-5.5',
+    })
+    expect(env.ANTHROPIC_API_KEY).toBe('')
+    expect(JSON.parse(env.CLAUDE_CODE_MODEL_CONTEXT_WINDOWS!)).toMatchObject({
+      'claude-fable-5.2': 1000000,
+      'claude-opus-5.5': 1000000,
+      'claude-sonnet-5.5': 1000000,
+    })
+  })
+
   // ApiSmart /v1/models and live calls verified these exact IDs on 2026-09-09.
   // The unsuffixed names in its docs return 503 provider_not_available.
   // Fork policy: this working relay stays selectable (no upstream tombstone);
@@ -396,8 +456,11 @@ describe('provider presets API', () => {
     expect(qiniuai?.modelContextWindows?.['deepseek/deepseek-v4-flash']).toBe(1000000)
     expect(qiniuai?.modelContextWindows?.['z-ai/glm-5.2']).toBe(1000000)
     expect(qiniuai?.modelContextWindows?.['moonshotai/kimi-k3']).toBe(262144)
-    // Code Council fork policy: the upstream tracking link is stripped from the preset.
+    // Code Council fork policy: the upstream tracking link is stripped from
+    // the preset; upstream retired Atlas Cloud, so it also carries a tombstone.
+    expect(atlascloud?.deprecated).toBe(true)
     expect(atlascloud?.apiKeyUrl).toBeUndefined()
+    expect(atlascloud?.promoText).toBeUndefined()
     expect(atlascloud?.featured).toBeUndefined()
     expect(custom?.promoText).toBeUndefined()
     expect(custom?.authStrategy).toBe('auth_token')

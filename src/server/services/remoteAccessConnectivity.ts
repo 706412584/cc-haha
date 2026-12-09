@@ -3,7 +3,7 @@ import { diagnosticsService, type DiagnosticEventInput } from './diagnosticsServ
 import { redactSecrets } from '../../services/teamMemorySync/secretScanner.js'
 import { getProxyFetchOptions } from '../../utils/proxy.js'
 
-export type RemoteAccessDiagnosticContext = { attemptId?: string, proxyMode?: 'follow_global' | 'direct' }
+export type RemoteAccessDiagnosticContext = { attemptId?: string; quiet?: boolean; proxyMode?: 'follow_global' | 'direct' }
 
 type Dependencies = RemoteAccessDiagnosticContext & {
   settings?: () => Promise<NetworkSettings>
@@ -88,7 +88,7 @@ export async function verifyRemoteAccessGateway(origin: string, gatewayId: strin
     await record({ ...metadata, stage, outcome: 'failed', reason }, error, settings)
     return false
   }
-  await record({ stage, outcome: 'started' })
+  if (!dependencies.quiet) await record({ stage, outcome: 'started' })
   let target: URL
   try { target = new URL('/health', origin) }
   catch (error) {
@@ -144,7 +144,7 @@ export async function verifyRemoteAccessGateway(origin: string, gatewayId: strin
     stage = 'gateway_identity'
     if (!value || typeof value !== 'object' || (value as Record<string, unknown>).status !== 'ok') return failed('invalid_health_status')
     if ((value as Record<string, unknown>).gatewayId !== gatewayId) return failed('gateway_identity_mismatch')
-    await record({ ...metadata, stage, outcome: 'succeeded', reason: 'verified' })
+    if (!dependencies.quiet) await record({ ...metadata, stage, outcome: 'succeeded', reason: 'verified' })
     return true
   } catch (error) {
     const reason = stage === 'gateway_proxy_resolution' ? 'proxy_resolution_failed' : stage === 'gateway_request' ? 'request_failed' : 'response_read_failed'

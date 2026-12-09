@@ -68,15 +68,13 @@ describe('Electron tray service', () => {
 
       expect(trayMocks.createFromPath).toHaveBeenCalledWith(iconPath)
       expect(trayMocks.Tray).toHaveBeenCalledTimes(1)
-      expect(trayMocks.tray.setToolTip).toHaveBeenCalledWith('Code Council')
-      expect(trayMocks.buildFromTemplate).toHaveBeenCalledTimes(1)
+      expect(trayMocks.tray.setToolTip).toHaveBeenCalledWith('Code Council')      expect(trayMocks.buildFromTemplate).toHaveBeenCalledTimes(1)
 
       const template = trayMocks.buildFromTemplate.mock.calls[0]?.[0] as Array<{ label?: string, click?: () => void, type?: string }>
       expect(template.map(item => item.label ?? item.type)).toEqual([
         'Show Code Council',
         'separator',
-        'Quit Code Council',
-      ])
+        'Quit Code Council',      ])
 
       template[0]?.click?.()
       template[2]?.click?.()

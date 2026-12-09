@@ -10,6 +10,7 @@ import type { RuntimeSelection } from '../types/runtime'
 export type SessionsResponse = {
   sessions: SessionListItem[]
   archivedSessionIds?: string[]
+  pinnedSessionIds?: string[]
   total: number
   projects?: Array<{
     projectRoot: string
@@ -113,6 +114,11 @@ export type BranchSessionResponse = {
   workDir: string | null
   sourceSessionId: string
   targetMessageId: string
+  messageCount?: number
+  runtimeProviderId?: SessionListItem['runtimeProviderId']
+  runtimeModelId?: SessionListItem['runtimeModelId']
+  effortLevel?: SessionListItem['effortLevel']
+  permissionMode?: SessionListItem['permissionMode']
 }
 export type ProviderTransitionRequest = {
   transitionId: string
@@ -377,9 +383,10 @@ export type WorkspaceReadFileResult = {
   /**
    * `text` and `image` carry their payload in this response. A document type is
    * metadata only — its bytes are fetched separately, so a watcher reload never
-   * re-downloads a large file as JSON.
+   * re-downloads a large file as JSON. `video` and `audio` are metadata only
+   * and stream via byte-range HTTP routes.
    */
-  previewType?: 'text' | 'image' | WorkspaceDocumentPreviewType
+  previewType?: 'text' | 'image' | 'video' | 'audio' | WorkspaceDocumentPreviewType
   content?: string
   dataUrl?: string
   mimeType?: string
@@ -387,8 +394,10 @@ export type WorkspaceReadFileResult = {
   size: number
   truncated?: boolean
   readBytes?: number
-  /** Document types only: changes whenever the bytes may have changed. */
+  /** Document/media types only: changes whenever the bytes may have changed. */
   version?: string
+  /** Video/audio only: short-lived single-file grant for HTTP byte-range streaming. */
+  mediaToken?: string
   error?: string
 }
 
@@ -755,6 +764,20 @@ export const sessionsApi = {
 
   setArchived(sessionId: string, archived: boolean) {
     return api.patch<{ success: true; archived: boolean }>(`/api/sessions/${sessionId}/archive`, { archived })
+  },
+
+  setPinned(
+    sessionId: string,
+    pinned: boolean,
+    options?: { replaceSessionId?: string },
+  ) {
+    return api.patch<{ success: true; pinned: boolean; pinnedSessionIds: string[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/pin`,
+      {
+        pinned,
+        ...(options?.replaceSessionId ? { replaceSessionId: options.replaceSessionId } : {}),
+      },
+    )
   },
 
   getRecentProjects(limit?: number, scan?: number) {

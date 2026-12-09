@@ -1,4 +1,5 @@
 ﻿import { getConfiguredProviderOutputBudget, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
+import { resolveOutboundSessionId } from './requestSessionIdentity.js'
 import { OpenAICodexTurnState } from '../openaiAuth/turnState.js';
 import { getOutputBudgetSource, isLocalProtocolProxy } from './outputBudget.js'
 import type {
@@ -614,7 +615,10 @@ export function configureTaskBudgetParams(
   }
 }
 
-export function getAPIMetadata() {
+export function getAPIMetadata(options?: {
+  querySource?: string;
+  agentId?: string;
+}) {
   // https://docs.google.com/document/d/1dURO9ycXXQCBS0V4Vhl4poDBRgkelFc5t2BNPoEgH5Q/edit?tab=t.0#heading=h.5g7nec5b09w5
   let extra: JsonObject = {};
   const extraStr = process.env.CLAUDE_CODE_EXTRA_METADATA;
@@ -636,7 +640,11 @@ export function getAPIMetadata() {
       device_id: getOrCreateUserID(),
       // Only include OAuth account UUID when actively using OAuth authentication
       account_uuid: getOauthAccountUuid(),
-      session_id: getSessionId(),
+      session_id: resolveOutboundSessionId({
+        rootSessionId: getSessionId(),
+        querySource: options?.querySource,
+        agentId: options?.agentId,
+      }),
     }),
   };
 }
@@ -672,7 +680,7 @@ export async function verifyApiKey(
             messages,
             temperature: 1,
             ...(betas.length > 0 && { betas }),
-            metadata: getAPIMetadata(),
+            metadata: getAPIMetadata({ querySource: "verify_api_key" }),
             ...getExtraBodyParams(),
           });
           return true;
@@ -2213,7 +2221,10 @@ async function* queryModel(
       tools: allTools,
       tool_choice: options.toolChoice,
       ...(betasParams.length > 0 && { betas: betasParams }),
-      metadata: getAPIMetadata(),
+      metadata: getAPIMetadata({
+        querySource: options.querySource,
+        agentId: options.agentId,
+      }),
       max_tokens: maxOutputTokens,
       thinking,
       ...(temperature !== undefined && { temperature }),

@@ -3,6 +3,7 @@ import { configureSessionCollaborationHost, getSessionCollaborationService } fro
 import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
 import { handleSessionCollaborationApi } from './api/sessionCollaboration.js'
 import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
+import { handleThemeDiyToolsApi } from './api/themes.js'
 import { browserUseToolAction, handleBrowserUseToolApi } from './api/browser-use.js'
 import { configureBrowserUseHost, getBrowserUseService } from './services/browserUseService.js'
 /**
@@ -32,10 +33,12 @@ import { handleHahaOAuthCallback } from './api/haha-oauth.js'
 import { handleHahaOpenAIOAuthCallback } from './api/haha-openai-oauth.js'
 import { handlePreviewFs } from './api/previewFs.js'
 import { handleLocalFile } from './api/localFile.js'
+import { lookupWorkspaceMediaGrant } from './services/workspaceMediaGrant.js'
 import { sessionService } from './services/sessionService.js'
 import { localIndexCoordinator } from './services/localIndex/coordinator.js'
 import { searchContentCoordinator } from './services/localIndex/searchContentCoordinator.js'
 import { conversationService } from './services/conversationService.js'
+import { cancelAntigravityLogin } from './services/antigravityAcp.js'
 import { OPENAI_CODEX_REDIRECT_PATH } from '../services/openaiAuth/client.js'
 import { ensureDesktopCliLauncherInstalled } from './services/desktopCliLauncherService.js'
 import { enableConfigs } from '../utils/config.js'
@@ -67,6 +70,23 @@ import {
   isUsageWidgetAccessAuthorized,
 } from './localAccessAuth.js'
 import {
+  ServerAdminAuthService,
+  isRemoteDesktopAuthorized,
+} from './services/serverAdminAuthService.js'
+import { serverPairingService, serverWsTicketService } from './services/serverPairingService.js'
+import {
+  handleServerPairClaim,
+  onAdminTokenRevoked,
+  resolveAdminTokenId,
+} from './api/server-auth.js'
+import { stopManagedAdapters } from './services/serverAdapterSupervisor.js'
+import {
+  SERVER_PROTOCOL_VERSION,
+  registerServerWorkspaceRoots,
+  resolveServerModeFromArgsAndEnv,
+  setActiveServerMode,
+} from './services/serverRuntimeMode.js'
+import {
   getPetScopedSessionId,
   isPetHttpRequestAllowed,
   isPetSessionInProjection,
@@ -81,8 +101,8 @@ import { settleResponseOnRequestAbort } from './requestLifecycle.js'
 
 function readArgValue(flag: string): string | undefined {
   const args = process.argv.slice(2)
-  const index = args.indexOf(flag)
-  if (index === -1) return undefined
+        const index = args.indexOf(flag)
+        if (index === -1) return undefined
   return args[index + 1]
 }
 
@@ -92,12 +112,11 @@ function hasArgFlag(flag: string): boolean {
 
 function resolveServerOptions() {
   const portArg = readArgValue('--port')
-  const port = Number.parseInt(portArg || process.env.SERVER_PORT || '3456', 10)
-  const host = readArgValue('--host') || process.env.SERVER_HOST || '127.0.0.1'
+        const port = Number.parseInt(portArg || process.env.SERVER_PORT || '3456', 10)
+        const host = readArgValue('--host') || process.env.SERVER_HOST || '127.0.0.1'
   const cliPath = readArgValue('--cli-path')
-  const authRequired = hasArgFlag('--auth-required')
-
-  if (cliPath) {
+        const authRequired = hasArgFlag('--auth-required')
+        if (cliPath) {
     process.env.CLAUDE_CLI_PATH = cliPath
   }
 
@@ -105,7 +124,7 @@ function resolveServerOptions() {
 }
 
 const SERVER_OPTIONS = resolveServerOptions()
-const PORT = SERVER_OPTIONS.port
+        const PORT = SERVER_OPTIONS.port
 const HOST = SERVER_OPTIONS.host
 export const HTTP_CONNECTION_IDLE_TIMEOUT_SECONDS = 0
 
@@ -129,36 +148,34 @@ export async function startBackgroundIndexesInPriorityOrder(
   options: BackgroundIndexStartupOptions = {},
 ): Promise<void> {
   const startPrimary = options.startPrimary ?? (() => localIndexCoordinator.start())
-  const getPrimaryState = options.getPrimaryState ?? (
+        const getPrimaryState = options.getPrimaryState ?? (
     () => localIndexCoordinator.getPublicStatus().state
   )
-  const startSearch = options.startSearch ?? (() => searchContentCoordinator.start())
-  const wait = options.wait ?? (
+        const startSearch = options.startSearch ?? (() => searchContentCoordinator.start())
+        const wait = options.wait ?? (
     () => new Promise<void>(resolve => setTimeout(resolve, SEARCH_INDEX_PRIMARY_POLL_MS))
   )
-  const now = options.now ?? Date.now
+        const now = options.now ?? Date.now
   const deadline = now() + Math.max(
     0,
     options.maxPrimaryWaitMs ?? SEARCH_INDEX_PRIMARY_WAIT_MS,
   )
-
-  await startPrimary()
+        await startPrimary()
   while (
     !options.signal?.aborted &&
     getPrimaryState() === 'building' &&
     now() < deadline
   ) await wait()
-  if (!options.signal?.aborted) await startSearch()
+        if (!options.signal?.aborted) await startSearch()
 }
 
 const publicAccessServers = new Set<PublicAccessServer>()
-
-let backgroundIndexStartupController: AbortController | undefined
+        let backgroundIndexStartupController: AbortController | undefined
 let backgroundIndexStartup: Promise<void> | undefined
 
 function beginBackgroundIndexStartup(): void {
   backgroundIndexStartupController?.abort()
-  const controller = new AbortController()
+        const controller = new AbortController()
   backgroundIndexStartupController = controller
   const operation = startBackgroundIndexesInPriorityOrder({
     signal: controller.signal,
@@ -237,7 +254,8 @@ function isH5AccessControlRequest(
     return true
   }
 
-  return classifyH5Request(req, url, context) !== 'local-trusted'
+  const kind = classifyH5Request(req, url, context)
+        return kind !== 'local-trusted' && kind !== 'remote-desktop'
 }
 
 function originFromUrl(value: string | null): string | null {
@@ -257,9 +275,9 @@ export function startServer(port = PORT, host = HOST) {
   // the sidecar "never started listening", this line splits that time from
   // the work below that still runs before Bun.serve binds (#1746).
   console.log(`[Server] modules loaded ${Math.round(performance.now())} ms after process start; binding ${host}:${port}`)
-  if (process.env.CC_HAHA_MIGRATION_VALIDATION === '1') migrationMaintenance.beginValidation()
-  if (!migrationMaintenance.isActive) enableConfigs()
-  const trustedRendererOrigin = resolveTrustedRendererOrigin(process.env.CC_HAHA_TRUSTED_RENDERER_ORIGIN)
+        if (process.env.CC_HAHA_MIGRATION_VALIDATION === '1') migrationMaintenance.beginValidation()
+        if (!migrationMaintenance.isActive) enableConfigs()
+        const trustedRendererOrigin = resolveTrustedRendererOrigin(process.env.CC_HAHA_TRUSTED_RENDERER_ORIGIN)
   // Warm the synchronous disconnect-grace cache from managed settings so the
   // first client disconnect honors the configured value (issue #764).
   if (!migrationMaintenance.isActive) void refreshDisconnectGraceMs()
@@ -276,17 +294,29 @@ export function startServer(port = PORT, host = HOST) {
       ? '127.0.0.1'
       : host
 
+  const serverMode = resolveServerModeFromArgsAndEnv()
+  setActiveServerMode(serverMode)
+  registerServerWorkspaceRoots({ serverMode })
+
   // Chromium can keep HTTP/1.1 sockets pooled longer than Bun's request idle
   // timeout. On Windows, reusing a socket after Bun timed it out can leave the
   // request waiting for response headers until the renderer's 120s deadline.
   // Let the client own the lifetime of these local pooled connections instead.
   /**
    * Explicit deployment auth remains a stronger override than H5-scoped
-   * request gating.
+   * request gating. Standalone remote server mode always enforces explicit auth.
    */
   const forceAuth =
     SERVER_OPTIONS.authRequired ||
-    process.env.SERVER_AUTH_REQUIRED === '1'
+    process.env.SERVER_AUTH_REQUIRED === '1' ||
+    serverMode === 'remote'
+  if (serverMode === 'remote' && !migrationMaintenance.isActive) {
+    void new ServerAdminAuthService().ensureBootstrapToken({ host, serverMode }).then((bootstrap) => {
+      if (bootstrap.created) {
+        console.log(`[Server] Generated initial administrator token ("bootstrap"): ${bootstrap.token}`)
+      }
+    }).catch(() => undefined)
+  }
   const h5AccessService = new H5AccessService()
 
   // Register seed marketplaces (e.g. the cc-haha-builtin marketplace
@@ -318,9 +348,12 @@ export function startServer(port = PORT, host = HOST) {
   const publicAccess = new PublicAccessServer({
     resolveProxy: resolveRemoteAccessProxy,
     verifyGateway: verifyRemoteAccessGateway,
-    onOriginChanged: ({ url, sign }) => {
+    onOriginChanged: ({ url, sign, isCurrent }) => {
       if (migrationMaintenance.isActive) return
-      void getMobilePushService().notifyAddressChanged(url, sign).catch(() => {})
+      void getMobilePushService().notifyAddressChanged(url, sign, isCurrent).catch(() => {})
+    },
+    onDisabled: () => {
+      getMobilePushService().cancelPendingAddressChange()
     },
     handleApiRequest: (request, url, context) => migrationMaintenance.isActive
       ? Promise.resolve(migrationUnavailableResponse())
@@ -338,33 +371,217 @@ export function startServer(port = PORT, host = HOST) {
     gateway: () => publicAccess.tunnel(),
     onState: event => { void diagnosticsService.recordEvent(p2pStateDiagnostic(event)) },
   })
-  const broker = p2pBroker
-  // The main port carries session sockets and, from the desktop itself, the
-  // WebRTC endpoint's relay link. Nothing else ever sees the `p2p` channel.
+        const broker = p2pBroker
+  // Track active remote-desktop WebSockets by Admin Token ID so revoking a token
+  // immediately severs all live chat & browser-live streams bound to that token.
+  type TrackedWebSocketData = WebSocketData & { adminTokenId?: string; terminal?: boolean }
+  const adminTokenSockets = new Map<string, Set<ServerWebSocket<TrackedWebSocketData>>>()
+        const trackAdminTokenSocket = (ws: ServerWebSocket<TrackedWebSocketData>) => {
+    const tokenId = ws.data.adminTokenId
+    if (!tokenId) return
+    let set = adminTokenSockets.get(tokenId)
+        if (!set) {
+      set = new Set()
+      adminTokenSockets.set(tokenId, set)
+    }
+    set.add(ws)
+  }
+  const untrackAdminTokenSocket = (ws: ServerWebSocket<TrackedWebSocketData>) => {
+    const tokenId = ws.data.adminTokenId
+    if (!tokenId) return
+    const set = adminTokenSockets.get(tokenId)
+        if (!set) return
+    set.delete(ws)
+        if (set.size === 0) adminTokenSockets.delete(tokenId)
+  }
+  const disposeAdminTokenRevoked = onAdminTokenRevoked((tokenId) => {
+    const sockets = adminTokenSockets.get(tokenId)
+        if (!sockets) return
+    adminTokenSockets.delete(tokenId)
+    for (const ws of [...sockets]) {
+      ws.data.terminal = true
+      try {
+        ws.close(4001, 'Admin token revoked')
+      } catch {
+        // already closed
+      }
+    }
+  })
+
+  // The main port carries session sockets, P2P relay, and admin browser live view.
   const mainSockets = {
     ...sessionSockets,
     open(ws: ServerWebSocket<WebSocketData>) {
-      if (ws.data.channel === 'p2p') broker.attachEndpoint(ws)
-      else sessionSockets.open(ws)
+      trackAdminTokenSocket(ws as ServerWebSocket<TrackedWebSocketData>)
+        if (ws.data.channel === 'p2p') {
+        broker.attachEndpoint(ws)
+      } else if (ws.data.channel === 'browser-live') {
+        ws.data.browserLiveClosed = false
+        const requestedTabId = ws.data.browserLiveTabId
+        void getBrowserUseService()
+          .attachLiveView(
+            requestedTabId,
+            (msg) => {
+              if (ws.data.browserLiveClosed) return
+              try {
+                ws.send(JSON.stringify(msg))
+              } catch {
+                // socket closed
+              }
+            },
+            {
+              sessionId: ws.data.browserLiveSessionId,
+              followActive:
+                !requestedTabId ||
+                requestedTabId === 'active' ||
+                Boolean(ws.data.browserLiveSessionId),
+              onTabChanged: (nextTabId) => {
+                ws.data.browserLiveTabId = nextTabId
+              },
+              isCongested: () => {
+                const buffered = (ws as unknown as { getBufferedAmount?: () => number }).getBufferedAmount?.() ?? 0
+                return buffered > 512 * 1024
+              },
+            },
+          )
+          .then(({ tabId, detach, switchToTab }) => {
+            // If the WebSocket closed while attachLiveView was awaiting CDP
+            // round-trips, immediately release the screencast viewer so
+            // Page.stopScreencast is sent and nothing leaks.
+            if (ws.data.browserLiveClosed || ws.readyState !== 1) {
+              detach()
+              return
+            }
+            ws.data.browserLiveTabId = tabId
+            ws.data.browserLiveDetach = detach
+            ws.data.browserLiveSwitchTab = switchToTab
+          })
+          .catch((err) => {
+            if (ws.data.browserLiveClosed) return
+            try {
+              ws.send(JSON.stringify({
+                type: 'status',
+                tabId: ws.data.browserLiveTabId ?? '',
+                url: '',
+                title: '',
+                controlState: 'idle',
+                connected: false,
+                error: err instanceof Error ? err.message : String(err),
+              }))
+              ws.close(1011, 'Live view unavailable')
+            } catch {
+              // ignore
+            }
+          })
+      } else {
+        sessionSockets.open(ws)
+      }
     },
     message(ws: ServerWebSocket<WebSocketData>, message: string | Buffer) {
-      if (ws.data.channel === 'p2p') broker.receive(ws, String(message))
-      else sessionSockets.message(ws, message)
+      if (ws.data.channel === 'p2p') {
+        broker.receive(ws, String(message))
+      } else if (ws.data.channel === 'browser-live') {
+        const reportActionError = (err: unknown) => {
+          if (ws.data.browserLiveClosed) return
+          try {
+            ws.send(JSON.stringify({
+              type: 'status',
+              tabId: ws.data.browserLiveTabId ?? '',
+              url: '',
+              title: '',
+              controlState: getBrowserUseService().getLiveTabControlState(ws.data.browserLiveTabId),
+              connected: true,
+              actionError: err instanceof Error ? err.message : String(err),
+            }))
+          } catch {
+            // socket closed
+          }
+        }
+        try {
+          const parsed = JSON.parse(String(message)) as Record<string, unknown>
+          const service = getBrowserUseService()
+        if (parsed.type === 'takeover') {
+            void service
+              .requestTakeoverFromUi({
+                tabId: ws.data.browserLiveTabId,
+                sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : ws.data.browserLiveSessionId,
+                reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+              })
+              .catch(reportActionError)
+            return
+          }
+          if (parsed.type === 'switch_tab' && typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
+            const switcher = ws.data.browserLiveSwitchTab
+            if (switcher) {
+              void switcher(parsed.tabId.trim())
+                .then((nextTabId) => {
+                  ws.data.browserLiveTabId = nextTabId
+                })
+                .catch(reportActionError)
+            }
+            return
+          }
+          if (parsed.type === 'new_tab') {
+            const nextUrl = typeof parsed.url === 'string' ? parsed.url : undefined
+            void service
+              .openLiveTab(nextUrl)
+              .then(async (newTabId) => {
+                const switcher = ws.data.browserLiveSwitchTab
+                if (switcher) {
+                  ws.data.browserLiveTabId = await switcher(newTabId)
+                }
+              })
+              .catch(reportActionError)
+            return
+          }
+          if (parsed.type === 'close_tab' && typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
+            const targetTabId = parsed.tabId.trim()
+            void service
+              .closeLiveTab(targetTabId, ws.data.browserLiveTabId)
+              .then(async (result) => {
+                const switcher = ws.data.browserLiveSwitchTab
+                if (result.closedActive && result.nextTabId && switcher) {
+                  ws.data.browserLiveTabId = await switcher(result.nextTabId)
+                }
+              })
+              .catch(reportActionError)
+            return
+          }
+          void service
+            .dispatchLiveInput(ws.data.browserLiveTabId, parsed as Parameters<ReturnType<typeof getBrowserUseService>['dispatchLiveInput']>[1])
+            .catch(reportActionError)
+        } catch {
+          // ignore malformed input messages
+        }
+      } else {
+        sessionSockets.message(ws, message)
+      }
     },
     close(ws: ServerWebSocket<WebSocketData>, code: number, reason: string) {
-      if (ws.data.channel === 'p2p') broker.detachEndpoint(ws)
-      else sessionSockets.close(ws, code, reason)
+      untrackAdminTokenSocket(ws as ServerWebSocket<TrackedWebSocketData>)
+        if (ws.data.channel === 'p2p') {
+        broker.detachEndpoint(ws)
+      } else if (ws.data.channel === 'browser-live') {
+        ws.data.browserLiveClosed = true
+        ws.data.browserLiveDetach?.()
+        ws.data.browserLiveDetach = undefined
+        ws.data.browserLiveSwitchTab = undefined
+      } else {
+        sessionSockets.close(ws, code, reason)
+      }
     },
     drain(ws: ServerWebSocket<WebSocketData>) {
-      if (ws.data.channel !== 'p2p') sessionSockets.drain(ws)
+      if (ws.data.channel !== 'p2p' && ws.data.channel !== 'browser-live') {
+        sessionSockets.drain(ws)
+      }
     },
   }
   publicAccessServers.add(publicAccess)
-  if (!migrationMaintenance.isActive) getMobilePushService().start(
+        if (!migrationMaintenance.isActive) getMobilePushService().start(
     id => [...publicAccessServers].some(remote => remote.isDeviceActive(id)),
     id => [...publicAccessServers].some(remote => remote.isDevicePaired(id)),
   )
-  let server: ReturnType<typeof Bun.serve<WebSocketData>>
+        let server: ReturnType<typeof Bun.serve<WebSocketData>>
 
   // Index startup runs after `Bun.serve` (see below), never before it. Opening
   // SQLite and scanning `source_files` happen before the first `await` inside
@@ -390,7 +607,7 @@ export function startServer(port = PORT, host = HOST) {
               delete process.env.CC_HAHA_MIGRATION_VALIDATION
               enableConfigs()
               void refreshDisconnectGraceMs()
-              if (process.env.NODE_ENV !== 'test') {
+        if (process.env.NODE_ENV !== 'test') {
                 diagnosticsService.installConsoleCapture()
                 diagnosticsService.installProcessCapture()
               }
@@ -409,7 +626,7 @@ export function startServer(port = PORT, host = HOST) {
           // and its own per-launch token only. The public gateway never serves it.
           const address = server.requestIP(req)?.address ?? ''
           if (!isP2PEndpointAuthorized(url.searchParams.get('endpointToken'), address)) return new Response('Forbidden', { status: 403 })
-          if (server.upgrade(req, { data: { sessionId: 'p2p', connectedAt: Date.now(), channel: 'p2p', sdkToken: null, serverPort, serverHost: localConnectHost } })) return undefined
+        if (server.upgrade(req, { data: { sessionId: 'p2p', connectedAt: Date.now(), channel: 'p2p', sdkToken: null, serverPort, serverHost: localConnectHost } })) return undefined
           return new Response('WebSocket upgrade failed', { status: 400 })
         }
         if (isPublicAccessControlPath(url.pathname)) return publicAccess.control(req)
@@ -419,7 +636,12 @@ export function startServer(port = PORT, host = HOST) {
         // is ready, so keep it independent of every other runtime subsystem.
         if (url.pathname === '/health') {
           return Response.json(
-            { status: 'ok', timestamp: new Date().toISOString() },
+            {
+              status: 'ok',
+              timestamp: new Date().toISOString(),
+              protocolVersion: SERVER_PROTOCOL_VERSION,
+              serverMode,
+            },
             {
               headers: {
                 'Access-Control-Allow-Origin': '*',
@@ -431,24 +653,65 @@ export function startServer(port = PORT, host = HOST) {
 
         if (!migrationMaintenance.isActive) {
           await localIndexCoordinator.start().catch(() => undefined)
-          await ensurePersistentStorageUpgraded()
+        await ensurePersistentStorageUpgraded()
+        }
+
+        // Unauthenticated short-lived pairing exchange: protected by single-use
+        // 80-bit code + 5-attempt lockout in ServerPairingService.
+        // Do not reflect arbitrary cross-site browser Origins (claimPairing runs in
+        // Electron Main with no Origin header) so malicious web pages cannot trigger
+        // the 5-attempt lockout during a pairing window.
+        if (url.pathname === '/api/server-pair/claim') {
+          const pairOrigin = req.headers.get('Origin')
+        const isForeignBrowserOrigin =
+            Boolean(pairOrigin) &&
+            pairOrigin !== 'file://' &&
+            pairOrigin !== 'null' &&
+            pairOrigin !== url.origin
+          if (isForeignBrowserOrigin) {
+            return Response.json(
+              { error: 'Cross-origin browser pairing claim is not allowed', code: 'PAIRING_ORIGIN_FORBIDDEN' },
+              { status: 403 },
+            )
+          }
+          const pairCorsHeaders: Record<string, string> = pairOrigin
+            ? {
+                'Access-Control-Allow-Origin': pairOrigin,
+                'Access-Control-Allow-Methods': 'POST, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type',
+                Vary: 'Origin',
+              }
+            : {}
+          if (req.method === 'OPTIONS') {
+            return new Response(null, { status: 204, headers: pairCorsHeaders })
+          }
+          const resp = await handleServerPairClaim(req)
+          for (const [k, v] of Object.entries(pairCorsHeaders)) {
+            resp.headers.set(k, v)
+          }
+          return resp
         }
         if (url.pathname === '/api/scheduled-task-tools') {
           const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
-          if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleScheduledTaskToolsApi(req, caller)
+        if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+        return handleScheduledTaskToolsApi(req, caller)
+        }
+        if (url.pathname === '/api/theme-diy-tools') {
+          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
+        if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+        return handleThemeDiyToolsApi(req, caller)
         }
         const collaborationAction = collaborationToolAction(url.pathname)
         if (collaborationAction) {
           const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
-          if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleSessionCollaborationApi(req, collaborationAction, caller, await getSessionCollaborationService())
+        if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+        return handleSessionCollaborationApi(req, collaborationAction, caller, await getSessionCollaborationService())
         }
         const browserUseAction = browserUseToolAction(url.pathname)
         if (browserUseAction) {
           const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
-          if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleBrowserUseToolApi(req, browserUseAction, caller, getBrowserUseService())
+        if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+        return handleBrowserUseToolApi(req, browserUseAction, caller, getBrowserUseService())
         }
         const origin = req.headers.get('Origin')
         const clientAddress = server.requestIP(req)?.address ?? null
@@ -486,7 +749,7 @@ export function startServer(port = PORT, host = HOST) {
             limit: PET_SESSION_LIMIT,
             offset: 0,
           })
-          if (!isPetSessionInProjection(petScopedSessionId, projection.sessions)) {
+        if (!isPetSessionInProjection(petScopedSessionId, projection.sessions)) {
             return Response.json(
               {
                 error: 'Forbidden',
@@ -500,6 +763,27 @@ export function startServer(port = PORT, host = HOST) {
           ? url.pathname.split('/').pop() || ''
           : ''
         const sdkToken = url.searchParams.get('token')
+        const localAccessAuthorized =
+          isLocalAccessAuthorized(req, localTokenOverride) ||
+          petAccessAuthorized ||
+          usageWidgetAccessAuthorized
+        const isWsUpgradePath = url.pathname.startsWith('/ws/')
+        const wsTicketParam = isWsUpgradePath ? url.searchParams.get('ticket') : null
+        const wsTicketResult =
+          wsTicketParam && !sdkSessionId && !localAccessAuthorized
+            ? serverWsTicketService.consumeTicket(wsTicketParam)
+            : null
+        const wsTicketAuthorized = Boolean(wsTicketResult?.valid)
+        const remoteDesktopAuthorized =
+          !sdkSessionId && !localAccessAuthorized
+            ? wsTicketAuthorized || await isRemoteDesktopAuthorized(req, localTokenOverride)
+            : false
+        let wsAdminTokenId: string | null = wsTicketResult?.valid ? wsTicketResult.tokenId : null
+        if (isWsUpgradePath && remoteDesktopAuthorized && !wsTicketAuthorized) {
+          const authHeader = req.headers.get('Authorization')
+        const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
+          wsAdminTokenId = await resolveAdminTokenId(localTokenOverride?.trim() || bearer)
+        }
         const h5RequestContext = {
           clientAddress,
           trustedRendererOrigin,
@@ -507,10 +791,8 @@ export function startServer(port = PORT, host = HOST) {
             hasConfiguredLocalAccessToken() ||
             hasConfiguredPetAccessToken() ||
             hasConfiguredUsageWidgetAccessToken(),
-          localAccessAuthorized:
-            isLocalAccessAuthorized(req, localTokenOverride) ||
-            petAccessAuthorized ||
-            usageWidgetAccessAuthorized,
+          localAccessAuthorized,
+          remoteDesktopAuthorized,
           internalSdkAuthorized: Boolean(
             sdkSessionId && sdkToken && conversationService.authorizeSdkConnection(sdkSessionId, sdkToken),
           ),
@@ -523,35 +805,74 @@ export function startServer(port = PORT, host = HOST) {
         // only accepted origin.
         const h5KnownOrigins = await h5AccessService.getKnownOrigins()
         const h5EffectiveOrigin = originFromUrl(h5Settings.publicBaseUrl)
+        const h5PublicOrigin = originFromUrl(h5Settings.publicBaseUrl)
+        // Remote Desktop clients send browser CORS preflight OPTIONS without
+        // Authorization headers. When this host accepts Remote Desktop Admin
+        // Tokens (Host Mode or standalone remote server), let Authorization
+        // preflight proceed to 204 so the real request can present its Bearer
+        // token and be strictly verified by the gates below.
+        const requestedCorsHeaders = (req.headers.get('Access-Control-Request-Headers') ?? '')
+          .toLowerCase()
+          .split(',')
+          .map((item) => item.trim())
+        const isRemoteDesktopPreflight =
+          req.method === 'OPTIONS' &&
+          requestedCorsHeaders.includes('authorization') &&
+          (
+            forceAuth ||
+            serverPairingService.hasActivePairing() ||
+            await new ServerAdminAuthService().hasConfiguredAuth()
+          )
         const cors = await resolveCors(origin, url.origin, {
-          h5Enabled: h5Settings.enabled,
+          h5Enabled: h5Settings.enabled && !remoteDesktopAuthorized && !isRemoteDesktopPreflight,
+          allowNullOrigin: remoteDesktopAuthorized || isRemoteDesktopPreflight || localAccessAuthorized,
           isOriginAllowed: async (candidateOrigin) =>
             candidateOrigin === h5EffectiveOrigin ||
             h5KnownOrigins.includes(candidateOrigin) ||
             await h5AccessService.isOriginAllowed(candidateOrigin),
         })
-        const authRequired = shouldRequireH5Token({
+        const previewFsSessionId = url.pathname.startsWith('/preview-fs/')
+          ? (() => {
+              const rest = url.pathname.slice('/preview-fs/'.length)
+        const slash = rest.indexOf('/')
+        if (slash <= 0) return null
+              try {
+                return decodeURIComponent(rest.slice(0, slash))
+              } catch {
+                return null
+              }
+            })()
+          : null
+        const workspaceMediaGrant =
+          (req.method === 'GET' || req.method === 'HEAD')
+            ? url.pathname.startsWith('/preview-fs/') && previewFsSessionId
+              ? lookupWorkspaceMediaGrant(url.searchParams.get('mt'), 'preview-fs', previewFsSessionId)
+              : url.pathname.startsWith('/local-file/')
+                ? lookupWorkspaceMediaGrant(url.searchParams.get('mt'), 'local-file')
+                : null
+            : null
+
+        const authRequired = !workspaceMediaGrant && shouldRequireH5Token({
           request: req,
           url,
           h5Enabled: h5Settings.enabled,
           context: h5RequestContext,
         })
-        const h5AccessDisabledBlocked = shouldBlockDisabledH5Access({
+        const h5AccessDisabledBlocked = !isRemoteDesktopPreflight && !workspaceMediaGrant && shouldBlockDisabledH5Access({
           request: req,
           url,
           h5Enabled: h5Settings.enabled,
           explicitAuthRequired: forceAuth,
           context: h5RequestContext,
         })
-        const h5AccessControlBlocked = isH5AccessControlRequest(req, url, h5RequestContext)
+        const h5AccessControlBlocked = !isRemoteDesktopPreflight && isH5AccessControlRequest(req, url, h5RequestContext)
         const requireRequestAuth = async (tokenOverride?: string | null) => {
           if (authRequired) return requireH5Token(req, tokenOverride)
-          if (forceAuth && classifyH5Request(req, url, h5RequestContext) !== 'local-trusted') {
+        if (forceAuth && classifyH5Request(req, url, h5RequestContext) !== 'local-trusted') {
             return requireAuth(req, tokenOverride)
           }
           return null
         }
-
         // The configured dev renderer's preflight is classified as local-trusted.
         // All other browser origins still pass through these capability gates.
         if (h5AccessControlBlocked) {
@@ -572,6 +893,47 @@ export function startServer(port = PORT, host = HOST) {
           return new Response(null, { status: 204, headers: cors.headers })
         }
 
+        // Remote Browser Use interactive live screencast WebSocket (Admin / Local-trusted only)
+        if (url.pathname.startsWith('/ws/browser-use-live/')) {
+          if (cors.rejected) {
+            return corsRejectedResponse(cors)
+          }
+          const liveRequestKind = classifyH5Request(req, url, h5RequestContext)
+        if (liveRequestKind !== 'local-trusted' && liveRequestKind !== 'remote-desktop') {
+            return withCors(
+              Response.json({ error: 'Desktop-only capability' }, { status: 403 }),
+              cors,
+            )
+          }
+          if (forceAuth && !localAccessAuthorized && !remoteDesktopAuthorized) {
+            return withCors(
+              Response.json({ error: 'Unauthorized' }, { status: 401 }),
+              cors,
+            )
+          }
+          const rawTabId = decodeURIComponent(url.pathname.slice('/ws/browser-use-live/'.length))
+        const rawLiveSessionId = url.searchParams.get('sessionId')?.trim() || ''
+          const browserLiveSessionId =
+            rawLiveSessionId && /^[0-9a-zA-Z_-]{1,64}$/.test(rawLiveSessionId)
+              ? rawLiveSessionId
+              : undefined
+          const upgraded = server.upgrade(req, {
+            data: {
+              sessionId: 'browser-live',
+              connectedAt: Date.now(),
+              channel: 'browser-live',
+              browserLiveTabId: rawTabId || 'active',
+              ...(browserLiveSessionId ? { browserLiveSessionId } : {}),
+              sdkToken: null,
+              serverPort,
+              serverHost: localConnectHost,
+              ...(wsAdminTokenId ? { adminTokenId: wsAdminTokenId } : {}),
+            } as TrackedWebSocketData,
+          })
+        if (upgraded) return undefined
+          return new Response('WebSocket upgrade failed', { status: 400 })
+        }
+
         // WebSocket upgrade
         if (url.pathname.startsWith('/ws/')) {
           if (cors.rejected) {
@@ -581,12 +943,12 @@ export function startServer(port = PORT, host = HOST) {
           // Enforce authentication when required
           if (!petAccessAuthorized && authRequired) {
             const authError = await requireH5Token(req, url.searchParams.get('token'))
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
-          } else if (!petAccessAuthorized && forceAuth) {
+          } else if (!petAccessAuthorized && forceAuth && !wsTicketAuthorized) {
             const authError = await requireAuth(req, url.searchParams.get('token'))
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           }
@@ -596,12 +958,14 @@ export function startServer(port = PORT, host = HOST) {
           if (!sessionId || !/^[0-9a-zA-Z_-]{1,64}$/.test(sessionId)) {
             return new Response('Invalid session ID', { status: 400 })
           }
-          const upgraded = server.upgrade(req, {
+          const wsRequestKind = classifyH5Request(req, url, h5RequestContext)
+        const upgraded = server.upgrade(req, {
             data: {
               sessionId,
               connectedAt: Date.now(),
               channel: 'client',
               clientKind: petAccessAuthorized ? 'pet' : 'full',
+              remoteClient: wsRequestKind === 'remote-desktop' || wsRequestKind === 'h5-browser',
               powerActivityLeaseAuthorized: !petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride),
               sdkToken: null,
               serverPort,
@@ -609,9 +973,10 @@ export function startServer(port = PORT, host = HOST) {
               mediaRefs: url.searchParams.get('media') === 'ref',
               promptSuggestions: !petAccessAuthorized && url.searchParams.get('suggestions') === '1',
               ...(petAccessAuthorized ? {} : { resume: parseResumeRequest(url.searchParams) }),
-            },
+              ...(wsAdminTokenId ? { adminTokenId: wsAdminTokenId } : {}),
+            } as TrackedWebSocketData,
           })
-          if (upgraded) return undefined
+        if (upgraded) return undefined
           return new Response('WebSocket upgrade failed', { status: 400 })
         }
 
@@ -625,9 +990,9 @@ export function startServer(port = PORT, host = HOST) {
             return corsRejectedResponse(cors)
           }
 
-          if (forceAuth) {
+          if (forceAuth && !h5RequestContext.internalSdkAuthorized) {
             const authError = await requireAuth(req, url.searchParams.get('token'))
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           }
@@ -647,7 +1012,7 @@ export function startServer(port = PORT, host = HOST) {
               serverHost: localConnectHost,
             },
           })
-          if (upgraded) return undefined
+        if (upgraded) return undefined
           return new Response('WebSocket upgrade failed', { status: 400 })
         }
 
@@ -669,9 +1034,8 @@ export function startServer(port = PORT, host = HOST) {
           }
 
           const authError = await requireRequestAuth()
-          if (authError) {
-            return withCors(authError, cors)
-          }
+        if (authError) {
+            return withCors(authError, cors)          }
 
           const response = await handlePreviewFs(
             url,
@@ -680,8 +1044,11 @@ export function startServer(port = PORT, host = HOST) {
               (await sessionService.getSessionWorkDir(sessionId)) ||
               null,
             req.headers,
+            workspaceMediaGrant
+              ? { requiredCanonicalPath: workspaceMediaGrant.canonicalPath }
+              : undefined,
           )
-          return withCors(response, cors)
+        return withCors(response, cors)
         }
 
         // Local filesystem — serve an ABSOLUTE local file ($HOME/tmp/registered
@@ -693,12 +1060,17 @@ export function startServer(port = PORT, host = HOST) {
           }
 
           const authError = await requireRequestAuth()
-          if (authError) {
-            return withCors(authError, cors)
-          }
+        if (authError) {
+            return withCors(authError, cors)          }
 
-          const response = await handleLocalFile(url, req.headers)
-          return withCors(response, cors)
+          const response = await handleLocalFile(
+            url,
+            req.headers,
+            workspaceMediaGrant
+              ? { requiredCanonicalPath: workspaceMediaGrant.canonicalPath }
+              : undefined,
+          )
+        return withCors(response, cors)
         }
 
         // REST API
@@ -710,22 +1082,27 @@ export function startServer(port = PORT, host = HOST) {
           // Enforce authentication when required
           if (!petAccessAuthorized && authRequired) {
             const authError = await requireH5Token(req)
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           } else if (!petAccessAuthorized && forceAuth) {
             const authError = await requireAuth(req)
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           }
 
           try {
-            const response = await settleResponseOnRequestAbort(
+            const requestKind = classifyH5Request(req, url, h5RequestContext)
+        const response = await settleResponseOnRequestAbort(
               req,
-              handleApiRequest(req, url, { remoteBrowser: classifyH5Request(req, url, h5RequestContext) === 'h5-browser' }),
+              handleApiRequest(req, url, {
+                remoteBrowser: requestKind === 'h5-browser',
+                requestKind,
+                serverPort,
+              }),
             )
-            return withCors(response, cors)
+        return withCors(response, cors)
           } catch (error) {
             void diagnosticsService.recordEvent({
               type: 'api_request_failed',
@@ -734,7 +1111,7 @@ export function startServer(port = PORT, host = HOST) {
               details: { path: url.pathname, method: req.method, error },
             })
             console.error('[Server] API error:', error)
-            return withCors(Response.json(
+        return withCors(Response.json(
               { error: 'Internal server error' },
               { status: 500 },
             ), cors)
@@ -749,18 +1126,18 @@ export function startServer(port = PORT, host = HOST) {
 
           if (authRequired) {
             const authError = await requireH5Token(req)
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           } else if (forceAuth) {
             const authError = await requireAuth(req)
-            if (authError) {
+        if (authError) {
               return withCors(authError, cors)
             }
           }
           try {
             const response = await handleProxyRequest(req, url)
-            return withCors(response, cors)
+        return withCors(response, cors)
           } catch (error) {
             void diagnosticsService.recordEvent({
               type: 'proxy_request_failed',
@@ -769,7 +1146,7 @@ export function startServer(port = PORT, host = HOST) {
               details: { path: url.pathname, method: req.method, error },
             })
             console.error('[Server] Proxy error:', error)
-            return withCors(Response.json(
+        return withCors(Response.json(
               { type: 'error', error: { type: 'api_error', message: 'Internal proxy error' } },
               { status: 500 },
             ), cors)
@@ -789,12 +1166,14 @@ export function startServer(port = PORT, host = HOST) {
 
       websocket: mainSockets,
     })
-    const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
-    const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
-    const disposeBrowserUseHost = configureBrowserUseHost(localConnectHost, server.port)
-    const disposeMcpHostProxy = configureMcpHostProxy()
-    const stop = server.stop.bind(server)
+        const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
+        const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
+        const disposeBrowserUseHost = configureBrowserUseHost(localConnectHost, server.port)
+        const disposeMcpHostProxy = configureMcpHostProxy()
+        const stop = server.stop.bind(server)
     server.stop = (closeActiveConnections?: boolean) => {
+      disposeAdminTokenRevoked()
+      adminTokenSockets.clear()
       apiPerformanceMonitor.stop()
       disposeCollaboration()
       disposeScheduledTaskHost()
@@ -803,7 +1182,7 @@ export function startServer(port = PORT, host = HOST) {
       publicAccess.disable()
       broker.closeAll()
       publicAccessServers.delete(publicAccess)
-      return stop(closeActiveConnections)
+        return stop(closeActiveConnections)
     }
     serverPort = server.port
     ProviderService.setServerPort(serverPort)
@@ -811,7 +1190,7 @@ export function startServer(port = PORT, host = HOST) {
   } catch (error) {
     publicAccess.disable()
     publicAccessServers.delete(publicAccess)
-    const message = error instanceof Error && error.message
+        const message = error instanceof Error && error.message
       ? error.message
       : `Failed to start server. Is port ${port} in use?`
     const startupError = new Error(message)
@@ -830,8 +1209,7 @@ export function startServer(port = PORT, host = HOST) {
 
   // Start the cron scheduler to execute scheduled tasks
   if (!migrationMaintenance.isActive) cronScheduler.start()
-
-  if (!migrationMaintenance.isActive) void ensureDesktopCliLauncherInstalled().catch((error) => {
+        if (!migrationMaintenance.isActive) void ensureDesktopCliLauncherInstalled().catch((error) => {
     console.error(
         '[desktop-cli-launcher] failed to install bundled launcher:',
         error instanceof Error ? error.message : error,
@@ -839,7 +1217,7 @@ export function startServer(port = PORT, host = HOST) {
   })
 
   console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
-  return server
+        return server
 }
 
 // ─── Graceful shutdown: kill all CLI subprocesses on exit ────────────────────
@@ -856,20 +1234,20 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
   if (migrationQuiescence) return migrationQuiescence
   migrationMaintenance.begin()
   revokeSessionAdmissionsForMigration()
-  const operation = (async () => {
+        const operation = (async () => {
     const inventory = await migrationRuntimePreview()
-    if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
+        if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
-    await stopMobilePushServices()
-    await quiesceTeamPlanRuntimesForMigration()
-    await Promise.all([teamWatcher.stopAndWait(), cronScheduler.stopAndWait(), conversationService.stopForMigration()])
-    await migrationMaintenance.drain()
-    await drainSessionWritesForMigration()
+        await stopMobilePushServices()
+        await quiesceTeamPlanRuntimesForMigration()
+        await Promise.all([teamWatcher.stopAndWait(), cronScheduler.stopAndWait(), conversationService.stopForMigration()])
+        await migrationMaintenance.drain()
+        await drainSessionWritesForMigration()
     backgroundIndexStartupController?.abort()
-    await Promise.all([localIndexCoordinator.stop(), searchContentCoordinator.stop(), backgroundIndexStartup])
-    await sessionService.drainForMigration()
-    await ManagedSettingsService.drainForMigration()
-    await diagnosticsService.drainForMigration()
+        await Promise.all([localIndexCoordinator.stop(), searchContentCoordinator.stop(), backgroundIndexStartup])
+        await sessionService.drainForMigration()
+        await ManagedSettingsService.drainForMigration()
+        await diagnosticsService.drainForMigration()
   })()
   migrationQuiescence = operation
   return operation
@@ -892,20 +1270,24 @@ export async function quiesceServerRuntimeForRecovery(): Promise<void> {
 export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
-  await stopMobilePushServices()
+  await getBrowserUseService().dispose().catch(() => {})
+        await stopManagedAdapters()
+        await stopMobilePushServices()
   for (const remote of publicAccessServers) remote.disable()
   publicAccessServers.clear()
   teamWatcher.stop()
   cronScheduler.stop()
+  cancelAntigravityLogin()
+  backgroundIndexStartupController?.abort()
+        const pendingIndexStartup = backgroundIndexStartup  
   await Promise.all([
     localIndexCoordinator.stop(),
     searchContentCoordinator.stop(),
   ])
-
-  const active = conversationService.getActiveSessions()
-  if (active.length > 0) {
+        const active = conversationService.getActiveSessions()
+        if (active.length > 0) {
     console.log(`[Server] Shutting down — killing ${active.length} CLI subprocess(es)`)
-    if (options.waitForCli === false) {
+        if (options.waitForCli === false) {
       conversationService.stopAllSessions()
     } else {
       await conversationService.stopAllSessionsAndWait()
@@ -926,7 +1308,7 @@ function shutdownAndExit(signal: 'SIGTERM' | 'SIGINT', exitCode: number) {
 
   shutdownInProgress = (async () => {
     console.log(`[Server] Received ${signal}`)
-    await cleanupAllSessionsAndWait()
+        await cleanupAllSessionsAndWait()
     process.exit(exitCode)
   })().catch((error) => {
     console.error(
