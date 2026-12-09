@@ -221,6 +221,26 @@ test('an upstream overload reported inside the SSE body is re-sent on the API re
   expect(statuses.map(message => [message.retryAttempt, message.maxRetries])).toEqual([[1, 3], [2, 3], [3, 3]])
 }, 15_000)
 
+test('a transient api_error after a completed text block still re-sends (Dec-09 fix)', async () => {
+  // The Dec-09 relay storms aborted turns after the model had streamed a
+  // full text block and the relay then injected a mid-stream api_error
+  // ("Concurrency limit exceeded"). newMessages.length > 0 used to disable
+  // transient re-sends; the completed block is retractable, so the retry
+  // must still run and only its reply reach the transcript.
+  const relayBlip = anthropicStream([
+    messageStart,
+    ...textBlock('streamed-before-blip'),
+    errorEvent('api_error', 'Concurrency limit exceeded for account, please retry later'),
+  ])
+  const { out, replies, errors } = await run([relayBlip, recovered])
+
+  expect(requests).toHaveLength(2)
+  expectRetriedOnce(out)
+  expect(errors).toHaveLength(0)
+  expect(replies.map(message => message.message.content)).toEqual([[{ type: 'text', text: 'recovered' }]])
+  expect(contentOf(replies)).not.toContain('streamed-before-blip')
+}, 15_000)
+
 test('a request the upstream rejects inside the stream is surfaced at once, not re-sent', async () => {
   const { out, replies, errors } = await run([
     proxiedChatStream([{ error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model.' } }]),

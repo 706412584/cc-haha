@@ -820,6 +820,45 @@ async function* queryLoop(
               }),
             },
           })) {
+            // A mid-stream re-send (stream_retry) discards the failed attempt.
+            // Since the Dec-09 display-only replay fix, that attempt may have
+            // already yielded completed thinking/text blocks; tombstone them
+            // exactly like the non-streaming fallback does, so the retried
+            // response replaces them instead of appending a second copy.
+            // The signal itself then continues down-stream (yield below) so
+            // the ws layer and desktop also drop their partials.
+            if (
+              message.type === 'system' &&
+              message.subtype === 'streaming_fallback' &&
+              message.cause === 'stream_retry'
+            ) {
+              for (const msg of assistantMessages) {
+                yield { type: 'tombstone' as const, message: msg }
+              }
+              if (assistantMessages.length > 0) {
+                logEvent('tengu_orphaned_messages_tombstoned', {
+                  orphanedMessageCount: assistantMessages.length,
+                  queryChainId: queryChainIdForAnalytics,
+                  queryDepth: queryTracking.depth,
+                })
+              }
+              assistantMessages.length = 0
+              toolResults.length = 0
+              toolUseBlocks.length = 0
+              needsFollowUp = false
+
+              // Discard pending results from the failed attempt and create a
+              // fresh executor, as the non-streaming fallback branch below:
+              // prevents orphan tool_results with stale tool_use_ids.
+              if (streamingToolExecutor) {
+                streamingToolExecutor.discard()
+                streamingToolExecutor = new StreamingToolExecutor(
+                  toolUseContext.options.tools,
+                  canUseTool,
+                  toolUseContext,
+                )
+              }
+            }
             // We won't use the tool_calls from the first attempt
             // We could.. but then we'd have to merge assistant messages
             // with different ids and double up on full the tool_results

@@ -76,12 +76,16 @@ export async function* withStreamRetry(
   messages: Message[],
   { signal, sleep: wait = sleep, apiAttemptBudget }: StreamRetryOptions = {},
 ): AsyncGenerator<StreamQueryMessage, void> {
-  // Wall-clock ceiling for the whole loop (fork customization): the retry
+  // Backoff-wait ceiling for the whole loop (fork customization): the retry
   // count bounds fast-failing transients, but a provider that accepts the
   // request then hangs ~30s before returning an empty stream turns "4
-  // retries" into minutes of dead-silent UI. Defaults to 60s; 0 disables.
+  // retries" into minutes of dead-silent UI. The budget counts only the
+  // time *slept* between attempts — attempt runtime does not consume it —
+  // because a slow-failing upstream that burns ~30s per attempt would
+  // otherwise exhaust a wall-clock budget before the second retry (Dec-09
+  // relay storms). Defaults to 120s cumulative; 0 disables.
   const budgetMs = getStreamTransientRetryBudgetMs();
-  const startedAt = Date.now();
+  let waitedMs = 0;
   for (let retries = 0; ; retries++) {
     let committedOutput = false;
     try {
@@ -95,12 +99,13 @@ export async function* withStreamRetry(
         throw error;
       }
       const maxRetries = getMaxStreamRetries(error.kind);
-      // Stop when the retry count is spent OR the wall-clock budget is used
-      // up (fork), so a slow-failing upstream surfaces its error in bounded
-      // time; upstream's shared attempt budget ends it too when a caller's
-      // outer loop has already spent the allowance.
-      const elapsedMs = Date.now() - startedAt;
-      const overBudget = budgetMs > 0 && elapsedMs >= budgetMs;
+      // Stop when the retry count is spent OR the cumulative backoff-wait
+      // budget is used up (fork), so a fast-failing upstream surfaces its
+      // error in bounded wall-clock time; upstream's shared attempt budget
+      // ends it too when a caller's outer loop has already spent the
+      // allowance. Attempt RUNTIME is deliberately excluded — see the budget
+      // comment at the top of the loop.
+      const overBudget = budgetMs > 0 && waitedMs >= budgetMs;
       const budgetSpent = !hasApiAttemptsLeft(apiAttemptBudget);
       if (committedOutput || retries >= maxRetries || overBudget || budgetSpent) {
         // Surface the original error as an assistant message, matching
@@ -111,7 +116,7 @@ export async function* withStreamRetry(
                 error.originalError,
               )}`
             : overBudget
-              ? `Mid-stream ${error.kind} error: retry budget ${budgetMs}ms exhausted after ${retries + 1} attempt(s), ${elapsedMs}ms elapsed: ${errorMessage(
+              ? `Mid-stream ${error.kind} error: backoff budget ${budgetMs}ms exhausted after ${retries + 1} attempt(s), ${Math.round(waitedMs)}ms waited: ${errorMessage(
                   error.originalError,
                 )}`
               : budgetSpent
@@ -141,13 +146,14 @@ export async function* withStreamRetry(
       }
       const retryAttempt = retries + 1;
       let delayMs = getRetryDelay(retryAttempt);
-      // Don't sleep past the wall-clock budget: a full backoff here would just
-      // burn the remaining time on a wait whose next attempt we'd immediately
+      // Don't sleep past the wait budget: a full backoff here would just burn
+      // the remaining allowance on a wait whose next attempt we'd immediately
       // abandon at the top of the loop. Clamp so the final attempt still runs.
       if (budgetMs > 0) {
-        const remainingMs = budgetMs - (Date.now() - startedAt);
+        const remainingMs = budgetMs - waitedMs;
         delayMs = Math.max(0, Math.min(delayMs, remainingMs));
       }
+      waitedMs += delayMs;
       logForDebugging(
         `Mid-stream ${error.kind} error, retrying in ${Math.round(delayMs)}ms (attempt ${retryAttempt}/${maxRetries}): ${errorMessage(
           error.originalError,

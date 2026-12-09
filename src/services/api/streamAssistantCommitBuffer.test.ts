@@ -82,4 +82,43 @@ describe('StreamAssistantCommitBuffer', () => {
     expect(empty.flushWithoutToolUse()).toEqual([])
     expect(empty.hasCommitted()).toBe(false)
   })
+
+  describe('hasCommittedOnlyDisplayBlocks (Dec-09 display-only replay fix)', () => {
+    test('nothing committed counts as display-only', () => {
+      const buffer = new StreamAssistantCommitBuffer<ReturnType<typeof assistant>>()
+      expect(buffer.hasCommittedOnlyDisplayBlocks()).toBe(true)
+    })
+
+    test('committed thinking/text stays display-only and retractable', () => {
+      const buffer = new StreamAssistantCommitBuffer<ReturnType<typeof assistant>>({
+        deferToolUseCommit: true,
+      })
+      // Partially streamed text/thinking — the mid-stream failure case the
+      // fix targets: these were yielded, yet the attempt is re-playable.
+      buffer.add(assistant('thinking'), 'thinking')
+      buffer.add(assistant('text'), 'text')
+      expect(buffer.hasCommittedOnlyDisplayBlocks()).toBe(true)
+
+      // A later flushWithoutToolUse keeps the invariant.
+      buffer.add(assistant('tool'), 'tool_use')
+      expect(buffer.flushWithoutToolUse().map(m => m.uuid)).toEqual(['thinking', 'text'])
+      expect(buffer.hasCommittedOnlyDisplayBlocks()).toBe(true)
+    })
+
+    test('a committed tool block breaks the display-only invariant', () => {
+      const deferred = new StreamAssistantCommitBuffer<ReturnType<typeof assistant>>({
+        deferToolUseCommit: true,
+      })
+      // server_tool_use commits immediately.
+      deferred.add(assistant('server-tool'), 'server_tool_use')
+      expect(deferred.hasCommittedOnlyDisplayBlocks()).toBe(false)
+
+      const nonDeferred = new StreamAssistantCommitBuffer<ReturnType<typeof assistant>>()
+      // Without deferral, the first local tool_use drains everything.
+      nonDeferred.add(assistant('thinking'), 'thinking')
+      nonDeferred.add(assistant('tool'), 'tool_use')
+      expect(nonDeferred.hasCommitted()).toBe(true)
+      expect(nonDeferred.hasCommittedOnlyDisplayBlocks()).toBe(false)
+    })
+  })
 })
