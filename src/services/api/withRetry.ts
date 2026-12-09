@@ -516,18 +516,22 @@ export function getMaxStreamTransientRetries(): number {
 }
 
 /**
- * Wall-clock ceiling for the whole withStreamRetry() loop. The retry *count*
- * bounds fast-failing transients well, but a provider that accepts the request
- * then hangs ~30s before returning an empty stream turns "4 retries" into
- * 2m40s of dead-silent UI. Defaults to 60s; 0 disables the budget.
- * Override with CLAUDE_STREAM_TRANSIENT_RETRY_BUDGET_MS.
+ * Backoff-wait ceiling for the whole withStreamRetry() loop, in *waited*
+ * milliseconds — time spent sleeping between attempts, not time the attempts
+ * themselves run. Counting attempt runtime let one slow-failing upstream
+ * (accept request → hang ~30s → fail) burn the whole budget on two attempts,
+ * so the Dec-09 relay storms surfaced as turn aborts after a single retry.
+ * Wait-time accounting keeps the dead-silent-UI guarantee (the waits are what
+ * the user watches through) while letting the retry count be the real bound
+ * on in-flight time. Defaults to 120s of cumulative backoff; 0 disables the
+ * budget. Override with CLAUDE_STREAM_TRANSIENT_RETRY_BUDGET_MS.
  */
 export function getStreamTransientRetryBudgetMs(): number {
   const raw = parseInt(
     process.env.CLAUDE_STREAM_TRANSIENT_RETRY_BUDGET_MS || '',
     10,
   )
-  return Number.isFinite(raw) && raw >= 0 ? raw : 60_000
+  return Number.isFinite(raw) && raw >= 0 ? raw : 120_000
 }
 
 /**

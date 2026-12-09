@@ -5,6 +5,7 @@ import { RetriableStreamError } from './withRetry.js'
 
 const RETRY_ENV = 'CLAUDE_STREAM_TRANSIENT_RETRY_MAX'
 const API_RETRY_ENV = 'CLAUDE_CODE_MAX_RETRIES'
+const BUDGET_ENV = 'CLAUDE_STREAM_TRANSIENT_RETRY_BUDGET_MS'
 
 // Backoff waits are covered by recordingSleep below; the remaining tests only
 // care about which attempts run.
@@ -334,8 +335,13 @@ describe('withStreamRetry backoff and budgets', () => {
   })
 
   test('transport failures draw on the API retry budget, then surface the original error', async () => {
+    // BUDGET 0: the backoff budget stays out of the way so the assertion
+    // exercises the retry-count ceiling alone. Without it, the nominal
+    // cumulative backoff (500ms..32s ≈ 127s) exceeds the 120s default and
+    // would cut the loop one retry early — the intended behavior, covered
+    // by the budget test below instead.
     for (const [apiRetries, expectedCalls] of [[undefined, 11], ['3', 4]] as const) {
-      const restore = withEnv({ [RETRY_ENV]: undefined, [API_RETRY_ENV]: apiRetries })
+      const restore = withEnv({ [RETRY_ENV]: undefined, [API_RETRY_ENV]: apiRetries, [BUDGET_ENV]: '0' })
       try {
         let calls = 0
         let sleeps = 0
@@ -503,6 +509,78 @@ describe('withStreamRetry backoff and budgets', () => {
       expect(retryStatuses(out)).toHaveLength(2)
       expect(out.at(-1)?.isApiErrorMessage).toBe(true)
     } finally {
+      restore()
+    }
+  })
+
+  test('the backoff budget counts only slept time, not slow attempts', async () => {
+    // Regression for the Dec-09 relay storms: an upstream that accepts the
+    // request then fails after ~30s burned the old wall-clock budget on the
+    // first two attempts, surfacing after a single retry. Wait-time
+    // accounting keeps retrying while each in-flight attempt runs slow.
+    const restore = withEnv({
+      [RETRY_ENV]: '5',
+      [API_RETRY_ENV]: undefined,
+      [BUDGET_ENV]: '12000', // 12s of cumulative backoff: 0.5+1+2+4(+clamp)
+    })
+    const random = spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      let calls = 0
+      const delays: number[] = []
+      const attempt = () =>
+        // biome-ignore lint/suspicious/noExplicitAny: mock stream messages
+        (async function* (): AsyncGenerator<any, void> {
+          calls++
+          // Simulate a slow-failing attempt: runtime far exceeds what the
+          // sleeps alone would allow, and must not consume the budget.
+          await new Promise(resolve => setTimeout(resolve, 5))
+          throw proxyTruncation()
+        })()
+
+      const out = await collect(withStreamRetry(attempt, 'test-model', [], {
+        sleep: async ms => { delays.push(ms) },
+      }))
+
+      // Budget 12s: waits 500+1000+2000+4000 = 7.5s, 5th backoff (8s) clamps
+      // to the remaining 4.5s, then the budget ends the loop. 6 calls = 1
+      // initial + 5 re-sends, despite ~5s of runtime per attempt (30s total
+      // "wall-clock" that the old budget would have cut off at call 2-3).
+      expect(calls).toBe(6)
+      expect(delays).toEqual([500, 1000, 2000, 4000, 4500])
+      expect(out.at(-1)?.isApiErrorMessage).toBe(true)
+    } finally {
+      random.mockRestore()
+      restore()
+    }
+  })
+
+  test('budget 0 disables the wait ceiling entirely (count-bound only)', async () => {
+    const restore = withEnv({
+      [RETRY_ENV]: undefined,
+      [API_RETRY_ENV]: undefined,
+      [BUDGET_ENV]: '0',
+    })
+    const random = spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      let calls = 0
+      const delays: number[] = []
+      const attempt = () =>
+        // biome-ignore lint/suspicious/noExplicitAny: mock stream messages
+        (async function* (): AsyncGenerator<any, void> {
+          calls++
+          throw proxyTruncation()
+        })()
+
+      const out = await collect(withStreamRetry(attempt, 'test-model', [], {
+        sleep: async ms => { delays.push(ms) },
+      }))
+
+      // Full API retry budget: 1 + 10 attempts, waits capped at 32s from #6.
+      expect(calls).toBe(11)
+      expect(delays).toEqual([500, 1000, 2000, 4000, 8000, 16000, 32000, 32000, 32000, 32000])
+      expect(out.at(-1)?.isApiErrorMessage).toBe(true)
+    } finally {
+      random.mockRestore()
       restore()
     }
   })

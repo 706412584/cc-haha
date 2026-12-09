@@ -10,6 +10,13 @@
  */
 export class StreamAssistantCommitBuffer<T> {
   private pending: Array<{ value: T; blockType: string }> = []
+  /**
+   * Block types handed out to the consumer so far. Empty-but-committed states
+   * are impossible: commit() only marks committed for non-empty batches, and
+   * every batch's types are recorded with it. An unknown type must fail the
+   * display-only check (conservative: only thinking/text are retractable).
+   */
+  private committedBlockTypes: string[] = []
   private crossedSideEffectBoundary = false
   private committed = false
 
@@ -19,7 +26,7 @@ export class StreamAssistantCommitBuffer<T> {
 
   add(value: T, blockType: string): T[] {
     if (this.crossedSideEffectBoundary) {
-      if (!this.options.deferToolUseCommit) return this.commit([value])
+      if (!this.options.deferToolUseCommit) return this.commit([value], [blockType])
       this.pending.push({ value, blockType })
       return []
     }
@@ -41,15 +48,36 @@ export class StreamAssistantCommitBuffer<T> {
   }
 
   flushWithoutToolUse(): T[] {
-    const values = this.pending
-      .filter(entry => entry.blockType !== 'tool_use')
-      .map(entry => entry.value)
+    const kept = this.pending.filter(entry => entry.blockType !== 'tool_use')
+    const values = kept.map(entry => entry.value)
     this.pending = []
-    return this.commit(values)
+    return this.commit(values, kept.map(entry => entry.blockType))
   }
 
   hasPendingToolUse(): boolean {
     return this.pending.some(entry => entry.blockType === 'tool_use')
+  }
+
+  /**
+   * True when everything committed so far is display-only (thinking/text):
+   * no local tool_use and no server_tool_use ever reached the consumer.
+   *
+   * Such an attempt is safe to retract — the streaming_fallback/stream_retry
+   * signal makes every consumer layer (query.ts tombstones, ws handler
+   * suppression, desktop streamAttemptStartIndex discard) drop those blocks,
+   * and a re-send replaces them wholesale. Once a tool block was handed out it
+   * may already be running, so those attempts stay non-replayable regardless.
+   * An empty commit history also counts: nothing reached the consumer at all.
+   *
+   * Whitelist, not blacklist: an unrecorded/unknown block type (e.g. the
+   * mismatch repair in commit()) must fail CLOSED — retracting a block the
+   * consumer received but we cannot classify could duplicate or drop tool
+   * output.
+   */
+  hasCommittedOnlyDisplayBlocks(): boolean {
+    return this.committedBlockTypes.every(
+      blockType => blockType === 'text' || blockType === 'thinking',
+    )
   }
 
   hasCrossedSideEffectBoundary(): boolean {
@@ -62,13 +90,24 @@ export class StreamAssistantCommitBuffer<T> {
   }
 
   private drain(): T[] {
+    const blockTypes = this.pending.map(entry => entry.blockType)
     const values = this.pending.map(entry => entry.value)
     this.pending = []
-    return this.commit(values)
+    return this.commit(values, blockTypes)
   }
 
-  private commit(values: T[]): T[] {
-    if (values.length > 0) this.committed = true
+  private commit(values: T[], blockTypes: string[]): T[] {
+    if (values.length > 0) {
+      this.committed = true
+      this.committedBlockTypes.push(...blockTypes)
+      // A mismatch would silently corrupt the display-only audit; the caller
+      // always passes the paired arrays, so guard it rather than trust it.
+      if (blockTypes.length !== values.length) {
+        // Repair conservatively: treat the batch as unknown → non-retractable.
+        this.committedBlockTypes.length = this.committedBlockTypes.length - blockTypes.length
+        this.committedBlockTypes.push(...values.map(() => 'unknown'))
+      }
+    }
     return values
   }
 }

@@ -3434,10 +3434,11 @@ async function* queryModel(
         );
 
       // The attempt can be discarded and re-sent as a new stream only while
-      // nothing from it reached the consumer and no server-side tool work
-      // began. A completed local tool_use does not close that window: the
-      // commit buffer holds it until the response completes, and query.ts only
-      // executes tools from yielded assistant messages, so it has not run.
+      // nothing side-effectual from it reached the consumer and no
+      // server-side tool work began. A completed local tool_use does not
+      // close that window: the commit buffer holds it until the response
+      // completes, and query.ts only executes tools from yielded assistant
+      // messages, so it has not run.
       const canReplay =
         !assistantCommitBuffer.hasCommitted() &&
         !streamWatchdogState.snapshot().serverToolUseStarted;
@@ -3454,7 +3455,16 @@ async function* queryModel(
         nonStreamingFallbackAvailable:
           !disableFallback &&
           !assistantCommitBuffer.hasCrossedSideEffectBoundary(),
-        transientRetryAllowed: newMessages.length === 0 || canReplayCodexResponse,
+        // Dec-09 fix: completed thinking/text blocks from this attempt are
+        // retractable — the stream_retry signal makes every consumer layer
+        // (query.ts tombstones, ws suppression, desktop attempt discard) drop
+        // them, and the re-send replaces them wholesale. Previously ANY
+        // content_block_stop (newMessages.length > 0) disabled upstream
+        // transient re-sends, turning a mid-stream "Concurrency limit" relay
+        // blip into a turn abort after text had streamed. Only tool output is
+        // unretractable, and canReplay above already accounts for it via the
+        // commit buffer, so display blocks no longer gate this flag.
+        transientRetryAllowed: canReplay,
         toolInputTimeoutRetryAllowed: canReplayCodexResponse,
       });
 
