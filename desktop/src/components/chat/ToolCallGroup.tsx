@@ -111,21 +111,6 @@ function useEdgeAutoExpanded(initialExpanded: boolean, autoOpenSignal: boolean) 
   return { expanded, toggleExpanded }
 }
 
-/**
- * Upstream #2119: pin-based expand state for cards that default with the
- * active display mode (compact: collapsed, detailed: expanded).
- */
-function useExpandableCardState(defaultExpanded = false) {
-  const [pinnedExpanded, setPinnedExpanded] = useState<boolean | null>(null)
-  const expanded = pinnedExpanded ?? defaultExpanded
-
-  const toggleExpanded = useCallback(() => {
-    setPinnedExpanded((value) => !(value ?? defaultExpanded))
-  }, [defaultExpanded])
-
-  return { expanded, toggleExpanded }
-}
-
 export type AgentActivityTarget = {
   sessionId: string
   toolUseId: string

@@ -45,7 +45,10 @@ export const ThinkingBlock = memo(function ThinkingBlock({
   const thinkingAutoCollapse = useSettingsStore((s) => s.thinkingAutoCollapse)
   const isDetailed = useActivityDisplayModeStore((state) => state.mode === 'detailed')
   const [pinnedExpanded, setPinnedExpanded] = useState<boolean | null>(null)
-  const defaultExpanded = (isDetailed || !thinkingAutoCollapse) && isActive
+  // Detailed mode follows upstream #2119 semantics (open while live, fold on
+  // settle with a preview); compact mode follows the fork's
+  // thinking-auto-collapse setting (off = settled blocks default open).
+  const defaultExpanded = isDetailed ? (isDetailed && isActive) : (!thinkingAutoCollapse || isActive)
   const explicitExpanded = disclosureKey ? (getDisclosure(disclosureKey) ?? pinnedExpanded) : pinnedExpanded
   const expanded = explicitExpanded ?? defaultExpanded
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -64,57 +67,16 @@ export const ThinkingBlock = memo(function ThinkingBlock({
   )
 
   // Auto-collapse when thinking finishes (isActive transitions from true to
-  // false), but only if the block wasn't explicitly expanded (by user click
-  // or by the auto-expand-on-active effect below).
-  // Fork: auto-collapse a finished thinking block when the setting is on and
-  // the user never pinned it open. With the upstream pinned-expanded model a
-  // pin (true OR false) survives the transition; only unpinned blocks fold.
-  const prevActiveForCollapseRef = useRef(false)
-  useEffect(() => {
-    if (prevActiveForCollapseRef.current && !isActive && thinkingAutoCollapse) {
-      if (pinnedExpanded === null) setPinnedExpanded(false)
-      if (disclosureKey) setDisclosure(disclosureKey, false)
+  // Upstream #2084: pin the stream to the bottom synchronously (layout
+  // effect) so the fade overlay never flickers between the scroll and its
+  // refresh; settle transitions still scroll so the final line lands.
+  useLayoutEffect(() => {
+    if (!expanded || !hasDisplayContent) return
+    if (isActive && contentRef.current) {
+      contentRef.current.scrollTop = contentRef.current.scrollHeight
     }
-    prevActiveForCollapseRef.current = isActive
-  }, [isActive, thinkingAutoCollapse, pinnedExpanded, disclosureKey])
-
-  // Force expand on mount when actively thinking so user can see the stream.
-  // A view convenience, not a user choice: it never pins, so auto-collapse
-  // can still fold the block after the stream settles (unless the user
-  // clicked it open in the meantime).
-  const mountedRef = useRef(false)
-  useEffect(() => {
-    if (!mountedRef.current && isActive && pinnedExpanded !== false) {
-      setPinnedExpanded(true)
-    }
-    mountedRef.current = true
-  }, [isActive, pinnedExpanded])
-
-  // Pinning the view to the newest reasoning reads `scrollHeight`, which forces
-  // a synchronous layout, and `displayContent` changes on every streamed delta.
-  // Deferring both the read and the write into a frame collapses a burst of
-  // deltas into one scroll per frame; the cleanup drops a frame that a newer
-  // delta has already made obsolete.
-  //
-  // The settle transition needs its own frame: ending the stream re-runs this
-  // effect, whose cleanup cancels the pending frame, and a bare `!isActive`
-  // guard would leave nothing to replace it — so the last delta would never be
-  // scrolled to and the block would sit a line short of the bottom. Scrolling
-  // is still confined to the live block plus that one settle, so opening a
-  // finished block later does not jump to its end.
-  const wasActiveRef = useRef(isActive)
-  useEffect(() => {
-    const wasActive = wasActiveRef.current
-    wasActiveRef.current = isActive
-    if (!expanded || !contentRef.current) return
-    if (!isActive && !wasActive) return
-    const element = contentRef.current
-    const frame = requestAnimationFrame(() => {
-      element.scrollTop = element.scrollHeight
-      syncScrollFade()
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [displayContent, expanded, isActive, syncScrollFade])
+    syncScrollFade()
+  }, [displayContent, expanded, hasDisplayContent, isActive, syncScrollFade])
 
   const label = isActive
     ? t('thinking.label')

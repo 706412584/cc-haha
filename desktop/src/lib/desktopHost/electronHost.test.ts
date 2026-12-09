@@ -216,7 +216,7 @@ describe('electron desktop host', () => {
 
     await host.shell.open('https://example.com')
     await host.shell.openPath('/tmp/report.md')
-    await host.shell.showItemInFolder('/tmp/report.pdf')
+    await host.shell.showItemInFolder!('/tmp/report.pdf')
     await host.dialogs.open({ directory: true, multiple: false, title: 'Choose folder' })
 
     expect(invoke).toHaveBeenNthCalledWith(1, ELECTRON_IPC_CHANNELS.shellOpen, 'https://example.com')
@@ -278,7 +278,7 @@ describe('electron desktop host', () => {
     await expect(host.shell.openPath({ path: '/tmp/report.md' } as unknown as string)).rejects.toThrow(
       'Invalid Electron IPC payload',
     )
-    await expect(host.shell.showItemInFolder({ path: '/tmp/report.pdf' } as unknown as string)).rejects.toThrow(
+    await expect(host.shell.showItemInFolder!({ path: '/tmp/report.pdf' } as unknown as string)).rejects.toThrow(
       'Invalid Electron IPC payload',
     )
     expect(invoke).not.toHaveBeenCalled()

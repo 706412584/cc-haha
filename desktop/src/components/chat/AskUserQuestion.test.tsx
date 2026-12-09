@@ -741,6 +741,9 @@ describe('AskUserQuestion', () => {
       } finally {
         isDesktopSpy.mockRestore()
         vi.unstubAllGlobals()
+      }
+    })
+
     // The question card shares the composer's attachment entry points, so a
     // path-only desktop image must preview here too instead of becoming a chip.
     it('previews a path-only desktop image attached to a question', async () => {

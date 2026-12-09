@@ -2111,7 +2111,7 @@ describe('Settings > General tab', () => {
   })
 
   it('starts phone onboarding with Cloudflare and keeps LAN advanced fields out of the first step', async () => {
-    useSettingsStore.setState({ h5Access: { enabled: true, token: 'onboarding-fixture-token', tokenPreview: 'onboarding…token', allowedOrigins: [], publicBaseUrl: 'http://192.168.1.10:3456', fixedPort: null, disconnectGraceSeconds: 30 } })
+    useSettingsStore.setState({ h5Access: { enabled: true, token: 'onboarding-fixture-token', tokenPreview: 'onboarding…token', allowedOrigins: [], publicBaseUrl: 'http://192.168.1.10:3456', fixedPort: null, disconnectGraceSeconds: 30, tunnelBaseUrl: null } })
     useUIStore.setState({ activeSettingsTab: 'h5Access' })
     render(<Settings />)
     expect(screen.getByRole('tab', { name: 'Away from home' })).toHaveAttribute('aria-selected', 'true')

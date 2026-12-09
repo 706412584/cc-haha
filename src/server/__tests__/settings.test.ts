@@ -93,7 +93,8 @@ async function setup() {
   originalAnthropicDefaultFableModel = process.env.ANTHROPIC_DEFAULT_FABLE_MODEL
   originalAnthropicDefaultFableModelName = process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
   originalDisable1mContext = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  originalAntigravityAppDataDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR  process.env.CLAUDE_CONFIG_DIR = tmpDir
+  originalAntigravityAppDataDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+  process.env.CLAUDE_CONFIG_DIR = tmpDir
   process.env.HOME = tmpDir
   process.env.USERPROFILE = tmpDir
   process.env.SHELL = '/bin/zsh'
@@ -107,7 +108,8 @@ async function setup() {
   delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL
   delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
   delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR  clearKeychainCache()
+  delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+  clearKeychainCache()
   primeKeychainCacheFromPrefetch(null)
   clearOpenAIOAuthTokenCache()
 }

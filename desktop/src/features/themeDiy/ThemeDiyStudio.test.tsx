@@ -726,7 +726,7 @@ describe('ThemeDiyStudio', () => {
       providerId: ANTIGRAVITY_ACP_PROVIDER_ID,
       modelId: 'gemini-4-neon',
     })
-    const setRuntimeSpy = vi.spyOn(useChatStore.getState(), 'setSessionRuntime').mockImplementation(() => {})
+    const setRuntimeSpy = vi.spyOn(useChatStore.getState(), 'setSessionRuntime').mockImplementation((() => '') as () => string)
 
     // Even when current runtime is Antigravity and includeAntigravity is false, allowCrossEngineSwitch unlocks CC-Haha models
     const { unmount } = render(

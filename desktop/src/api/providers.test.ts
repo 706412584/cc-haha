@@ -86,6 +86,7 @@ describe('providersApi.fetchModels', () => {
 })
 
 const apiGetMock = vi.hoisted(() => vi.fn())
+const apiPostMock = vi.hoisted(() => vi.fn())
 const apiPutMock = vi.hoisted(() => vi.fn())
 
 // Partial mock: keep the real module so the fetchModels tests above can use
@@ -95,7 +96,7 @@ vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
   return {
     ...actual,
-    api: { ...actual.api, get: apiGetMock, put: apiPutMock },
+    api: { ...actual.api, get: apiGetMock, post: apiPostMock, put: apiPutMock },
   }
 })
 

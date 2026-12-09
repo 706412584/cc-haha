@@ -64,7 +64,6 @@ import type {
   CompactProgress,
   ComputerUsePermissionRequest,
   ComputerUsePermissionResponse,
-  DisplayAttachmentRef,
   GoalEventAction,
   MemoryEventFile,
   StreamingFallbackState,
@@ -8350,12 +8349,6 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
   })
 })
-
-function getDisplayAttachmentPreviewUrl(attachment: AttachmentRef | DisplayAttachmentRef): string | undefined {
-  return 'previewUrl' in attachment && typeof attachment.previewUrl === 'string'
-    ? attachment.previewUrl
-    : undefined
-}
 
 function stripPreviewUrlsFromAttachments(attachments?: AttachmentRef[]): AttachmentRef[] | undefined {
   if (!attachments) return undefined

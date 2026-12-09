@@ -131,7 +131,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: file => paths.get(file) ?? '' },
+      files: { getPathForFile: file => paths.get(file) ?? '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
 
     const attachments = await filesToComposerAttachments([broken, good])
@@ -211,7 +211,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: () => '' },
+      files: { getPathForFile: () => '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
     const screenshot = new File(['png'], 'screenshot.png', { type: 'image/png' })
 
@@ -245,7 +245,7 @@ describe('composer attachment payloads', () => {
       ...browserHost,
       kind: 'electron',
       isDesktop: true,
-      files: { getPathForFile: () => '' },
+      files: { getPathForFile: () => '', readImagePreview: vi.fn().mockResolvedValue(null) },
     }
     const screenshot = new File(['png'], 'screenshot.png', { type: 'image/png' })
 

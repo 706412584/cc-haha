@@ -1,3 +1,4 @@
+import { getDesktopHost } from '@/lib/desktopHost'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { agentsApi, type AgentDefinition } from '@/api/agents'
 import { browserUseApi, type BrowserPreferredTarget } from '@/api/browserUse'
@@ -230,6 +231,7 @@ export function useCapabilityMenu(options: {
     agentProfile,
   } = options
   const t = useTranslation()
+  const isDesktop = getDesktopHost().isDesktop
   const [data, setData] = useState<CapabilityMenuData>(EMPTY_DATA)
   const [popularSkills, setPopularSkills] = useState<NormalizedSkill[]>([])
   const [recentSkillIds, setRecentSkillIds] = useState<string[]>([])

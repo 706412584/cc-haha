@@ -136,9 +136,9 @@ export function DesktopSettings() {
 
   useEffect(() => {
     if (!pendingSettingsTab) return
-    setActiveTab(pendingSettingsTab)
     setActiveTab(resolveVisibleSettingsTab(pendingSettingsTab))
-    if (contentRef.current) contentRef.current.scrollTop = 0    useUIStore.getState().setPendingSettingsTab(null)
+    if (contentRef.current) contentRef.current.scrollTop = 0
+    useUIStore.getState().setPendingSettingsTab(null)
   }, [pendingSettingsTab, setActiveTab])
 
   useEffect(() => {

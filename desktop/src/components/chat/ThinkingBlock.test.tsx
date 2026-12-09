@@ -196,7 +196,11 @@ describe('ThinkingBlock', () => {
   })
 
   it('pins streaming thinking to the bottom before syncing fade so data-fade-bottom never flickers true (#2084)', () => {
-    const { container, rerender } = render(<ThinkingBlock content="Step 1: inspect" isActive />)
+    // Upstream #2084 contract: compact mode defaults the row collapsed, so the
+    // click below pins it open. (The fork's compact live-open default is
+    // covered by the "leaves settled segments" suite.)
+    useActivityDisplayModeStore.setState({ mode: 'compact' })
+    const { container, rerender } = render(<ThinkingBlock content="Step 1: inspect" isActive={false} />)
     fireEvent.click(screen.getByRole('button'))
     const expandedBody = container.querySelector<HTMLElement>('[data-thinking-content="expanded"]')!
 

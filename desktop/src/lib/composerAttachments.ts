@@ -238,12 +238,6 @@ function normalizeDialogSelection(selected: string | string[] | null): string[] 
   return paths.filter((filePath) => typeof filePath === 'string' && filePath.length > 0)
 }
 
-export async function filesToComposerAttachments(files: FileList | File[]): Promise<ComposerAttachment[]> {
-  const entries = Array.from(files)
-  const attachments = await Promise.all(entries.map(fileToComposerAttachment))
-  return attachments.filter((attachment): attachment is ComposerAttachment => !!attachment)
-}
-
 function getNativeFilePath(file: File): string | undefined {
   const path = getDesktopHost().files.getPathForFile(file)
   return path.length > 0 ? path : undefined

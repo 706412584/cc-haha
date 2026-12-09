@@ -1078,7 +1078,6 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const showOpenAIFastMode =
     (activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID || isOpenAIFormatSavedProvider) &&
     lockedProviderId === undefined
->>>>>>> upstream-v0.9.4
   const isClaudeOfficialSelection = activeRuntimeSelection?.providerId === null
   const isAnthropicSavedProvider =
     selectedRuntimeProvider !== null &&
@@ -1255,7 +1254,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     }
   }
 
-  const handleRuntimeEffortSelect = (level: ReasoningEffortLevel) => {
+  const handleRuntimeEffortSelect = (level: ReasoningEffortLevel, options?: { closeDropdown?: boolean }) => {
     if (!activeRuntimeSelection || effortLocked) return
     if (onEffortChange) {
       onEffortChange(level)
@@ -1264,7 +1263,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     handleRuntimeSelect({
       ...activeRuntimeSelection,
       effortLevel: level,
-    })
+    }, options)
   }
 
   const handleOrchestratorPresetSelect = (modelId: string) => {
@@ -1275,9 +1274,9 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     })
   }
 
-  const handleOpenAIFastModeChange = (enabled: boolean) => {
+  const handleOpenAIFastModeChange = (enabled: boolean, options?: { closeDropdown?: boolean }) => {
     if (!activeRuntimeSelection || !showOpenAIFastMode) return
-    handleRuntimeSelect({ ...activeRuntimeSelection, openAIFastMode: enabled })
+    handleRuntimeSelect({ ...activeRuntimeSelection, openAIFastMode: enabled }, options)
   }
 
   const handleClaudeFastModeChange = (enabled: boolean) => {

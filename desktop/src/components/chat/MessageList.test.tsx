@@ -12082,12 +12082,14 @@ describe('MessageList edit and resend', () => {
 
     const { container } = render(<MessageList />)
 
-    // Compact default: folded to a single quiet line.
+    // Fork (FORK_CUSTOMIZATIONS §E): a live run defaults open in compact mode
+    // too — the user watches the work happen, not a folded line. Thinking
+    // blocks follow the same rule while active.
     const group = screen.getByTestId('activity-group')
-    expect(group.getAttribute('data-expanded')).toBe('false')
-    expect(container.querySelector('[data-thinking-content="expanded"]')).toBeNull()
+    expect(group.getAttribute('data-expanded')).toBe('true')
+    expect(container.querySelector('[data-thinking-content="expanded"]')).not.toBeNull()
 
-    // Switching to detailed mode immediately unfolds the live timeline, active thinking, and detailed targets.
+    // Detailed mode adds the step progress and detailed row targets.
     act(() => {
       useActivityDisplayModeStore.getState().setMode('detailed')
     })
@@ -12097,12 +12099,12 @@ describe('MessageList edit and resend', () => {
     expect(container.querySelector('[data-thinking-content="expanded"]')).not.toBeNull()
     expect(screen.getByText('settings/ChatAppearanceSettings.tsx:1-60')).toBeTruthy()
 
-    // Switching back to compact restores the folded single-line summary.
+    // Switching back to compact keeps the live run open (fork semantics);
+    // the upstream fold-on-compact contract only applies once the run settles.
     act(() => {
       useActivityDisplayModeStore.getState().setMode('compact')
     })
 
-    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('false')
-    expect(container.querySelector('[data-thinking-content="expanded"]')).toBeNull()
+    expect(screen.getByTestId('activity-group').getAttribute('data-expanded')).toBe('true')
   })
 })
