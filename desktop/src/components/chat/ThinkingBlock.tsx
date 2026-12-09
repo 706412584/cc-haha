@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react'
+import { memo, useState, useLayoutEffect, useMemo, useRef, useCallback } from 'react'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
 import { ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
