@@ -1,6 +1,6 @@
 import { SessionToolLinks, SESSION_TOOL_NAMES } from '@/components/chat/SessionToolLinks'
 import { ImageGalleryModal } from './ImageGalleryModal'
-import { memo, useLayoutEffect, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
 import { useScrollEdgeFade } from '@/hooks/useScrollEdgeFade'
 import {
@@ -233,9 +233,23 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
   const isEnterPlanTool = isEnterPlanModeTool(toolName)
   // Pending ExitPlanMode stays expanded for active user review; settled plans default collapsed.
   const [localExpanded, setLocalExpanded] = useState(defaultExpanded || (isExitPlanTool && !result))
+  // The expanded default is a mount-time seed, but a late `defaultExpanded`
+  // rise (e.g. a sole tool step whose run the reader just unfolded) must still
+  // open the block once — unless the reader collapsed it by hand. The hook
+  // keeps upstream SubagentRunPage's "open the run, see the tool result"
+  // contract without touching the fork's live single-line rows (those mount
+  // with the flag already false and only ever rise when the user acts).
+  const previousDefaultExpandedRef = useRef(defaultExpanded)
+  const manuallyCollapsedRef = useRef(false)
+  useLayoutEffect(() => {
+    const rose = defaultExpanded && !previousDefaultExpandedRef.current
+    previousDefaultExpandedRef.current = defaultExpanded
+    if (rose && !manuallyCollapsedRef.current) setLocalExpanded(true)
+  }, [defaultExpanded])
   const expanded = disclosureKey ? (getDisclosure(disclosureKey) ?? localExpanded) : localExpanded
   const setExpanded = (next: boolean | ((value: boolean) => boolean)) => {
     const resolved = typeof next === 'function' ? next(expanded) : next
+    manuallyCollapsedRef.current = !resolved
     setLocalExpanded(resolved)
     if (disclosureKey) setDisclosure(disclosureKey, resolved)
   }

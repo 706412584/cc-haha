@@ -1370,10 +1370,13 @@ test("a slash command the user types in a member's conversation runs in the memb
   const h = await startHarness(['reader'])
   try {
     await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial turn report')
-    // The member failed the way an overflowing context does.
-    h.replies.push('FIXTURE_ERROR:Prompt is too long')
+    // The member failed with a simulated upstream error. Fork note: keep
+    // this text outside the auto-compact trigger set (Prompt is too long /
+    // context-window refusals get rewritten into a quiet auto-compact notice,
+    // which would swallow the failure this case asserts on).
+    h.replies.push('FIXTURE_ERROR:Simulated upstream API rejection')
     await messageMember(h, 'reader', 'team-lead', 'Read every file')
-    await h.waitFor(async () => (await h.teamMember('reader') as any)?.lastError === 'Prompt is too long', 'failure to be recorded')
+    await h.waitFor(async () => (await h.teamMember('reader') as any)?.lastError === 'Simulated upstream API rejection', 'failure to be recorded')
     // The roster records the failure before the lead is notified of it; count from the notice.
     await h.waitFor(async () => (await h.leadNotifications()).some(item => item.idleReason === 'failed'), 'failure notice')
     const notices = (await h.leadNotifications()).length
@@ -1439,7 +1442,7 @@ test('a member that cannot even answer a shutdown request is stopped, so the lea
   const failureNotice = async () => (await h.leadNotifications()).find(item => item.from === 'reader' && item.type === 'idle_notification' && item.idleReason === 'failed')
   try {
     await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial turn report')
-    h.replies.push('FIXTURE_ERROR:Prompt is too long')
+    h.replies.push('FIXTURE_ERROR:Simulated upstream API rejection')
     await messageMember(h, 'reader', 'team-lead', JSON.stringify(mailbox.createShutdownRequestMessage({ requestId: 'stop-reader', from: 'team-lead', reason: 'done' })))
     await h.waitFor(async () => (await h.teamMember('reader'))?.terminated === true, 'member to be stopped')
     expect(h.service.hasSession(h.memberIds.reader!)).toBe(false)

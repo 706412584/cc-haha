@@ -1241,7 +1241,7 @@ describe('periodic liveness check', () => {
     expect(f.startTunnel).toHaveBeenCalledTimes(1)
     expect(f.stop).not.toHaveBeenCalled()
     expect(f.manager.getStatus()).toMatchObject({ state: 'online', publicUrl })
-    expect(f.request).toHaveBeenLastCalledWith('/verify', 'POST', { quiet: true }, { attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    expect(f.request).toHaveBeenLastCalledWith('/verify', 'POST', { proxyMode: 'follow_global', quiet: true }, { attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) })
     expect(events).toEqual([])
 
     await advance(30_000)

@@ -932,6 +932,11 @@ export function H5AccessSettings() {
         }} />
 
         <div id={connectionMethodsId} ref={connectionMethodsRef}>
+          {remoteServerMode ? (
+            <div className="mt-6 rounded-[var(--radius-md)] bg-[var(--color-warning-container)] px-3 py-2.5 text-xs leading-[1.5] text-[var(--color-on-warning-container)]">
+              {t('serverConnection.remoteH5TunnelNotice')}
+            </div>
+          ) : (
           <SettingsSection title={t('settings.general.h5DesktopSetupTitle')} description={t('settings.general.h5DesktopSetupHint')}>
             <SegmentedControl
               as="tablist"
@@ -947,6 +952,7 @@ export function H5AccessSettings() {
               {t(connectionMethod === 'lan' ? 'settings.general.h5ConnectionLocalHint' : 'settings.general.h5ConnectionRemoteHint')}
             </p>
           </SettingsSection>
+          )}
         </div>
 
         <div role="tabpanel" aria-label={t('settings.general.h5ConnectionLocal')} hidden={effectiveConnectionMethod !== 'lan'}>

@@ -113,6 +113,7 @@ describe('desktopRuntime browser H5 bootstrap', () => {
     expect(clientMocks.setAuthToken).toHaveBeenLastCalledWith('h5_tunnel_token')
     expect(fetchMock).toHaveBeenCalledWith('https://abcd-1234.ngrok-free.app/h5/health', {
       cache: 'no-store',
+      signal: expect.any(AbortSignal),
     })
     expect(clientMocks.postVerify).toHaveBeenCalledWith('/api/h5-access/verify')
     expect(window.localStorage.getItem(H5_SERVER_URL_STORAGE_KEY)).toBe(

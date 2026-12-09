@@ -6433,7 +6433,7 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
           {
             type: 'error',
             message: resultMessage,
-            code: 'CLI_ERROR',
+            code: classifyRuntimeErrorCode(resultMessage, 'CLI_ERROR'),
           },
           { type: 'message_complete', usage, ...(timing ? { timing } : {}), ...(scheduledTask ? { scheduledTask } : {}) },
         ]

@@ -555,7 +555,9 @@ export class DesktopUiPreferencesService {
     try {
       await writeFileAtomic(filePath, `${JSON.stringify(preferences, null, 2)}\n`, {
         snapshot: true,
-      })    } catch (error) {
+      })
+      invalidatePinnedSessionIdsCache(filePath)
+    } catch (error) {
       throw ApiError.internal(`Failed to write desktop-ui.json: ${error}`)
     }
   }

@@ -457,6 +457,17 @@ async function handleCcSwitchImport(req: Request): Promise<Response> {
 }
 
 async function handleFetchProviderModels(req: Request): Promise<Response> {
+  const body = await parseJsonBody(req)
+  try {
+    const input = FetchProviderModelsSchema.parse(body)
+    // Upstream failures are reported as 200 + { ok: false }, like testProvider.
+    return Response.json(await fetchProviderModels(input))
+  } catch (err) {
+    if (err instanceof z.ZodError) throw ApiError.badRequest(err.issues.map((i) => i.message).join('; '))
+    throw err
+  }
+}
+
 const BatchProviderImportEnvelopeSchema = z.object({
   providers: z.array(z.unknown()).min(1).max(100),
   activateFirst: z.boolean().optional(),
@@ -573,16 +584,6 @@ async function handleBatchProviderImport(req: Request): Promise<Response> {
   }
 }
 
-  const body = await parseJsonBody(req)
-  try {
-    const input = FetchProviderModelsSchema.parse(body)
-    // Upstream failures are reported as 200 + { ok: false }, like testProvider.
-    return Response.json(await fetchProviderModels(input))
-  } catch (err) {
-    if (err instanceof z.ZodError) throw ApiError.badRequest(err.issues.map((i) => i.message).join('; '))
-    throw err
-  }
-}
 
 async function handleReorder(req: Request): Promise<Response> {
   const body = await parseJsonBody(req)
