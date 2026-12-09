@@ -73,13 +73,14 @@ describe('desktop index startup diagnostics', () => {
       return [name, sources] as const
     }))
 
-    // Baseline <meta> CSP permits https:/wss:/http:/ws: so Chromium's CSP intersection
-    // does not veto Electron Main's dynamic exact-origin CSP header for remote servers
-    // (LAN HTTP, Tailscale HTTP, and HTTPS/WSS domains), while Electron Main narrows
-    // the effective policy via webRequest.onHeadersReceived.
-    expect(directives.get('media-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http:'])
-    expect(directives.get('connect-src')).toEqual(["'self'", 'https:', 'wss:', 'http:', 'ws:'])
-    expect(directives.get('img-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http:'])
+    // Fork: the baseline stays tightened to loopback origins (see the meta
+    // comment in index.html) instead of upstream's scheme-wide envelope;
+    // remote-desktop mode only needs wss: (connect-src) and https:
+    // (media-src) to survive Chromium's CSP intersection with Electron
+    // Main's dynamic exact-origin CSP header.
+    expect(directives.get('media-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http://127.0.0.1:*', 'http://localhost:*'])
+    expect(directives.get('connect-src')).toEqual(["'self'", 'blob:', 'https:', 'wss:', 'http://127.0.0.1:*', 'http://localhost:*', 'ws://127.0.0.1:*', 'ws://localhost:*'])
+    expect(directives.get('img-src')).toEqual(["'self'", 'data:', 'blob:', 'https:', 'http://127.0.0.1:*', 'http://localhost:*'])
     // Restrictive directives stay locked down.
     expect(directives.get('default-src')).toEqual(["'self'"])
     expect(directives.get('object-src')).toEqual(["'none'"])

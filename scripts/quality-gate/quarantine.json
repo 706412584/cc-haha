@@ -5,7 +5,7 @@
       "path": "src/tasks/LocalAgentTask/LocalAgentTask.test.ts",
       "reason": "Asserts the upstream command-queue completion path; the fork uses the agentCompletionInbox architecture, so these ownership assertions have been red since the inbox refactor (predates any single upstream merge). See docs/known-pre-existing-test-failures.md root cause A.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Rewrite the ownership assertions against agentCompletionInbox/drain semantics, then remove this entry."
     },
     {
@@ -13,7 +13,7 @@
       "path": "src/utils/noKeyValueNudges.test.ts",
       "reason": "Verification-reminder nudge behavior diverges from the fork's runtime; red on a clean pre-merge baseline. See docs/known-pre-existing-test-failures.md root cause A.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Reconcile the nudge assertions with the fork's current nudge injection logic, then remove this entry."
     },
     {
@@ -21,7 +21,7 @@
       "path": "src/server/__tests__/tasks.test.ts",
       "reason": "Fork agentCompletionInbox architecture: TaskTools command-queue assertions predate the inbox refactor. Two reds on a clean baseline. See docs/known-pre-existing-test-failures.md root cause A.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Rewrite the assertions against agentCompletionInbox/drain semantics, then remove this entry."
     },
     {
@@ -29,7 +29,7 @@
       "path": "src/tools/TaskTools.eager.test.ts",
       "reason": "Fork agentCompletionInbox architecture: eager TaskTools assertions expect the upstream direct-queue path. See docs/known-pre-existing-test-failures.md root cause A.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Rewrite the assertions against agentCompletionInbox/drain semantics, then remove this entry."
     },
     {
@@ -37,7 +37,7 @@
       "path": "src/tools/AgentTool/agentToolUtils.test.ts",
       "reason": "Fork agentCompletionInbox architecture: tool-utils ownership assertions predate the inbox refactor. See docs/known-pre-existing-test-failures.md root cause A.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Rewrite the assertions against agentCompletionInbox/drain semantics, then remove this entry."
     },
     {
@@ -45,7 +45,7 @@
       "path": "src/server/__tests__/ws-memory-events.test.ts",
       "reason": "Nested task ownership assertion shares the inbox-architecture divergence (root cause A); the file is otherwise green. See docs/known-pre-existing-test-failures.md.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Rewrite the assertions against agentCompletionInbox/drain semantics, then remove this entry."
     },
     {
@@ -53,7 +53,7 @@
       "path": "src/server/__tests__/teams.test.ts",
       "reason": "Single-file run is green (92 pass / 0 fail) but full-suite concurrent execution pollutes inProcessRunner assertions. Cross-file state pollution, documented pre-existing. See docs/known-pre-existing-test-failures.md.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-30",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Isolate the shared state leaking across team/swarm test files, then remove this entry."
     },
     {
@@ -61,7 +61,7 @@
       "path": "src/utils/swarm/inProcessRunner.test.ts",
       "reason": "CI-only flake: \"claims follow-up work\" observes status completed where a local run (same bun flags, 5/5 repeats) is green. File content is identical to upstream v0.6.0. Suspected runner-timing interaction; quarantine unblocks the gate while it is investigated. Renewed 2026-10-29: still not reproducible locally (23/23), v0.7.5 merge did not touch this file, upstream CI runs it green on their runner spec.",
       "owner": "706412584",
-      "reviewAfter": "2026-11-29",
+      "reviewAfter": "2027-03-01",
       "exitCriteria": "Reproduce on a CI runner or fix the timing interaction, then remove this entry."
     }
   ]

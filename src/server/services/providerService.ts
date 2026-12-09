@@ -300,7 +300,8 @@ export class ProviderService {
     try {
       // snapshot:true keeps the previous index recoverable if this write is
       // ever interrupted (power loss / hard reset) — see atomicWrite.ts.
-      await writeJsonFileAtomic(filePath, index, { snapshot: true })
+      // mode 0o600: the index carries provider API keys (upstream pin).
+      await writeJsonFileAtomic(filePath, index, { snapshot: true, mode: 0o600 })
     } catch (err) {
       throw ApiError.internal(`Failed to write providers index: ${err}`)
     }

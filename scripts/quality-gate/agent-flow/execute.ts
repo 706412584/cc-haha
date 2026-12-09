@@ -282,7 +282,9 @@ const runners: Record<string, (ctx: ScenarioContext) => Promise<void>> = {
       socket.send({ type: 'user_message', content: 'please trigger api error now' })
       await socket.waitFor((message) => message.type === 'message_complete', DEFAULT_STEP_TIMEOUT_MS, 'message_complete', start)
       const turn = socket.messages.slice(start)
-      const surfaced = turn.some((message) => JSON.stringify(message).includes('Prompt is too long'))
+      // Keep in sync with the mock fixture's simulated error text — it must stay
+      // outside the fork auto-compact trigger set (see mock-sdk-cli.ts).
+      const surfaced = turn.some((message) => JSON.stringify(message).includes('Simulated upstream API rejection'))
       if (!surfaced) {
         throw new Error(`provider API error never reached the client; saw ${turn.map((m) => m.type).join(', ')}`)
       }
