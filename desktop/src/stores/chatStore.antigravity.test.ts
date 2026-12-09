@@ -392,7 +392,7 @@ describe('chatStore Antigravity runtime preservation & permission classification
     expect(taskState.tasks[1]).toMatchObject({ subject: 'Run E2E suite', status: 'in_progress' })
   })
 
-  it('flushes interim streaming text on status(flushStream=true) while waiting for a background Antigravity subagent', () => {
+  it('flushes interim streaming text on status(flushStream=true) while waiting for a background Antigravity subagent', async () => {
     useChatStore.getState().handleServerMessage(SESSION_ID, {
       type: 'system_notification',
       subtype: 'task_started',
@@ -436,11 +436,14 @@ describe('chatStore Antigravity runtime preservation & permission classification
     expect(session.messages.some(m => m.type === 'assistant_text' && m.content === '已交给独立审查 Agent，等待返回。')).toBe(true)
     expect(session.backgroundAgentTasks?.['child-ag-1']?.status).toBe('running')
 
-    // Also clears activeThinkingId if thinking was active when flushStream arrives
+    // Also clears activeThinkingId if thinking was active when flushStream arrives.
+    // Fork pin: thinking deltas buffer behind the 50ms flush timer, so the
+    // active id only appears once the buffer lands — advance past it first.
     useChatStore.getState().handleServerMessage(SESSION_ID, {
       type: 'thinking',
       text: 'Waiting on reviewer...',
     })
+    await new Promise(resolve => setTimeout(resolve, 60))
     expect(useChatStore.getState().sessions[SESSION_ID]?.activeThinkingId).not.toBeNull()
     useChatStore.getState().handleServerMessage(SESSION_ID, {
       type: 'status',

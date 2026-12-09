@@ -348,7 +348,7 @@ export function AttachmentGallery({ attachments, variant = 'message', onRemove, 
                   <img
                     src={src}
                     alt={attachment.name}
-                    onError={() => markImageUnloadable(src)}
+                    onError={() => handleImageError(attachment, src)}
                     onLoad={(event) => {
                       const img = event.currentTarget
                       if (img.naturalWidth > 0 && img.naturalHeight > 0) {

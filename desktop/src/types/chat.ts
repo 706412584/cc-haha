@@ -57,11 +57,6 @@ export type AttachmentRef = {
   selectionNumber?: number
 }
 
-export type DisplayAttachmentRef = AttachmentRef & {
-  /** UI-only preview URL. Never send to the websocket/server/model payload. */
-  previewUrl?: string
-}
-
 export type PermissionUpdate =
   | {
       type: 'addRules' | 'replaceRules' | 'removeRules'

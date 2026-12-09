@@ -47,7 +47,8 @@ type TeamPlanState = {
   save: (sessionId: string) => Promise<boolean>
   act: (sessionId: string, action: TeamPlanAction, feedback?: string, confirmTaskIds?: string[]) => Promise<boolean>
   clearSession: (sessionId: string) => void
-  reset: () => void}
+  reset: () => void
+}
 
 /**
  * The team of a session whose launch was interrupted. Its tasks still read as

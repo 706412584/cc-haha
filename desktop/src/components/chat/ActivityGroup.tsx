@@ -414,6 +414,9 @@ export const ActivityGroup = memo(function ActivityGroup({
           title={summaryText}
           className="codex-work-row group/activity inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] py-0.5 text-left text-[13px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
         >
+          {/* Fork: an expanded compact run names its steps in the rows, so the
+              header does not repeat the live one; detailed mode keeps the
+              upstream header summary regardless of expansion. */}
           {showsProgress && liveStep && (isDetailed || collapsed) ? (
             <span
               data-activity-summary=""

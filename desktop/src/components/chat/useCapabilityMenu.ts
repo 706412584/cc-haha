@@ -1,4 +1,3 @@
-import { getDesktopHost } from '@/lib/desktopHost'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { agentsApi, type AgentDefinition } from '@/api/agents'
 import { browserUseApi, type BrowserPreferredTarget } from '@/api/browserUse'
@@ -231,7 +230,6 @@ export function useCapabilityMenu(options: {
     agentProfile,
   } = options
   const t = useTranslation()
-  const isDesktop = getDesktopHost().isDesktop
   const [data, setData] = useState<CapabilityMenuData>(EMPTY_DATA)
   const [popularSkills, setPopularSkills] = useState<NormalizedSkill[]>([])
   const [recentSkillIds, setRecentSkillIds] = useState<string[]>([])
@@ -424,12 +422,12 @@ export function useCapabilityMenu(options: {
     agentTeam: { enabled: agentTeamAvailable, armed: agentTeamArmed },
     computerUse: data.computerUse,
     orchestration,
-    browserUse: isDesktop && !browserUseUnavailable && browserUseConfig
+    browserUse: !browserUseUnavailable && browserUseConfig
       ? { enabled: browserUseConfig.enabled, armed: browserUseArmed, preferredTarget: browserUseConfig.preferredTarget }
       : null,
     agentProfile: profileValue && !antigravity ? { value: profileValue, locked: profileLocked ?? true } : undefined,
     t,
-  }), [antigravity, references, recentSkillIds, popularSkills, installingSkillIds, data, agentTeamAvailable, agentTeamArmed, orchestration, isDesktop, browserUseUnavailable, browserUseConfig, browserUseArmed, profileValue, profileLocked, t])
+  }), [antigravity, references, recentSkillIds, popularSkills, installingSkillIds, data, agentTeamAvailable, agentTeamArmed, orchestration, browserUseUnavailable, browserUseConfig, browserUseArmed, profileValue, profileLocked, t])
 
   const setComputerUseEnabled = (enabled: boolean) => setData(previous => previous.computerUse
     ? { ...previous, computerUse: { ...previous.computerUse, enabled } }

@@ -43,7 +43,8 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/chat/MermaidRenderer.tsx': ['mermaid'], // the diagram language, as a code block labels it
   'components/chat/ToolCallBlock.tsx': ['bash', 'powershell'], // shell names, as a code block labels them
   'components/layout/H5ConnectionView.tsx': ['https://chat.example.com'], // example URL
-  'components/layout/Sidebar.tsx': ['cc-', 'haha', 'GitHub', 'cc-haha v${}'], // wordmark, brand, version tooltip
+  'pages/McpSettings.tsx': ['Refresh ${}'], // icon label prefixing a server name
+  'components/layout/Sidebar.tsx': ['cc-', 'haha', 'GitHub', 'cc-haha v${}', 'Code', 'Council'], // wordmark (upstream cc-haha / fork Code Council), brand, version tooltip
   'components/market/FrontmatterPanel.tsx': ['true', 'false'], // YAML values, shown as written
   'components/market/InstallConfirmDialog.tsx': ['…/skills/'], // a path
   'components/market/MarketSkillDetail.tsx': ['SKILL.md'], // a file name

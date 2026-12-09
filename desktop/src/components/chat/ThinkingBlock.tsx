@@ -66,7 +66,6 @@ export const ThinkingBlock = memo(function ThinkingBlock({
     [displayContent, expanded, hasDisplayContent, isActive, isDetailed],
   )
 
-  // Auto-collapse when thinking finishes (isActive transitions from true to
   // Upstream #2084: pin the stream to the bottom synchronously (layout
   // effect) so the fade overlay never flickers between the scroll and its
   // refresh; settle transitions still scroll so the final line lands.
