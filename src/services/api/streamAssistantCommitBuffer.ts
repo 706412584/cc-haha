@@ -68,10 +68,15 @@ export class StreamAssistantCommitBuffer<T> {
    * and a re-send replaces them wholesale. Once a tool block was handed out it
    * may already be running, so those attempts stay non-replayable regardless.
    * An empty commit history also counts: nothing reached the consumer at all.
+   *
+   * Whitelist, not blacklist: an unrecorded/unknown block type (e.g. the
+   * mismatch repair in commit()) must fail CLOSED — retracting a block the
+   * consumer received but we cannot classify could duplicate or drop tool
+   * output.
    */
   hasCommittedOnlyDisplayBlocks(): boolean {
     return this.committedBlockTypes.every(
-      blockType => blockType !== 'tool_use' && blockType !== 'server_tool_use',
+      blockType => blockType === 'text' || blockType === 'thinking',
     )
   }
 

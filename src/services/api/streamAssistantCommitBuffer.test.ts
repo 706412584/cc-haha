@@ -120,5 +120,19 @@ describe('StreamAssistantCommitBuffer', () => {
       expect(nonDeferred.hasCommitted()).toBe(true)
       expect(nonDeferred.hasCommittedOnlyDisplayBlocks()).toBe(false)
     })
+
+    test('unknown block types fail CLOSED, not open (review finding)', () => {
+      // The check is a whitelist of text/thinking — anything else (an
+      // unclassified future block type, or the mismatch-repair 'unknown'
+      // entries) must read as NOT retractable.
+      const buffer = new StreamAssistantCommitBuffer<ReturnType<typeof assistant>>()
+      // Directly exercise a hypothetical unrecorded type via the public API:
+      // claude.ts records real types, so a novel type only arrives via future
+      // code paths — treat it as non-retractable either way.
+      buffer.add(assistant('novel'), 'redacted_document')
+      buffer.add(assistant('text'), 'text')
+      buffer.flush()
+      expect(buffer.hasCommittedOnlyDisplayBlocks()).toBe(false)
+    })
   })
 })
