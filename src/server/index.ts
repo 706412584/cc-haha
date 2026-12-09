@@ -1035,7 +1035,8 @@ export function startServer(port = PORT, host = HOST) {
 
           const authError = await requireRequestAuth()
         if (authError) {
-            return withCors(authError, cors)          }
+            return withCors(authError, cors)
+          }
 
           const response = await handlePreviewFs(
             url,
@@ -1061,7 +1062,8 @@ export function startServer(port = PORT, host = HOST) {
 
           const authError = await requireRequestAuth()
         if (authError) {
-            return withCors(authError, cors)          }
+            return withCors(authError, cors)
+          }
 
           const response = await handleLocalFile(
             url,

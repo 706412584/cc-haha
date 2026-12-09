@@ -2590,7 +2590,7 @@ function runHeadlessStreaming(
           if (!command) break
           const ownedCompletionCommands: QueuedCommand[] = [command]
           try {
-          if (
+            if (
             command.mode !== 'prompt' &&
             command.mode !== 'orphaned-permission' &&
             command.mode !== 'task-notification'

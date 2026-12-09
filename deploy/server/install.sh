@@ -4,8 +4,8 @@ set -euo pipefail
 # CC-Haha Standalone Server one-command installer (Ubuntu/Debian/Alibaba Cloud Linux/CentOS/Rocky & macOS)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn --public-url https://code.example.com
+#   curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/706412584/cc-haha/main/deploy/server/install.sh | bash -s -- --cn --public-url https://code.example.com
 #
 # Options:
 #   --cn                   Use China-friendly npmmirror registry for Bun runtime & npm packages (honors CC_HAHA_REPO_URL / CC_HAHA_BUN_INSTALL_URL)
@@ -36,7 +36,7 @@ set -euo pipefail
 #   CC_HAHA_NO_SERVICE      Set to 1 to skip systemd/launchd service registration
 #   CC_HAHA_USER            Dedicated Linux system user when run as root (default: cchaha)
 
-REPO_URL="${CC_HAHA_REPO_URL:-https://github.com/NanmiCoder/cc-haha.git}"
+REPO_URL="${CC_HAHA_REPO_URL:-https://github.com/706412584/cc-haha.git}"
 BUN_INSTALL_URL_EXPLICIT=0
 if [ -n "${CC_HAHA_BUN_INSTALL_URL:-}" ]; then
   BUN_INSTALL_URL_EXPLICIT=1

@@ -12,7 +12,6 @@ import {
   type PairedUser,
 } from '../services/adapterService.js'
 import { isLocalAccessAuthorized } from '../localAccessAuth.js'
-import { adapterService, type AdapterFileConfig, type PairedUser } from '../services/adapterService.js'
 import { restartManagedAdapters } from '../services/serverAdapterSupervisor.js'
 import { wechatRuntimeService, type WechatRuntimeReport } from '../services/wechatRuntimeService.js'
 import * as crypto from 'node:crypto'
@@ -565,7 +564,8 @@ export async function handleAdaptersApi(
         wechatRuntimeService.invalidate()
       }
       const managed = await restartManagedAdapters(target)
-      return Response.json({ ok: true, managed })    }
+      return Response.json({ ok: true, managed })
+    }
     if (tail[0] === 'wechat') {
       return await handleWechatAdaptersApi(req, tail.slice(1))
     }

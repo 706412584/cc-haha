@@ -840,10 +840,7 @@ export async function handleSkillsApi(
       return await deleteUserSkill(decodeURIComponent(sub))
     }
 
-    if (req.method !== 'GET') {
-      throw new ApiError(405, `Method ${req.method} not allowed`, 'METHOD_NOT_ALLOWED')
-    }
-
+    if (req.method === 'GET') {
     switch (sub) {
       case undefined:
         return await listSkills(url)
@@ -877,6 +874,7 @@ export async function handleSkillsApi(
         default:
           throw ApiError.notFound(`Unknown skills endpoint: ${sub}`)
       }
+    }
 
     if (req.method === 'POST') {
       switch (sub) {
@@ -1250,142 +1248,4 @@ async function setActiveSkills(req: Request): Promise<Response> {
   // Default: global scope
   saveGlobalConfig(current => ({ ...current, activeSkills: skills as string[] }))
   return Response.json({ ok: true, scope: 'global', activeSkills: skills })
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw ApiError.badRequest('JSON object body required')
-  }
-  const payload = body as Record<string, unknown>
-  const name = typeof payload.name === 'string' ? payload.name.trim() : ''
-  if (!name || !VALID_SKILL_NAME_RE.test(name) || name === '.' || name === '..') {
-    throw ApiError.badRequest('Invalid skill name. Use letters, digits, ".", "_" or "-".')
-  }
-  const conflictStrategy = payload.conflictStrategy === 'overwrite' ? 'overwrite' : 'skip'
-  const rawFiles = payload.files
-  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
-    throw ApiError.badRequest('files array must contain at least SKILL.md')
-  }
-  if (rawFiles.length > MAX_UPLOAD_FILES) {
-    throw ApiError.badRequest(`Too many files in skill (max ${MAX_UPLOAD_FILES})`)
-  }
-
-  const decodedFiles: Array<{ relPath: string; buffer: Buffer; executable: boolean }> = []
-  const seenPaths = new Set<string>()
-  let totalBytes = 0
-  let hasEntrySkillMd = false
-
-  for (const item of rawFiles) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw ApiError.badRequest('Each file entry must be an object')
-    }
-    const rec = item as Record<string, unknown>
-    const relPath = normalizeUploadRelativePath(String(rec.path ?? ''))
-    if (!relPath) {
-      throw ApiError.badRequest(`Invalid relative file path: ${String(rec.path ?? '')}`)
-    }
-    if (seenPaths.has(relPath)) {
-      throw ApiError.badRequest(`Duplicate file path: ${relPath}`)
-    }
-    seenPaths.add(relPath)
-
-    if (typeof rec.contentBase64 !== 'string') {
-      throw ApiError.badRequest(`Missing contentBase64 for ${relPath}`)
-    }
-    const buffer = Buffer.from(rec.contentBase64, 'base64')
-    if (buffer.byteLength > MAX_UPLOAD_FILE_BYTES) {
-      throw ApiError.badRequest(`File ${relPath} exceeds ${MAX_UPLOAD_FILE_BYTES} bytes limit`)
-    }
-    totalBytes += buffer.byteLength
-    if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
-      throw ApiError.badRequest(`Skill upload exceeds ${MAX_UPLOAD_TOTAL_BYTES} bytes total limit`)
-    }
-    if (relPath === 'SKILL.md' || relPath === 'skill.md') {
-      hasEntrySkillMd = true
-    }
-    // Normalize lowercase top-level `skill.md` (common on case-insensitive macOS/Windows)
-    // to canonical uppercase `SKILL.md` so case-sensitive Linux servers always load it.
-    const normalizedRelPath = relPath === 'skill.md' ? 'SKILL.md' : relPath
-    if (decodedFiles.some((f) => f.relPath === normalizedRelPath)) {
-      continue
-    }
-    decodedFiles.push({
-      relPath: normalizedRelPath,
-      buffer,
-      executable: rec.executable === true,
-    })
-  }
-
-  if (!hasEntrySkillMd) {
-    throw ApiError.badRequest('Skill upload must include a top-level SKILL.md')
-  }
-
-  const skillsRoot = getClaudeSkillsRoot()
-  await fs.mkdir(skillsRoot, { recursive: true })
-  const resolvedRoot = path.resolve(skillsRoot)
-  const targetDir = path.resolve(skillsRoot, name)
-  if (path.dirname(targetDir) !== resolvedRoot) {
-    throw ApiError.badRequest('Invalid skill target path')
-  }
-
-  const existingStat = await fs.lstat(targetDir).catch(() => null)
-  if (existingStat && conflictStrategy === 'skip') {
-    return Response.json({
-      ok: true,
-      status: 'skipped',
-      name,
-      reason: 'already_exists',
-    })
-  }
-
-  const stagingDir = path.join(skillsRoot, `.upload-staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  try {
-    await fs.mkdir(stagingDir, { recursive: true })
-    for (const file of decodedFiles) {
-      const destPath = path.resolve(stagingDir, file.relPath)
-      if (!destPath.startsWith(`${path.resolve(stagingDir)}${path.sep}`)) {
-        throw ApiError.badRequest(`Unsafe file path: ${file.relPath}`)
-      }
-      await fs.mkdir(path.dirname(destPath), { recursive: true })
-      await fs.writeFile(destPath, file.buffer, { mode: file.executable ? 0o755 : 0o644 })
-      if (file.executable) {
-        await fs.chmod(destPath, 0o755).catch(() => undefined)
-      }
-    }
-
-    if (existingStat) {
-      await fs.rm(targetDir, { recursive: true, force: true })
-    }
-    await fs.rename(stagingDir, targetDir)
-    clearSkillCaches()
-
-    return Response.json({
-      ok: true,
-      status: existingStat ? 'overwritten' : 'uploaded',
-      name,
-      fileCount: decodedFiles.length,
-      totalBytes,
-    }, { status: existingStat ? 200 : 201 })
-  } catch (error) {
-    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
-    throw error
-  }
-}
-
-async function deleteUserSkill(name: string): Promise<Response> {
-  if (!name || !VALID_SKILL_NAME_RE.test(name) || name === '.' || name === '..') {
-    throw ApiError.badRequest('Invalid skill name')
-  }
-  const skillsRoot = getClaudeSkillsRoot()
-  const resolvedRoot = path.resolve(skillsRoot)
-  const targetDir = path.resolve(skillsRoot, name)
-  if (path.dirname(targetDir) !== resolvedRoot) {
-    throw ApiError.badRequest('Invalid skill target path')
-  }
-
-  const stat = await fs.lstat(targetDir).catch(() => null)
-  if (!stat) {
-    throw ApiError.notFound(`User skill not found: ${name}`)
-  }
-
-  await fs.rm(targetDir, { recursive: true, force: true })
-  clearSkillCaches()
-  return Response.json({ ok: true, deleted: name })
 }
