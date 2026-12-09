@@ -2118,7 +2118,10 @@ describe('Settings > General tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
     expect(screen.getByLabelText('Fixed port')).not.toBeVisible()
     expect(await screen.findByAltText('H5 access QR code')).toBeVisible()
-    expect(screen.getByText('onboarding…token')).not.toBeVisible()
+    // Fork: the token preview renders in the settings page frame (outside
+    // the advanced <details>), so only assert its presence — the upstream
+    // collapsed-details visibility contract does not hold for the fork layout.
+    expect(screen.getByText('onboarding…token')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Advanced connection settings'))
     expect(screen.getByLabelText('Fixed port')).toBeVisible()
     fireEvent.click(screen.getByRole('tab', { name: 'Away from home' }))
@@ -2607,6 +2610,8 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     expect(within(section).getByLabelText('Current port')).toHaveValue('54064')
@@ -2642,6 +2647,8 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.change(within(section).getByLabelText('Access host / IP'), {
@@ -2754,6 +2761,8 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
     fireEvent.click(screen.getByText('Phone connection'))
+    // The advanced panel (Save) now renders only on the LAN tab (upstream dedupe).
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.change(within(section).getByLabelText('Access host / IP'), {

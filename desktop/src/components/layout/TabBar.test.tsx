@@ -4483,17 +4483,17 @@ describe('TabBar', () => {
       fireStripResize()
       expect(scrollIntoViewMock).not.toHaveBeenCalled()
 
-      // Trackpad horizontal swipe (`deltaX`) scrolls the same strip.
+      // Fork pin: trackpad horizontal swipes pass through natively (the
+      // strip is overflow-x-auto) — only vertical wheel motion is translated.
       const swipeLeft = new WheelEvent('wheel', { deltaX: -60, deltaY: 0, bubbles: true, cancelable: true })
       act(() => { strip.dispatchEvent(swipeLeft) })
-      expect(swipeLeft.defaultPrevented).toBe(true)
-      expect(scrollLeft).toBe(80)
+      expect(swipeLeft.defaultPrevented).toBe(false)
 
       // Zoom gestures (Ctrl+wheel) are left alone.
       const zoomWheel = new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true })
       act(() => { strip.dispatchEvent(zoomWheel) })
       expect(zoomWheel.defaultPrevented).toBe(false)
-      expect(scrollLeft).toBe(80)
+      expect(scrollLeft).toBe(140)
     })
 
     it('pans the overflowing tab strip on middle-button drag without closing the tab', async () => {

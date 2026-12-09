@@ -1238,7 +1238,6 @@ function registerIpcHandlers() {
       mainWindow.webContents.setBackgroundThrottling(!keepActive)
     }
   })
-  registerHandler(ELECTRON_IPC_CHANNELS.runtimeGetServerUrl, () => getServerRuntime().getServerUrl())
   registerHandler(
     ELECTRON_IPC_CHANNELS.appGetLaunchAtLoginStatus,
     () => readLaunchAtLoginStatus({ app }),

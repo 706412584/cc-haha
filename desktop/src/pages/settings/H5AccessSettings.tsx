@@ -949,7 +949,7 @@ export function H5AccessSettings() {
           </SettingsSection>
         </div>
 
-        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionLocal')} hidden={connectionMethod !== 'lan'}>
+        <div role="tabpanel" aria-label={t('settings.general.h5ConnectionLocal')} hidden={effectiveConnectionMethod !== 'lan'}>
           <SettingsSection title={t('publicAccess.lanTitle')} description={t('publicAccess.lanHint')}>
             <SettingsGroup>
               <SettingsRow
@@ -1026,12 +1026,6 @@ export function H5AccessSettings() {
           <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={effectiveConnectionMethod !== 'remote'}>
             <PublicAccessSettings />
             {h5TunnelSettings}
-            {h5BrowserAccessSettings}
-            {h5AdvancedSettings}
-            <p className="mt-3 px-0.5 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">
-              {t('settings.general.h5AccessSafetyNote')}
-            </p>
-            {h5AccessError && <p className="mt-2 px-0.5 text-xs text-[var(--color-error)]">{h5AccessError}</p>}
           </div>
         )}
       </section>

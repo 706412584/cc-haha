@@ -300,69 +300,6 @@ describe('active sponsor providers', () => {
     })))
   })
 
-  it('adds ModelGo from the third sponsor pill with badges, logo, model discovery and Claude defaults', async () => {
-    const create = vi.spyOn(providersApi, 'create').mockImplementation(async (input) => ({
-      provider: { ...input, id: 'saved-modelgo', apiFormat: input.apiFormat ?? 'anthropic' },
-    }))
-    const fetchModels = vi.spyOn(providersApi, 'fetchModels').mockResolvedValue({
-      ok: true,
-      endpoint: 'https://api.modelgo.ai/v1/models',
-      models: [
-        { id: 'claude-fable-5.2' },
-        { id: 'claude-opus-5.5' },
-        { id: 'claude-sonnet-5.5' },
-      ],
-    })
-    const open = vi.spyOn(getDesktopHost().shell, 'open').mockResolvedValue()
-    render(<ProviderSettings />)
-    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
-    const dialog = within(screen.getByRole('dialog'))
-    const sponsor = dialog.getByRole('button', { name: 'ModelGo' })
-    expect(sponsor.previousElementSibling).toBe(dialog.getByRole('button', { name: 'Modelflare' }))
-    expect(sponsor.nextElementSibling).toBeNull()
-    expect(within(sponsor).getByText('New')).toBeInTheDocument()
-    expect(within(sponsor).getByLabelText('Sponsor')).toBeInTheDocument()
-    expect(sponsor.querySelector('img')?.getAttribute('src')).toContain('modelgo-logo')
-
-    fireEvent.click(sponsor)
-    expect(dialog.getByDisplayValue('https://api.modelgo.ai')).toBeInTheDocument()
-    expect(dialog.getAllByDisplayValue('claude-opus-5.5')).toHaveLength(2)
-    expect(dialog.getAllByDisplayValue('claude-sonnet-5.5')).toHaveLength(2)
-    expect(dialog.getByDisplayValue('claude-fable-5.2')).toBeInTheDocument()
-    expect(dialog.getByRole('button', { name: 'Fetch models' })).toBeDisabled()
-    fireEvent.click(dialog.getByRole('button', { name: /通过 cc-haha 链接注册 ModelGo 并充值最高可享25美元赠金/ }))
-    expect(open).toHaveBeenCalledWith('https://modelgo.ai/?utm_source=cc-haha&utm_medium=sponsorship&utm_content=app&campaign_id=cc-haha&ad_group_id=app')
-    fireEvent.click(dialog.getByRole('button', { name: /Get API Key/ }))
-    expect(open).toHaveBeenCalledTimes(2)
-
-    fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-modelgo-key' } })
-    fireEvent.click(dialog.getByRole('button', { name: 'Fetch models' }))
-    await waitFor(() => expect(fetchModels).toHaveBeenCalledWith({
-      baseUrl: 'https://api.modelgo.ai', apiKey: 'fake-modelgo-key',
-    }))
-    await dialog.findByText(/Model list loaded \(3\)/)
-    fireEvent.click(dialog.getByRole('button', { name: 'Add' }))
-    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
-      presetId: 'modelgo',
-      baseUrl: 'https://api.modelgo.ai',
-      apiFormat: 'anthropic',
-      authStrategy: 'auth_token',
-      apiKey: 'fake-modelgo-key',
-      models: {
-        main: 'claude-opus-5.5',
-        fable: 'claude-fable-5.2',
-        haiku: 'claude-sonnet-5.5',
-        sonnet: 'claude-sonnet-5.5',
-        opus: 'claude-opus-5.5',
-      },
-      modelContextWindows: {
-        'claude-opus-5.5': 1000000,
-        'claude-fable-5.2': 1000000,
-        'claude-sonnet-5.5': 1000000,
-      },
-    })))
-  })
-
   it('lets a preset switch protocol while the preset endpoint stays put', async () => {
     const create = vi.spyOn(providersApi, 'create').mockImplementation(async (input) => ({
       provider: { ...input, id: 'saved-aruhub', apiFormat: input.apiFormat ?? 'anthropic' },
@@ -2122,7 +2059,7 @@ describe('Google Gemini API format in ProviderSettings', () => {
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
 
     // Switching to Google Vertex updates placeholder, tooltip, aria-describedby hint, and API Format guidance
-    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native\)/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native protocol\)/ }))
     fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
 
     expect(baseUrlInput).toHaveAttribute(
@@ -2150,7 +2087,7 @@ describe('Google Gemini API format in ProviderSettings', () => {
 
     // Switching back to Anthropic restores the default Base URL copy
     fireEvent.click(within(dialog).getByRole('button', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
-    fireEvent.click(await screen.findByRole('option', { name: /Anthropic Messages \(native\)/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Anthropic Messages \(native protocol\)/ }))
 
     expect(baseUrlInput).toHaveAttribute('placeholder', 'https://api.example.com/anthropic')
     expect(baseUrlInput).not.toHaveAttribute('aria-describedby')
@@ -2174,7 +2111,7 @@ describe('Google Gemini API format in ProviderSettings', () => {
     fireEvent.change(baseUrlInput, { target: { value: 'https://aiplatform.googleapis.com' } })
 
     // Then scrolls down and selects Google Vertex AI
-    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native\)/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(native protocol\)/ }))
     fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(proxy\)/ }))
 
     const warning = within(dialog).getByTestId('vertex-api-format-base-url-hint')
@@ -2288,7 +2225,7 @@ describe('Google Gemini API format in ProviderSettings', () => {
     fireEvent.change(within(dialog).getByRole('textbox', { name: /^接口地址/ }), {
       target: { value: 'https://aiplatform.googleapis.com' },
     })
-    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages \(原生\)/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Anthropic Messages（原生协议）/ }))
     fireEvent.click(await screen.findByRole('option', { name: /Google Vertex AI \/ GCP \(代理转换\)/ }))
 
     const baseUrlInput = within(dialog).getByRole('textbox', { name: /^接口地址/ })

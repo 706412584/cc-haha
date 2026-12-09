@@ -66,9 +66,10 @@ describe('composer attachment payloads', () => {
       type: 'image',
       path: 'C:\\Users\\Ada Lovelace\\Pictures\\chart final.PNG',
       mimeType: 'image/png',
-      previewUrl: 'http://127.0.0.1:4567/api/filesystem/file?path=C%3A%5CUsers%5CAda%20Lovelace%5CPictures%5Cchart%20final.PNG',
+      // Upstream v0.9.4 contract: path-only attachments carry no previewUrl;
+      // the desktop host renders them via readDesktopImagePreview (data:) and
+      // the H5 route falls back to the filesystem URL at render time.
     })
-    expect(attachment.previewUrl).not.toContain('file://')
   })
 
   it('keeps non-image native paths as file chips without preview URLs', () => {
@@ -185,7 +186,6 @@ describe('composer attachment payloads', () => {
         name: 'notes.md',
         type: 'file',
         path: 'D:\\download\\notes.md',
-        previewUrl: undefined,
       }),
     ])
     expect(createObjectURL).toHaveBeenCalledOnce()

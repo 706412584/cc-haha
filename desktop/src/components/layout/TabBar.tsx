@@ -476,6 +476,9 @@ export function TabBar() {
     handleMiddleMouseDown,
     shouldSuppressMiddleClick,
   } = useHorizontalTabScroll(scrollRef, {
+    // Fork: sideways trackpad swipes stay native (the strip is overflow-x-auto
+    // with a hidden scrollbar); only vertical wheel motion is translated.
+    nativeHorizontalWheel: true,
     onUserScroll: markUserScrolled,
     onScrollApplied: updateScrollState,
   })
@@ -488,17 +491,6 @@ export function TabBar() {
     // `realignActiveTab`), same as the wheel handler below.
     userScrolledRef.current = true
     el.scrollBy({ left: direction === 'left' ? -step : step, behavior: 'smooth' })
-  }
-
-  // Fork: the strip is `overflow-x-auto` with a hidden scrollbar, so a vertical
-  // wheel over it has to be translated into horizontal scroll by hand.
-  const handleTabWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    const el = scrollRef.current
-    if (!el || el.scrollWidth <= el.clientWidth) return
-    userScrolledRef.current = true
-    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
-    event.preventDefault()
-    el.scrollLeft += event.deltaY
   }
 
   const requestCloseTabs = useCallback((targetTabs: Tab[]) => {
@@ -729,7 +721,6 @@ export function TabBar() {
           handleMiddleMouseDown(event)
         }}
         onDragOver={(e) => e.preventDefault()}
-        onWheel={handleTabWheel}
       >
         {tabs.map((tab, index) => {
           const displayTitle = tab.type === 'settings'

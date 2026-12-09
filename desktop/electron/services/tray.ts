@@ -30,6 +30,7 @@ export function shouldInstallTray(platform = process.platform): boolean {
 const TRAY_BRAND_NAME = 'Code Council'
 
 export async function installTray({
+  app,
   desktopRoot,
   show,
   quit,
@@ -46,13 +47,14 @@ export async function installTray({
   const { Menu, Tray, nativeImage } = electronRuntime ?? await import('electron')
   const icon = nativeImage.createFromPath(resolveTrayIconPath(desktopRoot))
   const tray = new Tray(icon)
-  const defaultTooltip = app.name || 'Code Council'
+  const defaultTooltip = app?.name || TRAY_BRAND_NAME
   tray.setToolTip(defaultTooltip)
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show Code Council', click: show },
     ...(toggleUsageWidget ? [{ label: 'Toggle Usage Widget', click: toggleUsageWidget }] : []),
     { type: 'separator' },
-    { label: 'Quit Code Council', click: quit },  ]))
+    { label: `Quit ${TRAY_BRAND_NAME}`, click: quit },
+  ]))
   tray.on('click', show)
 
   return {

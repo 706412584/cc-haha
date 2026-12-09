@@ -70,7 +70,6 @@ export function pathToComposerAttachment(filePath: string): ComposerAttachment {
     name: getFileNameFromPath(filePath),
     path: filePath,
     mimeType: isImage ? getImageMimeTypeForPath(filePath) : undefined,
-    previewUrl: isImage ? getFilesystemPreviewUrl(filePath) : undefined,
   }
 }
 
