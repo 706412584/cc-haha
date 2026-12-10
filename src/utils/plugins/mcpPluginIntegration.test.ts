@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, mock } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { LoadedPlugin } from '../../types/plugin.js'
 
 let providers: Array<{
@@ -147,5 +150,65 @@ describe('media-gen MCP runtime environment', () => {
 
     expect(server).toBeDefined()
     expect(JSON.parse(server?.env?.MEDIA_GEN_PROVIDER_SECRETS_JSON ?? '')).toEqual({ valid: 'valid-secret' })
+  })
+})
+
+describe('media-gen MCP network environment', () => {
+  const withNetworkSettings = async (network: unknown, run: () => Promise<void>, extraEnv: Record<string, string> = {}) => {
+    const dir = await mkdtemp(join(tmpdir(), 'media-gen-net-'))
+    const keys = ['CLAUDE_CONFIG_DIR', 'CC_HAHA_SYSTEM_PROXY_URL', 'CC_HAHA_SYSTEM_PROXY_ERROR', ...Object.keys(extraEnv)]
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+    try {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ network }))
+      process.env.CLAUDE_CONFIG_DIR = dir
+      delete process.env.CC_HAHA_SYSTEM_PROXY_URL
+      delete process.env.CC_HAHA_SYSTEM_PROXY_ERROR
+      Object.assign(process.env, extraEnv)
+      await run()
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+  const mediaEnv = async () => (await getPluginMcpServers(mediaPlugin()))?.['plugin:media-gen:media-gen']?.env
+
+  it('injects the configured proxy with NODE_USE_ENV_PROXY and loopback NO_PROXY', async () => {
+    providers = [provider('valid')]
+    credentialResults.set('valid', 'valid-secret')
+    await withNetworkSettings({ proxy: { mode: 'manual', url: 'http://127.0.0.1:7887' } }, async () => {
+      const env = await mediaEnv()
+      expect(env?.HTTPS_PROXY).toBe('http://127.0.0.1:7887')
+      expect(env?.HTTP_PROXY).toBe('http://127.0.0.1:7887')
+      expect(env?.NODE_USE_ENV_PROXY).toBe('1')
+      expect(env?.NO_PROXY).toContain('127.0.0.1')
+      expect(env?.API_TIMEOUT_MS).toBeUndefined()
+      expect(JSON.parse(env?.MEDIA_GEN_PROVIDER_SECRETS_JSON ?? '')).toEqual({ valid: 'valid-secret' })
+    })
+  })
+
+  it('clears inherited proxy variables in direct mode without enabling env proxy', async () => {
+    providers = [provider('valid')]
+    credentialResults.set('valid', 'valid-secret')
+    await withNetworkSettings({ proxy: { mode: 'direct' } }, async () => {
+      const env = await mediaEnv()
+      expect(env?.HTTPS_PROXY).toBe('')
+      expect(env?.HTTP_PROXY).toBe('')
+      expect(env?.NODE_USE_ENV_PROXY).toBeUndefined()
+    })
+  })
+
+  it('starts the MCP server without proxy variables when the proxy bridge reports an error', async () => {
+    providers = [provider('valid')]
+    credentialResults.set('valid', 'valid-secret')
+    await withNetworkSettings({ proxy: { mode: 'system' } }, async () => {
+      const env = await mediaEnv()
+      expect(env).toBeDefined()
+      expect(env).not.toHaveProperty('HTTPS_PROXY')
+      expect(env).not.toHaveProperty('NODE_USE_ENV_PROXY')
+      expect(JSON.parse(env?.MEDIA_GEN_PROVIDER_SECRETS_JSON ?? '')).toEqual({ valid: 'valid-secret' })
+    }, { CC_HAHA_SYSTEM_PROXY_ERROR: 'system proxy bridge unavailable' })
   })
 })

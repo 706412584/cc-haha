@@ -510,8 +510,13 @@ function createImageDeadline(args) {
   }, async wait(ms) { await delay(Math.min(ms, this.remaining()), undefined, { signal: controller.signal }); this.remaining() } }
 }
 
+function redactSecret(text, secret) {
+  const value = String(text)
+  return secret ? value.replaceAll(secret, '[redacted]') : value
+}
+
 function publicImageError(error, provider) {
-  return String(error?.message || error).replaceAll(provider.apiKey, '[redacted]').slice(0, 2048)
+  return redactSecret(error?.message || error, provider.apiKey).slice(0, 2048)
 }
 
 function imageRejection(data, status, provider) {
@@ -519,7 +524,7 @@ function imageRejection(data, status, provider) {
   const message = publicImageError(pickError(data, `HTTP ${status}`), provider)
   let parameter = typeof error?.param === 'string' ? error.param : typeof error?.parameter === 'string' ? error.parameter : undefined
   if (!parameter) parameter = IMAGE_FIELDS.find(key => new RegExp(`(^|[^a-zA-Z0-9_])${key}([^a-zA-Z0-9_]|$)`).test(message))
-  if (parameter && (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(parameter) || parameter.includes(provider.apiKey))) parameter = undefined
+  if (parameter && (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(parameter) || Boolean(provider.apiKey && parameter.includes(provider.apiKey)))) parameter = undefined
   let supported = Array.isArray(error?.supported_values) ? error.supported_values.filter(value => typeof value === 'string' || typeof value === 'number').slice(0, 32)
     .map(value => typeof value === 'string' ? publicImageError(value, provider).slice(0, 256) : value) : []
   if (!supported.length && parameter === 'response_format') {
@@ -664,6 +669,19 @@ async function runImageRequest(providers, args, operation, scope) {
         const res = await fetchWithTimeout(url, { method: 'POST', headers, body: payload, signal: scope.signal, redirect: 'manual' }, scope.remaining())
         if (res.ok) context.acceptance = 'accepted'
         const data = await readJson(res)
+        const htmlPage = typeof data?.raw === 'string' && /^\s*<(?:!doctype|html|head|body)\b/i.test(data.raw)
+        if (htmlPage && (res.ok || [404, 405].includes(res.status))) {
+          // 网关把未知路由回退到网页：不是图片接口的受理响应，补 /v1 不会造成重复提交
+          context.acceptance = 'rejected'
+          if (!prefixed && !/\/v1(?:\/|$)/.test(provider.baseUrl)) {
+            prefixed = true
+            url = `${provider.baseUrl}/v1/images/${operation === 'edit' ? 'edits' : 'generations'}`
+            context.warnings.push(`HTTP ${res.status} 返回网页，自动补 /v1；建议更新 provider baseUrl`)
+            continue
+          }
+          safeFallback = true
+          throw new Error(`HTTP ${res.status} 返回了网页而不是图片接口响应，请检查 provider baseUrl`)
+        }
         if (data?.task_id !== undefined) context.acceptance = 'accepted'
         if (typeof data?.task_id === 'string' && data.task_id.trim() && data.task_id.length <= 256) context.task_id = data.task_id
         if (res.status === 202 || data?.task_id !== undefined) {
@@ -885,10 +903,15 @@ async function listModelsForProvider(provider) {
       headers: { Authorization: `Bearer ${provider.apiKey}` },
     }, timeoutMs)
     const data = await readJson(res)
-    if (!res.ok) throw Object.assign(new Error(publicImageError(pickError(data, `HTTP ${res.status}`), provider)), { status: res.status })
-    const ids = Array.isArray(data?.data)
-      ? data.data.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
-      : []
+    const nonJson = data?.raw !== undefined
+    if (!res.ok) throw Object.assign(new Error(publicImageError(pickError(data, `HTTP ${res.status}`), provider)), { status: res.status, retryWithV1: nonJson })
+    // 200 + 网页（baseUrl 缺 /v1 时网关常回退到前端页面）或缺 data[] 的响应不算成功
+    if (!Array.isArray(data?.data)) {
+      throw Object.assign(new Error(nonJson
+        ? `HTTP ${res.status} 返回了非 JSON 响应（疑似网页），请检查 baseUrl 是否缺少 /v1`
+        : `HTTP ${res.status} 响应缺少 data[] 模型列表`), { status: res.status, retryWithV1: true })
+    }
+    const ids = data.data.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
     return { success: true, models: ids }
   }
 
@@ -896,7 +919,7 @@ async function listModelsForProvider(provider) {
     return await tryFetchModels(`${baseUrl}/models`)
   } catch (err) {
     // Retry with /v1 prefix if missing
-    if ([403, 404].includes(err.status) && !/\/v1(?:\/|$)/.test(baseUrl)) {
+    if (([403, 404, 405].includes(err.status) || err.retryWithV1) && !/\/v1(?:\/|$)/.test(baseUrl)) {
       try {
         return await tryFetchModels(`${baseUrl}/v1/models`)
       } catch {

@@ -965,3 +965,71 @@ describe('media-gen MCP server', () => {
     })
   })
 })
+
+describe('base URL /v1 fallback regressions', () => {
+  const HTML = '<!doctype html><html><head><title>Gateway</title></head><body>app</body></html>'
+  const sendHtml = (res, status = 200) => { res.setHeader('content-type', 'text/html'); res.writeHead(status); res.end(HTML) }
+  const withoutV1 = env => {
+    const config = JSON.parse(env.MEDIA_GEN_PROVIDERS_JSON)
+    config.providers[0].baseUrl = config.providers[0].baseUrl.replace(/\/v1$/, '')
+    return { ...env, MEDIA_GEN_PROVIDERS_JSON: JSON.stringify(config) }
+  }
+
+  it('list_models retries /v1/models when /models answers 200 with an HTML page', async () => {
+    await withImageGateway((req, res) => {
+      if (req.url === '/v1/models') res.end(JSON.stringify({ data: [{ id: 'fixture-image' }] }))
+      else sendHtml(res)
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('list_models')], withoutV1(env))
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      assert.match(res.result.content[0].text, /fixture-image/)
+      assert.deepEqual(requests.map(r => r.url), ['/models', '/v1/models'])
+    })
+  })
+
+  it('list_models reports an HTML page as a failure instead of zero models', async () => {
+    await withImageGateway((_req, res) => sendHtml(res), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('list_models')], env)
+      assert.match(JSON.stringify(res), /非 JSON/)
+      assert.doesNotMatch(res.result.content[0].text, /\(0 models/)
+      assert.deepEqual(requests.map(r => r.url), ['/v1/models'])
+    })
+  })
+
+  it('generate_image adds /v1 once when the gateway answers with an HTML page', async () => {
+    await withImageGateway((req, res) => {
+      if (req.url === '/v1/images/generations') res.end(JSON.stringify({ data: [{ url: 'https://example.com/generated.png' }] }))
+      else sendHtml(res)
+    }, async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], withoutV1(env))
+      assert.equal(res.result.isError, false, JSON.stringify(res))
+      assert.deepEqual(requests.filter(r => r.method === 'POST').map(r => r.url), ['/images/generations', '/v1/images/generations'])
+      assert.match(JSON.stringify(res.result.structuredContent.warnings), /补 \/v1/)
+    })
+  })
+
+  it('generate_image does not add /v1 or resubmit after a 5xx HTML page', async () => {
+    await withImageGateway((_req, res) => sendHtml(res, 503), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], withoutV1(env))
+      assert.equal(res.result.isError, true)
+      assert.deepEqual(requests.filter(r => r.method === 'POST').map(r => r.url), ['/images/generations'])
+    })
+  })
+
+  it('generate_image reports an HTML page clearly when baseUrl already ends with /v1', async () => {
+    await withImageGateway((_req, res) => sendHtml(res, 404), async (env, requests) => {
+      const res = await callAndGetResult([INIT, tool('generate_image', { prompt: '原文' })], env)
+      assert.equal(res.result.isError, true)
+      assert.match(JSON.stringify(res), /返回了网页/)
+      assert.equal(requests.filter(r => r.method === 'POST').length, 1)
+    })
+  })
+
+  it('keeps error text intact when the provider API key is empty', async () => {
+    const source = await readFile(SERVER_PATH, 'utf8')
+    const pick = name => source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\r?\\n\\}`))[0]
+    const { publicImageError } = runInNewContext(`${pick('redactSecret')}\n${pick('publicImageError')}\n({ publicImageError })`)
+    assert.equal(publicImageError(new Error('HTTP 404 route not found'), { apiKey: '' }), 'HTTP 404 route not found')
+    assert.equal(publicImageError('bad key sk-123 rejected', { apiKey: 'sk-123' }), 'bad key [redacted] rejected')
+  })
+})
