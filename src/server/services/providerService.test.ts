@@ -334,3 +334,49 @@ describe('fetchUpstreamModels client identity', () => {
     expect(headers.get('x-app')).toBe('cli')
   })
 })
+
+describe('probe retry', () => {
+  const record = (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    calls.push({ url, init })
+  }
+
+  test('retries a step once after a fast 503', async () => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      record(input, init)
+      return calls.length === 1
+        ? Response.json({ error: { message: 'upstream busy' } }, { status: 503 })
+        : Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+    }) as typeof globalThis.fetch
+
+    const result = await new ProviderService().testProviderConfig(probe())
+
+    expect(result.connectivity.success).toBe(true)
+    // 503, the retry, then the proxy step.
+    expect(calls.length).toBe(3)
+  })
+
+  test('gives up after one retry on a dropped connection', async () => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      record(input, init)
+      throw new TypeError('fetch failed')
+    }) as typeof globalThis.fetch
+
+    const result = await new ProviderService().testProviderConfig(probe())
+
+    expect(result.connectivity).toMatchObject({ success: false, error: 'fetch failed' })
+    expect(calls.length).toBe(2)
+  })
+
+  test('does not retry a configuration error or an error inside a 200 stream', async () => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      record(input, init)
+      return Response.json({ error: { message: 'model not found' } }, { status: 400 })
+    }) as typeof globalThis.fetch
+
+    const result = await new ProviderService().testProviderConfig(probe())
+
+    expect(result.connectivity.success).toBe(false)
+    expect(calls.length).toBe(1)
+  })
+})

@@ -1114,7 +1114,7 @@ function ProviderTestResultLines({ result }: { result: ProviderTestResult }) {
 type ModelTestEntry = { modelId: string; slots: ModelSlot[]; result?: ProviderTestResult }
 
 /** At most this many models are probed at once, so a relay does not rate-limit the test itself. */
-const MODEL_TEST_CONCURRENCY = 2
+const MODEL_TEST_CONCURRENCY = 3
 
 /** Distinct non-empty slot models in `MODEL_SLOTS` order (main first); a shared model is probed once. */
 function collectSlotModels(models: ModelMapping): ModelTestEntry[] {

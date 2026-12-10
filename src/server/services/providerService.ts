@@ -1313,7 +1313,7 @@ export class ProviderService {
 
     // ── Step 1: Basic connectivity ───────────────────────────
     // Directly call the upstream API to verify URL, key, and model.
-    const step1 = await this.testConnectivity(routeBase, input.apiKey, modelId, format, authStrategy, networkSettings, input.requestCompatibility, upstreamHeaders)
+    const step1 = await retryTransientProbe(() => this.testConnectivity(routeBase, input.apiKey, modelId, format, authStrategy, networkSettings, input.requestCompatibility, upstreamHeaders))
 
     // If connectivity failed, no point running step 2
     if (!step1.success) {
@@ -1326,7 +1326,7 @@ export class ProviderService {
 
     // ── Step 2: Full proxy pipeline ──────────────────────────
     // Anthropic request → transform → upstream → transform back → validate
-    const step2 = await this.testProxyPipeline(
+    const step2 = await retryTransientProbe(() => this.testProxyPipeline(
       routeBase,
       input.apiKey,
       modelId,
@@ -1340,7 +1340,7 @@ export class ProviderService {
         resolvedApiFormat: format,
         supportsNestedToolResultMedia: input.supportsNestedToolResultMedia,
       }),
-    )
+    ))
 
     // Step 2 runs for two different reasons, and they are not interchangeable:
     // an OpenAI-format provider has its whole wire protocol rewritten, whereas an
@@ -1714,6 +1714,33 @@ export class ProviderService {
  * step of a test on its own.
  */
 const CONNECTIVITY_PROBE_TIMEOUT_MS = 25_000
+
+/**
+ * A probe step that fails fast on something a relay usually recovers from in a
+ * moment (a 429 / 502 / 503 / 504, or a dropped connection) gets one more try
+ * after a short pause. A timeout has already spent its 25s, any other 4xx is
+ * configuration, and an error inside a 200 stream ("no channel") is the relay's
+ * real answer: none of those are retried. Failures without an HTTP status are
+ * retried only when the message names a dropped connection, since a request
+ * that could not be built or a transform that failed carries no status either.
+ */
+const PROBE_RETRY_STATUSES = new Set([429, 502, 503, 504])
+const PROBE_RETRY_FAST_MS = 10_000
+const PROBE_RETRY_DELAY_MS = 1_000
+const PROBE_NETWORK_ERROR = /fetch failed|ECONNRESET|EPIPE|EAI_AGAIN|socket hang up|socket connection was closed|connection reset|other side closed|UND_ERR_SOCKET/i
+
+function isTransientProbeFailure(step: ProviderTestStepResult): boolean {
+  if (step.success || step.latencyMs >= PROBE_RETRY_FAST_MS) return false
+  if (step.httpStatus !== undefined) return PROBE_RETRY_STATUSES.has(step.httpStatus)
+  return PROBE_NETWORK_ERROR.test(step.error ?? '')
+}
+
+async function retryTransientProbe(run: () => Promise<ProviderTestStepResult>): Promise<ProviderTestStepResult> {
+  const first = await run()
+  if (!isTransientProbeFailure(first)) return first
+  await new Promise((resolve) => setTimeout(resolve, PROBE_RETRY_DELAY_MS))
+  return run()
+}
 
 /** The SSE dialect a probe reads. */
 type ProbeStreamKind = 'anthropic' | 'openai_chat' | 'openai_responses'
