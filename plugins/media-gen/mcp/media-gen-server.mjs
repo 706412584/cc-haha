@@ -19,7 +19,7 @@ import http from 'http'
 import https from 'https'
 import { Readable } from 'stream'
 import { setTimeout as delay } from 'timers/promises'
-import { mkdir, writeFile } from 'fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'fs/promises'
 import path from 'path'
 import { pathToFileURL } from 'url'
 
@@ -510,8 +510,13 @@ function createImageDeadline(args) {
   }, async wait(ms) { await delay(Math.min(ms, this.remaining()), undefined, { signal: controller.signal }); this.remaining() } }
 }
 
+function redactSecret(text, secret) {
+  const value = String(text)
+  return secret ? value.replaceAll(secret, '[redacted]') : value
+}
+
 function publicImageError(error, provider) {
-  return String(error?.message || error).replaceAll(provider.apiKey, '[redacted]').slice(0, 2048)
+  return redactSecret(error?.message || error, provider.apiKey).slice(0, 2048)
 }
 
 function imageRejection(data, status, provider) {
@@ -519,7 +524,7 @@ function imageRejection(data, status, provider) {
   const message = publicImageError(pickError(data, `HTTP ${status}`), provider)
   let parameter = typeof error?.param === 'string' ? error.param : typeof error?.parameter === 'string' ? error.parameter : undefined
   if (!parameter) parameter = IMAGE_FIELDS.find(key => new RegExp(`(^|[^a-zA-Z0-9_])${key}([^a-zA-Z0-9_]|$)`).test(message))
-  if (parameter && (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(parameter) || parameter.includes(provider.apiKey))) parameter = undefined
+  if (parameter && (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(parameter) || Boolean(provider.apiKey && parameter.includes(provider.apiKey)))) parameter = undefined
   let supported = Array.isArray(error?.supported_values) ? error.supported_values.filter(value => typeof value === 'string' || typeof value === 'number').slice(0, 32)
     .map(value => typeof value === 'string' ? publicImageError(value, provider).slice(0, 256) : value) : []
   if (!supported.length && parameter === 'response_format') {
@@ -554,6 +559,28 @@ function imageResults(results) {
     }
     throw new Error('图像响应缺少 b64_json 或 url')
   })
+}
+
+const LOCAL_REFERENCE_TYPES = {
+  '.png': { mime: 'image/png', matches: b => b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  '.jpg': { mime: 'image/jpeg', matches: b => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  '.jpeg': { mime: 'image/jpeg', matches: b => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  '.webp': { mime: 'image/webp', matches: b => b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' },
+}
+
+// 本地参考图：仅允许绝对路径下的 PNG/JPEG/WebP 普通文件，扩展名与文件头魔数必须一致，避免把任意本地文件发给 provider。
+async function localReferenceImage(imagePath) {
+  if (typeof imagePath !== 'string' || !imagePath || !path.isAbsolute(imagePath)) throw new Error('image_path 必须是绝对路径')
+  const type = LOCAL_REFERENCE_TYPES[path.extname(imagePath).toLowerCase()]
+  if (!type) throw new Error('image_path 仅支持 .png / .jpg / .jpeg / .webp')
+  let info
+  try { info = await stat(imagePath) } catch { throw new Error('image_path 文件不存在或不可读') }
+  if (!info.isFile()) throw new Error('image_path 不是普通文件')
+  if (info.size > MAX_IMAGE_BYTES) throw new Error('参考图超过 25 MB')
+  const bytes = await readFile(imagePath)
+  if (bytes.length > MAX_IMAGE_BYTES) throw new Error('参考图超过 25 MB')
+  if (!type.matches(bytes)) throw new Error('image_path 文件内容与扩展名不符，不是有效的图片')
+  return new Blob([bytes], { type: type.mime })
 }
 
 async function referenceImage(imageUrl, scope) {
@@ -611,7 +638,9 @@ async function pollImageTask(provider, context, scope) {
 
 async function runImageRequest(providers, args, operation, scope) {
   const errors = []
-  const imageBlob = operation === 'edit' ? await referenceImage(args.image_url, scope) : null
+  const imageBlob = operation !== 'edit' ? null
+    : args.image_path !== undefined ? await localReferenceImage(args.image_path)
+    : await referenceImage(args.image_url, scope)
   for (const provider of providers) {
     const policy = imagePolicy(provider, args, operation)
     const body = buildImageParameters(provider, args, operation, policy)
@@ -640,6 +669,19 @@ async function runImageRequest(providers, args, operation, scope) {
         const res = await fetchWithTimeout(url, { method: 'POST', headers, body: payload, signal: scope.signal, redirect: 'manual' }, scope.remaining())
         if (res.ok) context.acceptance = 'accepted'
         const data = await readJson(res)
+        const htmlPage = typeof data?.raw === 'string' && /^\s*<(?:!doctype|html|head|body)\b/i.test(data.raw)
+        if (htmlPage && (res.ok || [404, 405].includes(res.status))) {
+          // 网关把未知路由回退到网页：不是图片接口的受理响应，补 /v1 不会造成重复提交
+          context.acceptance = 'rejected'
+          if (!prefixed && !/\/v1(?:\/|$)/.test(provider.baseUrl)) {
+            prefixed = true
+            url = `${provider.baseUrl}/v1/images/${operation === 'edit' ? 'edits' : 'generations'}`
+            context.warnings.push(`HTTP ${res.status} 返回网页，自动补 /v1；建议更新 provider baseUrl`)
+            continue
+          }
+          safeFallback = true
+          throw new Error(`HTTP ${res.status} 返回了网页而不是图片接口响应，请检查 provider baseUrl`)
+        }
         if (data?.task_id !== undefined) context.acceptance = 'accepted'
         if (typeof data?.task_id === 'string' && data.task_id.trim() && data.task_id.length <= 256) context.task_id = data.task_id
         if (res.status === 202 || data?.task_id !== undefined) {
@@ -861,10 +903,15 @@ async function listModelsForProvider(provider) {
       headers: { Authorization: `Bearer ${provider.apiKey}` },
     }, timeoutMs)
     const data = await readJson(res)
-    if (!res.ok) throw Object.assign(new Error(publicImageError(pickError(data, `HTTP ${res.status}`), provider)), { status: res.status })
-    const ids = Array.isArray(data?.data)
-      ? data.data.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
-      : []
+    const nonJson = data?.raw !== undefined
+    if (!res.ok) throw Object.assign(new Error(publicImageError(pickError(data, `HTTP ${res.status}`), provider)), { status: res.status, retryWithV1: nonJson })
+    // 200 + 网页（baseUrl 缺 /v1 时网关常回退到前端页面）或缺 data[] 的响应不算成功
+    if (!Array.isArray(data?.data)) {
+      throw Object.assign(new Error(nonJson
+        ? `HTTP ${res.status} 返回了非 JSON 响应（疑似网页），请检查 baseUrl 是否缺少 /v1`
+        : `HTTP ${res.status} 响应缺少 data[] 模型列表`), { status: res.status, retryWithV1: true })
+    }
+    const ids = data.data.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
     return { success: true, models: ids }
   }
 
@@ -872,7 +919,7 @@ async function listModelsForProvider(provider) {
     return await tryFetchModels(`${baseUrl}/models`)
   } catch (err) {
     // Retry with /v1 prefix if missing
-    if ([403, 404].includes(err.status) && !/\/v1(?:\/|$)/.test(baseUrl)) {
+    if (([403, 404, 405].includes(err.status) || err.retryWithV1) && !/\/v1(?:\/|$)/.test(baseUrl)) {
       try {
         return await tryFetchModels(`${baseUrl}/v1/models`)
       } catch {
@@ -969,7 +1016,11 @@ const TOOLS = [
         },
         image_url: {
           type: 'string',
-          description: 'URL or data URL of the reference image to edit',
+          description: 'HTTPS URL or data URL of the reference image to edit. Provide exactly one of image_url or image_path.',
+        },
+        image_path: {
+          type: 'string',
+          description: 'Absolute local path of the reference image (.png/.jpg/.jpeg/.webp, <= 25 MB; file signature must match the extension). Provide exactly one of image_url or image_path.',
         },
         size: {
           type: 'string',
@@ -1001,7 +1052,7 @@ const TOOLS = [
           description: 'Override the selected provider model. Requires provider_index.',
         },
       },
-      required: ['prompt', 'image_url'],
+      required: ['prompt'],
     },
   },
   {
@@ -1186,7 +1237,12 @@ async function handleToolCall(name, args) {
     case 'edit_image': {
       if (typeof args.prompt !== 'string' || !args.prompt.trim()) return { content: [{ type: 'text', text: 'Error: prompt is required and must be a non-empty string.' }], isError: true }
       const operation = name === 'edit_image' ? 'edit' : 'generate'
-      if (operation === 'edit' && (typeof args.image_url !== 'string' || !args.image_url)) return { content: [{ type: 'text', text: 'Error: image_url is required.' }], isError: true }
+      if (operation === 'edit') {
+        const hasUrl = typeof args.image_url === 'string' && args.image_url !== ''
+        const hasPath = typeof args.image_path === 'string' && args.image_path !== ''
+        if (args.image_path !== undefined && !hasPath) return { content: [{ type: 'text', text: 'Error: image_path must be a non-empty absolute path.' }], isError: true }
+        if (hasUrl === hasPath) return { content: [{ type: 'text', text: 'Error: provide exactly one of image_url or image_path.' }], isError: true }
+      }
       validateImageArguments(args)
       const selection = selectProviders(providers, args, operation === 'edit' ? 'imageEditing' : 'imageGeneration')
       if (selection.error) return { content: [{ type: 'text', text: selection.error }], isError: true }

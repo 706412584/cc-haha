@@ -6,6 +6,10 @@ import {
   MEDIA_GEN_PLUGIN_ID,
 } from '../../server/services/mediaGenConfigService.js'
 import {
+  buildNetworkEnvironment,
+  loadNetworkSettings,
+} from '../../server/services/networkSettings.js'
+import {
   type McpServerConfig,
   McpServerConfigSchema,
   type ScopedMcpServerConfig,
@@ -459,6 +463,21 @@ function withoutLegacyMediaGenEnv(
   return configWithoutLegacyEnv as McpServerConfig
 }
 
+/**
+ * media-gen 用 Node 内置 fetch 访问图片网关；它不读 Windows 系统代理，且只有
+ * NODE_USE_ENV_PROXY=1 时才读 HTTP(S)_PROXY。按应用的网络设置注入代理变量
+ * （NO_PROXY 自带回环地址，direct 模式显式清空）。读取失败不阻止 MCP 启动。
+ */
+async function buildMediaGenNetworkEnv(): Promise<Record<string, string>> {
+  try {
+    const { API_TIMEOUT_MS: _, ...proxyEnv } = buildNetworkEnvironment(await loadNetworkSettings())
+    return proxyEnv.HTTPS_PROXY ? { ...proxyEnv, NODE_USE_ENV_PROXY: '1' } : proxyEnv
+  } catch (error) {
+    logForDebugging(`media-gen network env unavailable: ${errorMessage(error)}`)
+    return {}
+  }
+}
+
 async function buildMediaGenRuntimeEnv(
   plugin: LoadedPlugin,
   serverName: string,
@@ -491,6 +510,7 @@ async function buildMediaGenRuntimeEnv(
     }))).filter((entry): entry is readonly [string, string] => entry !== null),
   )
   return {
+    ...await buildMediaGenNetworkEnv(),
     MEDIA_GEN_PROVIDERS_JSON: JSON.stringify({
       schemaVersion: mediaConfig.schemaVersion,
       providers,

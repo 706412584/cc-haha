@@ -330,3 +330,61 @@ describe('PluginConfigModal dynamic contract', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
+
+describe('PluginConfigModal base URL edits keep same-origin credentials', () => {
+  const baseUrlInput = (section: HTMLElement, value: string) => within(section).getByDisplayValue(value)
+  const fetchButton = (section: HTMLElement) => within(section).getByRole('button', { name: /fetch models|获取模型|拉取模型/i })
+  const openOne = async (overrides: Partial<MediaGenProvider>) => {
+    mocks.getMediaGenConfig.mockResolvedValue({ schemaVersion: 3, providers: [provider('m', overrides)] })
+    renderModal()
+    await screen.findByText('Provider m')
+    const section = document.querySelector('section') as HTMLElement
+    expand(section)
+    return section
+  }
+  const savedDto = async () => {
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mocks.saveMediaGenConfig).toHaveBeenCalledOnce())
+    return mocks.saveMediaGenConfig.mock.calls[0]![0][0]
+  }
+
+  it('keeps the saved key when baseUrl changes within the same origin', async () => {
+    const section = await openOne({ baseUrl: 'https://m.example' })
+    fireEvent.change(baseUrlInput(section, 'https://m.example'), { target: { value: 'https://m.example/v1' } })
+    const dto = await savedDto()
+    expect(dto.baseUrl).toBe('https://m.example/v1')
+    expect(dto.apiKey).toEqual({ action: 'keep' })
+    expect(dto).not.toHaveProperty('credentialBase')
+  })
+
+  it('clears the key when baseUrl moves to another origin', async () => {
+    const section = await openOne({ baseUrl: 'https://m.example' })
+    fireEvent.change(baseUrlInput(section, 'https://m.example'), { target: { value: 'https://other.example/v1' } })
+    expect((await savedDto()).apiKey).toEqual({ action: 'clear' })
+  })
+
+  it('fetches models with keep after a same-origin edit', async () => {
+    const section = await openOne({ baseUrl: 'https://m.example' })
+    fireEvent.change(baseUrlInput(section, 'https://m.example'), { target: { value: 'https://m.example/v1' } })
+    fireEvent.click(fetchButton(section))
+    await waitFor(() => expect(mocks.fetchMediaGenModels).toHaveBeenCalledWith({ providerId: 'm', baseUrl: 'https://m.example/v1', apiFormat: 'openai_compatible', apiKey: { action: 'keep' } }))
+  })
+
+  it('restores keep when the URL returns to the saved origin, but not after an explicit clear', async () => {
+    const section = await openOne({ baseUrl: 'https://m.example' })
+    fireEvent.change(baseUrlInput(section, 'https://m.example'), { target: { value: 'https://other.example' } })
+    fireEvent.change(baseUrlInput(section, 'https://other.example'), { target: { value: 'https://m.example/v1' } })
+    fireEvent.click(within(section).getByRole('button', { name: /clear key|清除.*密钥/i }))
+    fireEvent.change(baseUrlInput(section, 'https://m.example/v1'), { target: { value: 'https://m.example/v2' } })
+    const dto = await savedDto()
+    expect(dto.baseUrl).toBe('https://m.example/v2')
+    expect(dto.apiKey).toEqual({ action: 'clear' })
+  })
+
+  it('keeps a same-origin round trip as keep before saving', async () => {
+    const section = await openOne({ baseUrl: 'https://m.example' })
+    fireEvent.change(baseUrlInput(section, 'https://m.example'), { target: { value: 'https://other.example' } })
+    fireEvent.change(baseUrlInput(section, 'https://other.example'), { target: { value: 'https://m.example/v1' } })
+    expect((await savedDto()).apiKey).toEqual({ action: 'keep' })
+  })
+})
