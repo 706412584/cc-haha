@@ -19,7 +19,7 @@ import http from 'http'
 import https from 'https'
 import { Readable } from 'stream'
 import { setTimeout as delay } from 'timers/promises'
-import { mkdir, writeFile } from 'fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'fs/promises'
 import path from 'path'
 import { pathToFileURL } from 'url'
 
@@ -556,6 +556,28 @@ function imageResults(results) {
   })
 }
 
+const LOCAL_REFERENCE_TYPES = {
+  '.png': { mime: 'image/png', matches: b => b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  '.jpg': { mime: 'image/jpeg', matches: b => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  '.jpeg': { mime: 'image/jpeg', matches: b => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  '.webp': { mime: 'image/webp', matches: b => b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' },
+}
+
+// 本地参考图：仅允许绝对路径下的 PNG/JPEG/WebP 普通文件，扩展名与文件头魔数必须一致，避免把任意本地文件发给 provider。
+async function localReferenceImage(imagePath) {
+  if (typeof imagePath !== 'string' || !imagePath || !path.isAbsolute(imagePath)) throw new Error('image_path 必须是绝对路径')
+  const type = LOCAL_REFERENCE_TYPES[path.extname(imagePath).toLowerCase()]
+  if (!type) throw new Error('image_path 仅支持 .png / .jpg / .jpeg / .webp')
+  let info
+  try { info = await stat(imagePath) } catch { throw new Error('image_path 文件不存在或不可读') }
+  if (!info.isFile()) throw new Error('image_path 不是普通文件')
+  if (info.size > MAX_IMAGE_BYTES) throw new Error('参考图超过 25 MB')
+  const bytes = await readFile(imagePath)
+  if (bytes.length > MAX_IMAGE_BYTES) throw new Error('参考图超过 25 MB')
+  if (!type.matches(bytes)) throw new Error('image_path 文件内容与扩展名不符，不是有效的图片')
+  return new Blob([bytes], { type: type.mime })
+}
+
 async function referenceImage(imageUrl, scope) {
   if (imageUrl.startsWith('data:')) {
     const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\r\n]+)$/i.exec(imageUrl)
@@ -611,7 +633,9 @@ async function pollImageTask(provider, context, scope) {
 
 async function runImageRequest(providers, args, operation, scope) {
   const errors = []
-  const imageBlob = operation === 'edit' ? await referenceImage(args.image_url, scope) : null
+  const imageBlob = operation !== 'edit' ? null
+    : args.image_path !== undefined ? await localReferenceImage(args.image_path)
+    : await referenceImage(args.image_url, scope)
   for (const provider of providers) {
     const policy = imagePolicy(provider, args, operation)
     const body = buildImageParameters(provider, args, operation, policy)
@@ -969,7 +993,11 @@ const TOOLS = [
         },
         image_url: {
           type: 'string',
-          description: 'URL or data URL of the reference image to edit',
+          description: 'HTTPS URL or data URL of the reference image to edit. Provide exactly one of image_url or image_path.',
+        },
+        image_path: {
+          type: 'string',
+          description: 'Absolute local path of the reference image (.png/.jpg/.jpeg/.webp, <= 25 MB; file signature must match the extension). Provide exactly one of image_url or image_path.',
         },
         size: {
           type: 'string',
@@ -1001,7 +1029,7 @@ const TOOLS = [
           description: 'Override the selected provider model. Requires provider_index.',
         },
       },
-      required: ['prompt', 'image_url'],
+      required: ['prompt'],
     },
   },
   {
@@ -1186,7 +1214,12 @@ async function handleToolCall(name, args) {
     case 'edit_image': {
       if (typeof args.prompt !== 'string' || !args.prompt.trim()) return { content: [{ type: 'text', text: 'Error: prompt is required and must be a non-empty string.' }], isError: true }
       const operation = name === 'edit_image' ? 'edit' : 'generate'
-      if (operation === 'edit' && (typeof args.image_url !== 'string' || !args.image_url)) return { content: [{ type: 'text', text: 'Error: image_url is required.' }], isError: true }
+      if (operation === 'edit') {
+        const hasUrl = typeof args.image_url === 'string' && args.image_url !== ''
+        const hasPath = typeof args.image_path === 'string' && args.image_path !== ''
+        if (args.image_path !== undefined && !hasPath) return { content: [{ type: 'text', text: 'Error: image_path must be a non-empty absolute path.' }], isError: true }
+        if (hasUrl === hasPath) return { content: [{ type: 'text', text: 'Error: provide exactly one of image_url or image_path.' }], isError: true }
+      }
       validateImageArguments(args)
       const selection = selectProviders(providers, args, operation === 'edit' ? 'imageEditing' : 'imageGeneration')
       if (selection.error) return { content: [{ type: 'text', text: selection.error }], isError: true }

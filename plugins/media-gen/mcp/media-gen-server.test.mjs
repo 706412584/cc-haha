@@ -8,7 +8,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -733,6 +733,69 @@ describe('media-gen MCP server', () => {
     it('rejects missing image_url', async () => {
       const res = await callAndGetResult([INIT, NOTIFY, tool('edit_image', { prompt: 'test' })], P1_ENV)
       assert.equal(res.result.isError, true)
+    })
+
+    describe('image_path', () => {
+      async function withTempFile(name, bytes, fn) {
+        const dir = await mkdtemp(join(tmpdir(), 'media-gen-ref-'))
+        const file = join(dir, name)
+        await writeFile(file, bytes)
+        try { return await fn(file) } finally { await rm(dir, { recursive: true, force: true }) }
+      }
+
+      it('submits a local PNG reference as multipart image', async () => {
+        await withImageGateway((_req, res) => res.end(JSON.stringify({ data: [{ b64_json: PNG }] })), async (env, requests) => {
+          await withTempFile('ref.png', Buffer.from(PNG, 'base64'), async file => {
+            const res = await callAndGetResult([INIT, tool('edit_image', { prompt: '原样编辑', image_path: file })], env)
+            assert.equal(res.result.isError, false, JSON.stringify(res))
+            assert.equal(requests.length, 1)
+            assert.equal(requests[0].url, '/v1/images/edits')
+            assert.match(requests[0].body, /name="image"; filename="reference\.png"/)
+          })
+        })
+      })
+
+      it('rejects providing both image_url and image_path without submitting', async () => {
+        await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+          await withTempFile('ref.png', Buffer.from(PNG, 'base64'), async file => {
+            const res = await callAndGetResult([INIT, tool('edit_image', { prompt: 'test', image_path: file, image_url: `data:image/png;base64,${PNG}` })], env)
+            assert.equal(res.result.isError, true)
+            assert.match(res.result.content[0].text, /exactly one of image_url or image_path/)
+            assert.equal(requests.length, 0)
+          })
+        })
+      })
+
+      it('rejects a relative image_path without submitting', async () => {
+        await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+          const res = await callAndGetResult([INIT, tool('edit_image', { prompt: 'test', image_path: 'ref.png' })], env)
+          assert.equal(res.result.isError, true)
+          assert.match(res.result.content[0].text, /绝对路径/)
+          assert.equal(requests.length, 0)
+        })
+      })
+
+      it('rejects a non-image extension without submitting', async () => {
+        await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+          await withTempFile('secrets.txt', Buffer.from('not an image'), async file => {
+            const res = await callAndGetResult([INIT, tool('edit_image', { prompt: 'test', image_path: file })], env)
+            assert.equal(res.result.isError, true)
+            assert.match(res.result.content[0].text, /仅支持/)
+            assert.equal(requests.length, 0)
+          })
+        })
+      })
+
+      it('rejects a file whose signature does not match its extension', async () => {
+        await withImageGateway((_req, res) => res.end('{}'), async (env, requests) => {
+          await withTempFile('fake.webp', Buffer.from(PNG, 'base64'), async file => {
+            const res = await callAndGetResult([INIT, tool('edit_image', { prompt: 'test', image_path: file })], env)
+            assert.equal(res.result.isError, true)
+            assert.match(res.result.content[0].text, /内容与扩展名不符/)
+            assert.equal(requests.length, 0)
+          })
+        })
+      })
     })
   })
 
