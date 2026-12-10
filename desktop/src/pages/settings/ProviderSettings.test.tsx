@@ -1108,6 +1108,30 @@ describe('OpenCode Go provider', () => {
     expect(await dialog.findByText('② Local protocol translation (20ms)')).toBeInTheDocument()
   })
 
+  it('tests every distinct slot model, not only the main one', async () => {
+    // Only the user knows which of the mapped models the relay actually serves.
+    const testConfig = vi.spyOn(useProviderStore.getState(), 'testConfig').mockImplementation(async (input) => (
+      input.modelId === 'm-fast'
+        ? { connectivity: { success: false, latencyMs: 5, error: 'no channel' } }
+        : { connectivity: { success: true, latencyMs: 7 } }
+    ))
+    render(<ProviderSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Custom API' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: /^Base URL/ }), { target: { value: 'https://relay.example.com' } })
+    fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-key' } })
+    for (const [label, value] of [[/Main Model/, 'm-main'], [/Haiku Model/, 'm-fast'], [/Sonnet Model/, 'm-main'], [/Opus Model/, 'm-main']] as const) {
+      fireEvent.change(dialog.getByLabelText(label, { selector: 'input' }), { target: { value } })
+    }
+    fireEvent.click(dialog.getByRole('button', { name: /Test Connection/ }))
+
+    expect(await dialog.findByText(/m-fast: ① Connectivity failed: no channel/)).toBeInTheDocument()
+    expect(dialog.getByText('① Connectivity (7ms)')).toBeInTheDocument()
+    // A model shared by several slots is probed once.
+    expect(testConfig.mock.calls.map(([input]) => input.modelId).sort()).toEqual(['m-fast', 'm-main'])
+  })
+
 })
 
 // The fork renders two compatibility badges on the provider card. They are fed

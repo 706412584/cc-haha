@@ -364,7 +364,7 @@ export function ProviderSettings({ browserMode = false }: { browserMode?: boolea
   const [pendingDeleteProvider, setPendingDeleteProvider] = useState<SavedProvider | null>(null)
   const [isDeletingProvider, setIsDeletingProvider] = useState(false)
   const [actionFailed, setActionFailed] = useState(false)
-  const [testResults, setTestResults] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({})
+  const [testResults, setTestResults] = useState<Record<string, { loading: boolean; entries: ModelTestEntry[] }>>({})
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { distance: 6 },
@@ -429,13 +429,25 @@ export function ProviderSettings({ browserMode = false }: { browserMode?: boolea
   }
 
   const handleTest = async (provider: SavedProvider) => {
-    setTestResults((r) => ({ ...r, [provider.id]: { loading: true } }))
-    try {
-      const result = await testProvider(provider.id)
-      setTestResults((r) => ({ ...r, [provider.id]: { loading: false, result } }))
-    } catch {
-      setTestResults((r) => ({ ...r, [provider.id]: { loading: false, result: { connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } } } }))
-    }
+    // Every distinct model the slots name, so a broken Haiku or Opus mapping
+    // shows up here instead of in the middle of a conversation.
+    const entries = collectSlotModels(provider.models)
+    setTestResults((r) => ({ ...r, [provider.id]: { loading: true, entries } }))
+    await runModelTests(
+      entries,
+      // The main model goes without an override: the server reads it from the record.
+      (entry) => entry.slots.includes('main') ? testProvider(provider.id) : testProvider(provider.id, { modelId: entry.modelId }),
+      (index, result) => setTestResults((r) => {
+        const current = r[provider.id]
+        if (!current) return r
+        return { ...r, [provider.id]: { ...current, entries: current.entries.map((entry, i) => (i === index ? { ...entry, result } : entry)) } }
+      }),
+      () => ({ connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } }),
+    )
+    setTestResults((r) => {
+      const current = r[provider.id]
+      return current ? { ...r, [provider.id]: { ...current, loading: false } } : r
+    })
   }
 
   const handleActivate = async (id: string) => {
@@ -634,8 +646,8 @@ export function ProviderSettings({ browserMode = false }: { browserMode?: boolea
             )}
           </>
         )}
-        result={test && !test.loading && test.result ? (
-          <ProviderTestResultLines result={test.result} />
+        result={test && test.entries.some((entry) => entry.result) ? (
+          <ProviderTestReport entries={test.entries} />
         ) : null}
         secondaryActions={!isActive ? (
           <>
@@ -1051,10 +1063,11 @@ function proxyStepLabel(
     : t('settings.providers.proxyFailed', error)
 }
 
-/** The two-step connection test result: direct connectivity, then the proxy pipeline. */
-function ProviderTestResultLines({ result }: { result: ProviderTestResult }) {
-  const t = useTranslation()
-  const lines = [
+type ProviderTestT = Parameters<typeof proxyStepLabel>[0]
+type ProviderTestLine = { key: string; success: boolean; text: string }
+
+function providerTestLines(t: ProviderTestT, result: ProviderTestResult): ProviderTestLine[] {
+  return [
     {
       key: 'connectivity',
       success: result.connectivity.success,
@@ -1070,6 +1083,12 @@ function ProviderTestResultLines({ result }: { result: ProviderTestResult }) {
         }]
       : []),
   ]
+}
+
+/** The two-step connection test result: direct connectivity, then the proxy pipeline. */
+function ProviderTestResultLines({ result }: { result: ProviderTestResult }) {
+  const t = useTranslation()
+  const lines = providerTestLines(t, result)
   return (
     <div className="flex min-w-0 flex-col gap-0.5 break-words text-xs">
       {lines.map((line) => {
@@ -1084,6 +1103,93 @@ function ProviderTestResultLines({ result }: { result: ProviderTestResult }) {
           >
             <Icon size={12} strokeWidth={1.75} aria-hidden="true" className="mt-[3px] shrink-0" />
             <span className="min-w-0">{line.text}</span>
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+/** One distinct model a test probes, with the slots that map to it. */
+type ModelTestEntry = { modelId: string; slots: ModelSlot[]; result?: ProviderTestResult }
+
+/** At most this many models are probed at once, so a relay does not rate-limit the test itself. */
+const MODEL_TEST_CONCURRENCY = 2
+
+/** Distinct non-empty slot models in `MODEL_SLOTS` order (main first); a shared model is probed once. */
+function collectSlotModels(models: ModelMapping): ModelTestEntry[] {
+  const bySlot = new Map<string, ModelSlot[]>()
+  for (const slot of MODEL_SLOTS) {
+    const modelId = (models[slot] ?? '').trim()
+    if (!modelId) continue
+    const slots = bySlot.get(modelId)
+    if (slots) slots.push(slot)
+    else bySlot.set(modelId, [slot])
+  }
+  return [...bySlot].map(([modelId, slots]) => ({ modelId, slots }))
+}
+
+/** Probe each entry, a few at a time, reporting each result as soon as it lands. */
+async function runModelTests(
+  entries: ModelTestEntry[],
+  run: (entry: ModelTestEntry) => Promise<ProviderTestResult>,
+  onResult: (index: number, result: ProviderTestResult) => void,
+  failed: () => ProviderTestResult,
+): Promise<void> {
+  let next = 0
+  const worker = async () => {
+    while (next < entries.length) {
+      const index = next++
+      let result: ProviderTestResult
+      try {
+        result = await run(entries[index]!)
+      } catch {
+        result = failed()
+      }
+      onResult(index, result)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(MODEL_TEST_CONCURRENCY, entries.length) }, worker))
+}
+
+/**
+ * A test over every slot model. With one model it reads exactly as the two-step
+ * result always did; with more, the main model keeps its two lines under a header
+ * and every other model gets one line naming its slots.
+ */
+function ProviderTestReport({ entries }: { entries: ModelTestEntry[] }) {
+  const t = useTranslation()
+  const [first, ...rest] = entries
+  if (!first) return null
+  if (rest.length === 0) return first.result ? <ProviderTestResultLines result={first.result} /> : null
+  const slotLabel = (entry: ModelTestEntry) => entry.slots.map((slot) => t(MODEL_SLOT_LABEL_KEYS[slot])).join(' / ')
+  const pending = t('settings.providers.modelTestPending')
+  return (
+    <div className="flex min-w-0 flex-col gap-1 break-words text-xs">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="font-medium">{t('settings.providers.modelTestHeader', { slots: slotLabel(first), model: first.modelId })}</span>
+        {first.result ? <ProviderTestResultLines result={first.result} /> : <span className="opacity-70">{pending}</span>}
+      </div>
+      {rest.map((entry) => {
+        const lines = entry.result ? providerTestLines(t, entry.result) : null
+        const text = t('settings.providers.modelTestLine', {
+          slots: slotLabel(entry),
+          model: entry.modelId,
+          result: lines ? lines.map((line) => line.text).join('  ') : pending,
+        })
+        if (!lines) return <span key={entry.modelId} className="opacity-70">{text}</span>
+        const success = lines.every((line) => line.success)
+        const Icon = success ? CircleCheck : CircleAlert
+        return (
+          <span
+            key={entry.modelId}
+            className={cx(
+              'inline-flex items-start gap-1',
+              success ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]',
+            )}
+          >
+            <Icon size={12} strokeWidth={1.75} aria-hidden="true" className="mt-[3px] shrink-0" />
+            <span className="min-w-0">{text}</span>
           </span>
         )
       })}
@@ -1723,7 +1829,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [credentialRequired, setCredentialRequired] = useState(false)
-  const [testResult, setTestResult] = useState<ProviderTestResult | null>(null)
+  const [testEntries, setTestEntries] = useState<ModelTestEntry[] | null>(null)
   const [isTesting, setIsTesting] = useState(false)
   const [fetchedModels, setFetchedModels] = useState<ProviderModelInfo[] | null>(null)
   const [modelsErrorCode, setModelsErrorCode] = useState<ProviderModelsErrorCode | null>(null)
@@ -1903,7 +2009,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setDisableExperimentalBetas(false)
     setSupportsNestedToolResultMedia(true)
     setShowContextSettings(false)
-    setTestResult(null)
+    setTestEntries(null)
   }
 
   const allowsAmbientCloudCredential =
@@ -2444,9 +2550,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     if (!baseUrl.trim() || !models.main.trim() || compatibilityInvalid) return
     const formCompatibility = apiFormat === 'anthropic' ? parseAnthropicBudgetForm(compatibility) : parseCompatibilityForm(compatibility)
     setIsTesting(true)
-    setTestResult(null)
+    setTestEntries(null)
     try {
-      let result: ProviderTestResult
       const savedConfigUnchanged = mode === 'edit' && provider && !apiKey.trim() &&
         baseUrl.trim() === provider.baseUrl.trim() &&
         apiFormat === provider.apiFormat &&
@@ -2454,27 +2559,31 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         supportsNestedToolResultMedia === (provider.supportsNestedToolResultMedia ?? true) &&
         customHeadersValue.trim() === (provider.customHeaders ?? '').trim() &&
         JSON.stringify(formCompatibility) === JSON.stringify(provider.requestCompatibility)
-      if (savedConfigUnchanged && provider) {
-        result = await useProviderStore.getState().testProvider(provider.id, {
-          modelId: models.main.trim(),
-        })
-      } else {
-        if (requiresApiKey && !apiKey.trim()) return
-        result = await testConfig({
-          baseUrl: baseUrl.trim(),
-          apiKey: apiKey.trim() || (allowsAmbientCloudCredential ? '' : selectedPreset.defaultEnv?.ANTHROPIC_AUTH_TOKEN || 'local'),
-          modelId: models.main.trim(),
-          authStrategy,
-          apiFormat,
-          supportsNestedToolResultMedia,
-          presetId: selectedPreset.id,
-          ...(customHeadersValue.trim() ? { customHeaders: customHeadersValue } : {}),
-          ...(formCompatibility ? { requestCompatibility: formCompatibility } : {}),
-        })
-      }
-      setTestResult(result)
-    } catch {
-      setTestResult({ connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } })
+      if (!(savedConfigUnchanged && provider) && requiresApiKey && !apiKey.trim()) return
+      const testModel = (modelId: string): Promise<ProviderTestResult> => savedConfigUnchanged && provider
+        ? useProviderStore.getState().testProvider(provider.id, { modelId })
+        : testConfig({
+            baseUrl: baseUrl.trim(),
+            apiKey: apiKey.trim() || (allowsAmbientCloudCredential ? '' : selectedPreset.defaultEnv?.ANTHROPIC_AUTH_TOKEN || 'local'),
+            modelId,
+            authStrategy,
+            apiFormat,
+            supportsNestedToolResultMedia,
+            presetId: selectedPreset.id,
+            ...(customHeadersValue.trim() ? { customHeaders: customHeadersValue } : {}),
+            ...(formCompatibility ? { requestCompatibility: formCompatibility } : {}),
+          })
+      // Every distinct model in the form's slots, not only the main one.
+      const entries = collectSlotModels(models)
+      setTestEntries(entries)
+      await runModelTests(
+        entries,
+        (entry) => testModel(entry.modelId),
+        (index, result) => setTestEntries((current) => (
+          current ? current.map((entry, i) => (i === index ? { ...entry, result } : entry)) : current
+        )),
+        () => ({ connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } }),
+      )
     } finally {
       setIsTesting(false)
     }
@@ -2941,9 +3050,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           <Button variant="secondary" size="base" className="shrink-0 whitespace-nowrap" onClick={handleTest} loading={isTesting} disabled={!baseUrl.trim() || !models.main.trim() || compatibilityInvalid}>
             {t('settings.providers.testConnection')}
           </Button>
-          {testResult && (
+          {testEntries && testEntries.some((entry) => entry.result) && (
             <div className="min-w-0 flex-1">
-              <ProviderTestResultLines result={testResult} />
+              <ProviderTestReport entries={testEntries} />
             </div>
           )}
         </div>}

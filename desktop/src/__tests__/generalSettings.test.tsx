@@ -3370,9 +3370,14 @@ describe('Settings > Providers tab', () => {
         apiFormat: 'anthropic',
       }))
     })
-    expect(providerStoreState.testConfig).not.toHaveBeenCalledWith(expect.objectContaining({
-      modelId: 'Qwen3Coder',
-    }))
+    // Every slot is probed with its request model. Qwen3Coder is the Fable slot's
+    // request model here (ANTHROPIC_DEFAULT_FABLE_MODEL); the *_MODEL_NAME display
+    // names must never stand in for the Haiku / Sonnet / Opus models.
+    await waitFor(() => {
+      const tested = (providerStoreState.testConfig as ReturnType<typeof vi.fn>).mock.calls
+        .map(([input]) => (input as { modelId: string }).modelId)
+      expect([...tested].sort()).toEqual(['Qwen3Coder', 'claude-haiku-4-5', 'claude-opus-4-8', 'claude-sonnet-4-6'])
+    })
     expect(providerStoreState.testConfig).not.toHaveBeenCalledWith(expect.objectContaining({
       modelId: 'deepseek-v4-pro',
     }))
