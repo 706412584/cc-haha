@@ -1,7 +1,7 @@
 ---
 name: 3d-unit-game
-description: WasiCore 3D 单位游戏开发指南。单位数据定义、属性系统、攻击技能、投射物/skillshot、自动索敌开火（有敌朝敌、无敌朝前）、弹药/资源消耗、目标过滤、状态栏、移动寻路、生命值、跨端通信、HUD。当开发 3D 单位对战/生存/射击/塔防游戏、做角色或敌人的攻击与开火、用投射物打击、实现自动瞄准或弹药消耗、使用 Unit 系统创建角色和敌人、或处理服务端-客户端同步时使用。
-when_to_use: 当开发 3D 单位对战/生存/射击/塔防游戏、做角色或敌人的攻击与开火、用投射物打击、实现自动瞄准或弹药消耗、使用 Unit 系统创建角色和敌人、或处理服务端-客户端同步时使用。
+description: WasiCore 3D unit game development guide. Covers unit data definitions, the attribute system, attack abilities, projectiles/skillshots, auto-targeting fire (aim at an enemy if present, otherwise fire forward), ammo/resource cost, target filters, status bars, movement and pathfinding, health, client-server communication, and HUD.
+when_to_use: When building 3D unit-based battle/survival/shooter/tower-defense games, implementing character or enemy attacks and firing, hitting targets with projectiles, implementing auto-aim or ammo consumption, creating characters and enemies with the Unit system, or handling server-client sync.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: data-editor
-description: SCE 数据编辑器 MCP 与 GameData 配置修改指南。覆盖 data_*、gamedata_*、ui_* 调用顺序，直接编辑 editor/data JSON、$id/$inherit/link 规则，以及保存与 DataGenerated 生成边界。
-when_to_use: 当需要通过 MCP 创建/修改/查询 GameData 配置、操作数据编辑器、或直接编辑 editor/data JSON 文件时使用。
+description: Guide to the SCE Data Editor MCP and GameData configuration changes. Covers the call order of data_*, gamedata_* and ui_* tools, direct editing of editor/data JSON, $id/$inherit/link rules, and the boundary between saving and DataGenerated output.
+when_to_use: When creating, modifying, or querying GameData configuration via MCP, operating the Data Editor, or directly editing editor/data JSON files.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

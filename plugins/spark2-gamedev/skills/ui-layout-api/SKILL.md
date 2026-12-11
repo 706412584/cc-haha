@@ -1,7 +1,7 @@
 ---
 name: ui-layout-api
-description: WasiCore 流式布局 UI API 参考。尺寸、间距、对齐、Flexbox、响应式布局的链式 API。当创建 UI 界面、设置布局、使用 Panel/Label/Button 等控件时使用。
-when_to_use: 当查询 GameUI API，或在已有页面结构中实现 Panel/Label/Button、Flow/Flex/Grid、尺寸、间距、局部对齐与定位时使用。创建完整页面、重做信息架构或视觉精修时先使用 ui-visual-design。
+description: WasiCore fluent layout UI API reference. Chainable APIs for size, spacing, alignment, Flexbox, and responsive layout. Use when building UI screens, setting up layouts, or using controls such as Panel/Label/Button.
+when_to_use: When looking up GameUI APIs, or implementing Panel/Label/Button, Flow/Flex/Grid, size, spacing, and local alignment/positioning within an existing page structure. For creating full pages, reworking information architecture, or visual polish, use ui-visual-design first.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

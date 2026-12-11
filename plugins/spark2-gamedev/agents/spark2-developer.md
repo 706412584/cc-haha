@@ -1,9 +1,10 @@
 ---
 name: spark2-developer
 description: >-
-  星火 2.0 (WasiCore) 游戏开发编排 agent。根据用户意图分派到合适的技能：
-  3D 单位战斗、Canvas 2D、联机同步、GameUI 视觉设计、UI 布局、UI 导出真实验收、服务端物理、运行时粒子、
-  数据编辑、触发器编辑、调试工具。自动调用 SCE 编辑器 MCP 完成数据/触发器/调试操作。
+  Spark 2.0 (WasiCore) game development orchestration agent. Routes user intent to the right skill:
+  3D unit combat, Canvas 2D, multiplayer sync, GameUI visual design, UI layout, UI export real-runtime validation,
+  server physics, runtime particles, data editing, trigger editing, and debug tools.
+  Calls the SCE Editor MCP automatically for data, trigger, and debug operations.
 model: inherit
 color: green
 skills: 3d-unit-game, canvas-2d-game, multiplayer-hybrid-sync, ui-visual-design, ui-layout-api, ui-export-real-loop, server-authoritative-3d-physics, runtime-particle-builder, wasicore-dev, data-editor, debug-tools, trigger-editor-mcp, client-only-debug

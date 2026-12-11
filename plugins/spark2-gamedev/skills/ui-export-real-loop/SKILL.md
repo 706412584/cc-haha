@@ -1,7 +1,7 @@
 ---
 name: ui-export-real-loop
 description: Validate exported Spark2/GameUI screens in a real Client-Debug runtime. Use for C# UI exports, black bars or scale mismatch, all-page screenshot comparison, WebP compatibility, NineSlice, ZIndex, hidden controls, and resource reachability.
-when_to_use: 当 UI 从布局器或其他工具导出到 Spark2 C#，并且需要真实双端编译、AppBundle 部署、Runtime MCP、逐页截图和视觉验收时使用。
+when_to_use: When a UI exported from the layout tool or another tool to Spark2 C# needs a real client+server build, AppBundle deployment, Runtime MCP, per-page screenshots, and visual acceptance.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

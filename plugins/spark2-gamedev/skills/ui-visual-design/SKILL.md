@@ -1,7 +1,7 @@
 ---
 name: ui-visual-design
-description: Spark2/GameUI 游戏界面的视觉设计、信息架构与截图驱动精修指南。直接面向 C# GameUI 实现，不以布局器导出为必经路径。
-when_to_use: 当用户要求创建、新建、搭建、设计、美化、重做、精修、统一或审计完整的 Spark2/GameUI 页面、HUD、菜单或页面流程，或反馈界面不好看、层级混乱、卡片过重、字号太小、信息太密、主次不清时使用。纯 API 查询和已有结构中的局部对齐/定位问题只使用 ui-layout-api。
+description: Guide to visual design, information architecture, and screenshot-driven polish for Spark2/GameUI game screens. Targets C# GameUI implementation directly; layout-tool export is not a required path.
+when_to_use: When the user asks to create, build, design, beautify, rework, polish, unify, or audit a full Spark2/GameUI page, HUD, menu, or page flow, or reports that the UI looks bad, has a messy hierarchy, heavy cards, tiny fonts, overly dense information, or unclear priority. For pure API lookups and local alignment/positioning within an existing structure, use ui-layout-api only.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

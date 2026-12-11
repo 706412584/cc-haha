@@ -1,7 +1,7 @@
 ---
 name: debug-tools
 description: Use SCE Editor MCP debug tools to start and stop normal editor debugging, start debug without compiling after manually building and deploying GameEntry.dll, run full resource statistics plus Humanoid animation bake before debug, and inspect the launched client through runtime_call_tool.
-when_to_use: 当需要启动/停止 SCE 编辑器调试、执行资源统计、或通过 runtime_call_tool 检查运行时状态时使用。
+when_to_use: When starting or stopping SCE Editor debugging, running resource statistics, or inspecting runtime state through runtime_call_tool.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

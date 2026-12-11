@@ -1,7 +1,7 @@
 ---
 name: server-authoritative-3d-physics
-description: 服务端权威 3D 物理与 GameGraph 发布图开发指南。当实现非 Unit 的同步 3D 物理物件、服务端模拟刚体、按玩家发布 SceneGraph、或排查客户端是否收到 replicated transform 时使用。
-when_to_use: 当实现非 Unit 的同步 3D 物理物件、服务端模拟刚体、按玩家发布 SceneGraph、或排查客户端是否收到 replicated transform 时使用。
+description: Guide to server-authoritative 3D physics and GameGraph published graphs. Use when implementing synced non-Unit 3D physics objects, simulating rigid bodies on the server, publishing a SceneGraph per player, or checking whether clients receive the replicated transform.
+when_to_use: When implementing synced non-Unit 3D physics objects, simulating rigid bodies on the server, publishing a SceneGraph per player, or checking whether clients receive the replicated transform.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: trigger-editor-mcp
 description: SCE trigger MCP (trigger_*). Write temp JSON (tool+arguments), run ai/tools/Invoke-SceMcp.ps1 once per call, delete temp file; Host from docs/.editor-root; mapReady on GET /health.
-when_to_use: 当需要通过 MCP 创建、修改、查询或验证 SCE 触发器与 Validator 模块时使用。
+when_to_use: When creating, modifying, querying, or validating SCE triggers and Validator modules via MCP.
 allowed-tools: Bash, Read, Glob, Grep, Edit, Write
 ---
 
