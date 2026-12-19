@@ -21,10 +21,8 @@ type ProgressCallback = (
 /**
  * Single source of truth for a shell command's output.
  *
- * For bash commands (file mode): both stdout and stderr go directly to
- * a file via stdio fds — neither enters JS. Progress is extracted by
- * polling the file tail. getStderr() returns '' since stderr is
- * interleaved in the output file.
+ * 文件模式：父进程把 stdout、stderr 合并写入同一份限额日志，
+ * 轮询文件尾部获取进度，getStderr() 返回空字符串。
  *
  * For hooks (pipe mode): data flows through writeStdout()/writeStderr()
  * and is buffered in memory, spilling to disk if it exceeds the limit.
@@ -32,7 +30,7 @@ type ProgressCallback = (
 export class TaskOutput {
   readonly taskId: string
   readonly path: string
-  /** True when stdout goes to a file fd (bypassing JS). False for pipe mode (hooks). */
+  /** Shell 合并写日志；Hook 保留独立的内存缓冲。 */
   readonly stdoutToFile: boolean
   #stdoutBuffer = ''
   #stderrBuffer = ''
@@ -163,6 +161,16 @@ export class TaskOutput {
     }
   }
 
+  // 两条管道共用一个写入队列和字节预算，转后台时不重置。
+  startFileCapture(maxBytes: number): DiskTaskOutput {
+    this.#disk = new DiskTaskOutput(this.taskId, maxBytes)
+    return this.#disk
+  }
+
+  get outputCapped(): boolean {
+    return this.#disk?.capped ?? false
+  }
+
   /** Write stdout data (pipe mode only — used by hooks). */
   writeStdout(data: string): void {
     this.#writeBuffered(data, false)
@@ -288,7 +296,8 @@ export class TaskOutput {
       const recent = this.#recentLines.getRecent(5)
       const tail = safeJoinLines(recent, '\n')
       const sizeKB = Math.round(this.#totalBytes / 1024)
-      const notice = `\nOutput truncated (${sizeKB}KB total). Full output saved to: ${this.path}`
+      const saved = this.#disk.capped ? 'Partial output' : 'Full output'
+      const notice = `\nOutput truncated (${sizeKB}KB total). ${saved} saved to: ${this.path}`
       return tail ? tail + notice : notice.trimStart()
     }
     return this.#stdoutBuffer
@@ -383,7 +392,8 @@ export class TaskOutput {
     this.#stderrBuffer = ''
     this.#recentLines.clear()
     this.#onProgress = null
-    this.#disk?.cancel()
+    // kill 后可能立即 clear，已接收的日志仍要在结算前写完。
+    if (!this.stdoutToFile) this.#disk?.cancel()
     TaskOutput.stopPolling(this.taskId)
     TaskOutput.#registry.delete(this.taskId)
   }

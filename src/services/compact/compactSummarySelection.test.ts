@@ -15,6 +15,7 @@ let sandbox: string
 let server: ReturnType<typeof Bun.serve>
 let input: string | string[]
 let requests: number
+let responseStatuses: Array<number | undefined>
 let responseId: (request: number) => string
 let includeRequestId: boolean
 let cacheSharing: boolean
@@ -65,6 +66,15 @@ beforeAll(async () => {
   }, originalEnvironment))
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
     requests++
+    if (responseStatuses[requests - 1] === 400) {
+      return Response.json({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: 'Upstream returned HTTP 400: {"error":{"code":"session_turn_limit_exceeded","message":"当前会话模型已回复 100 轮，达到上限。Codex 请输入 /compact 压缩上下文后继续。","type":"invalid_request_error"}}',
+        },
+      }, { status: 400 })
+    }
     const body = Array.isArray(input) ? input[Math.min(requests - 1, input.length - 1)]! : input
     const bytes = new TextEncoder().encode(event('response.created', {
       response: { id: responseId(requests), model: 'fixture-model' },
@@ -110,6 +120,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   requests = 0
+  responseStatuses = []
   input = summary
   responseId = request => `fixture_response_${request}`
   includeRequestId = true
@@ -338,6 +349,41 @@ test('a compaction for a stated overflow trims to that limit before its first su
   expect(sent).toHaveLength(1)
   expect(sent[0]).toBeGreaterThan(0)
   expect(sent[0]).toBeLessThan(source.length / 2)
+})
+
+test('a compact request refused by the relay turn cap shortens history and retries', async () => {
+  // /compact itself sends the conversation to the same relay; past ~100
+  // assistant turns the summarize request is refused for the same reason as
+  // the main turn. The retry must drop old API rounds so compaction can shrink
+  // the persisted transcript instead of failing with session_turn_limit_exceeded.
+  responseStatuses = [400]
+  const previousRetries = process.env.CLAUDE_CODE_MAX_RETRIES
+  process.env.CLAUDE_CODE_MAX_RETRIES = '2'
+  try {
+    const source: Message[] = [messages.createUserMessage({ content: 'start' })]
+    for (let i = 0; i < 101; i++) {
+      source.push(
+        messages.createAssistantMessage({ content: [{ type: 'tool_use', id: `read-${i}`, name: 'Read', input: {} }] }),
+        messages.createUserMessage({ content: [{ type: 'tool_result', tool_use_id: `read-${i}`, content: 'ok' }] }),
+      )
+    }
+    const sent: number[] = []
+    forkSpy.mockImplementation(params => {
+      sent.push(params.cacheSafeParams.forkContextMessages.length)
+      return actualRunForkedAgent(params)
+    })
+    const result = await compact.compactConversation(source, context, {
+      systemPrompt: [] as never, userContext: {}, systemContext: {}, toolUseContext: context,
+      forkContextMessages: source,
+    }, true, undefined, true)
+    expect(result.boundaryMarker.subtype).toBe('compact_boundary')
+    expect(requests).toBe(2)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toBeLessThan(sent[0])
+  } finally {
+    if (previousRetries === undefined) delete process.env.CLAUDE_CODE_MAX_RETRIES
+    else process.env.CLAUDE_CODE_MAX_RETRIES = previousRetries
+  }
 })
 
 test('recovering same-response terminal metadata does not mutate source messages', async () => {

@@ -1902,6 +1902,46 @@ describe('SessionService', () => {
     expect(messages[1]).not.toHaveProperty('isApiErrorMessage')
   })
 
+  it('hides a turn-limit API error from history after automatic compaction succeeds', async () => {
+    const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    await writeSessionFile('-tmp-project', sessionId, [
+      makeSnapshotEntry(),
+      {
+        ...makeAssistantEntry('API Error: 400 Upstream returned HTTP 400: {"error":{"code":"session_turn_limit_exceeded","message":"当前会话模型已回复 100 轮，达到上限。"}}'),
+        isApiErrorMessage: true,
+      },
+      {
+        type: 'user', isMeta: false,
+        message: { role: 'user', content: '<command-name>/compact</command-name>' },
+        uuid: crypto.randomUUID(), timestamp: '2026-01-01T00:02:30.000Z',
+      },
+      {
+        type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted',
+        compactMetadata: { trigger: 'auto', preTokens: 200000 },
+        uuid: crypto.randomUUID(), timestamp: '2026-01-01T00:03:00.000Z',
+      },
+    ])
+    const messages = await service.getSessionMessages(sessionId)
+    expect(messages.some(message => message.type === 'assistant' && message.isApiErrorMessage === true)).toBe(false)
+  })
+
+  it('keeps a turn-limit API error in history when compaction fails', async () => {
+    const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    await writeSessionFile('-tmp-project', sessionId, [
+      makeSnapshotEntry(),
+      {
+        ...makeAssistantEntry('API Error: 400 Upstream returned HTTP 400: {"error":{"code":"session_turn_limit_exceeded","message":"当前会话模型已回复 100 轮，达到上限。"}}'),
+        isApiErrorMessage: true,
+      },
+      {
+        type: 'system', subtype: 'local_command', content: '<local-command-stderr>Error: Error during compaction: Error: API Error: 400 Upstream returned HTTP 400: session_turn_limit_exceeded</local-command-stderr>',
+        uuid: crypto.randomUUID(), timestamp: '2026-01-01T00:03:00.000Z',
+      },
+    ])
+    const messages = await service.getSessionMessages(sessionId)
+    expect(messages.some(message => message.type === 'assistant' && message.isApiErrorMessage === true)).toBe(true)
+  })
+
   it('preserves structured toolUseResult metadata for AskUserQuestion answers', async () => {
     const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
     await writeSessionFile('-tmp-project', sessionId, [

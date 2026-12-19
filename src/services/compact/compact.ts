@@ -252,14 +252,38 @@ export type CompactRequestCounts = {
   limitTokens: number
 }
 
+const RELAY_TURN_LIMIT_PATTERN = /(?:已满|超过|已回复)\s*(\d+)\s*轮|(?:reached|more than)\s+(\d+)\s+(?:model\s+)?turns?/i
+
+function messageErrorText(message: AssistantMessage): string {
+  return `${getAssistantMessageText(message) ?? ''}\n${message.errorDetails ?? ''}`
+}
+
+function isRelayTurnLimitMessage(message: AssistantMessage): boolean {
+  return (
+    message.isApiErrorMessage === true &&
+    messageErrorText(message).includes('session_turn_limit_exceeded')
+  )
+}
+
+function parseRelayTurnLimit(message: AssistantMessage): number | undefined {
+  if (!isRelayTurnLimitMessage(message)) return undefined
+  const match = RELAY_TURN_LIMIT_PATTERN.exec(messageErrorText(message))
+  const parsed = match ? Number.parseInt(match[1] ?? match[2] ?? '', 10) : NaN
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
 /**
- * The provider refused the summary request for its size: a context overflow,
- * or a relay's 413 (the summary request carries no media, so its text is what
- * is too large). Both are fixed by trimming the oldest rounds.
+ * The provider refused the summary request for its size or a relay refused
+ * the conversation's model-turn count: a context overflow, a relay's 413
+ * (the summary request carries no media, so its text is what is too large),
+ * or `session_turn_limit_exceeded`. All are fixed by trimming the oldest
+ * rounds before summarizing — the compact request itself must get under the
+ * relay's turn cap, otherwise /compact can never shrink the persisted history.
  */
 function isCompactRequestTooLarge(message: AssistantMessage): boolean {
   return (
     isPromptTooLongMessage(message) ||
+    isRelayTurnLimitMessage(message) ||
     (message.isApiErrorMessage === true &&
       message.businessErrorCode === BUSINESS_ERROR_CODES.REQUEST_TOO_LARGE)
   )
@@ -330,36 +354,51 @@ export function truncateHeadForPTLRetry(
   const groups = groupMessagesByApiRound(input)
   if (groups.length < 2) return null
 
-  const stated = isPromptTooLongMessage(ptlResponse)
-    ? parsePromptTooLongTokenCounts(ptlResponse.errorDetails ?? '')
-    : { actualTokens: undefined, limitTokens: undefined }
-  const statesBoth =
-    stated.actualTokens !== undefined && stated.limitTokens !== undefined
-  const actualTokens = stated.actualTokens ?? inferredCounts?.actualTokens
-  const limitTokens = stated.limitTokens ?? inferredCounts?.limitTokens
-  const fallbackDropCount = Math.max(1, Math.floor(groups.length * 0.2))
+  const turnLimit = parseRelayTurnLimit(ptlResponse)
   let dropCount: number
-  if (
-    actualTokens !== undefined &&
-    limitTokens !== undefined &&
-    actualTokens > limitTokens
-  ) {
-    // Reserve room for the summary prompt, fixed request overhead and rounding
-    // at API-round boundaries. Subtracting an actual token gap directly from
-    // chars/4 estimates can leave oversized DeepSeek histories over limit
-    // even after retries (3.76M requested tokens for a 1.05M window in #1373).
-    const estimatedTokens = roughTokenCountEstimationForMessages(input)
-    const tokensToDrop = estimatedTokens * (1 - (limitTokens * 0.9) / actualTokens)
-    let acc = 0
+  if (turnLimit !== undefined) {
+    // Leave a little headroom under the relay's cap so counting differences do
+    // not trip it again, and keep the newest rounds intact for the summary.
+    const targetTurns = Math.max(1, Math.min(turnLimit - 1, Math.floor(turnLimit * 0.9)))
+    let remainingTurns = groups.filter(group => group.some(msg => msg.type === 'assistant')).length
     dropCount = 0
-    for (const g of groups) {
-      acc += roughTokenCountEstimationForMessages(g)
+    while (remainingTurns > targetTurns && dropCount < groups.length - 1) {
+      const group = groups[dropCount]!
+      if (group.some(msg => msg.type === 'assistant')) remainingTurns--
       dropCount++
-      if (acc >= tokensToDrop) break
     }
-    if (!statesBoth) dropCount = Math.max(dropCount, fallbackDropCount)
+    if (dropCount === 0) dropCount = Math.max(1, Math.floor(groups.length * 0.2))
   } else {
-    dropCount = fallbackDropCount
+    const stated = isPromptTooLongMessage(ptlResponse)
+      ? parsePromptTooLongTokenCounts(ptlResponse.errorDetails ?? '')
+      : { actualTokens: undefined, limitTokens: undefined }
+    const statesBoth =
+      stated.actualTokens !== undefined && stated.limitTokens !== undefined
+    const actualTokens = stated.actualTokens ?? inferredCounts?.actualTokens
+    const limitTokens = stated.limitTokens ?? inferredCounts?.limitTokens
+    const fallbackDropCount = Math.max(1, Math.floor(groups.length * 0.2))
+    if (
+      actualTokens !== undefined &&
+      limitTokens !== undefined &&
+      actualTokens > limitTokens
+    ) {
+      // Reserve room for the summary prompt, fixed request overhead and rounding
+      // at API-round boundaries. Subtracting an actual token gap directly from
+      // chars/4 estimates can leave oversized DeepSeek histories over limit
+      // even after retries (3.76M requested tokens for a 1.05M window in #1373).
+      const estimatedTokens = roughTokenCountEstimationForMessages(input)
+      const tokensToDrop = estimatedTokens * (1 - (limitTokens * 0.9) / actualTokens)
+      let acc = 0
+      dropCount = 0
+      for (const g of groups) {
+        acc += roughTokenCountEstimationForMessages(g)
+        dropCount++
+        if (acc >= tokensToDrop) break
+      }
+      if (!statesBoth) dropCount = Math.max(dropCount, fallbackDropCount)
+    } else {
+      dropCount = fallbackDropCount
+    }
   }
 
   // Keep at least one group so there's something to summarize.

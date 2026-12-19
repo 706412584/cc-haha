@@ -214,7 +214,6 @@ function buildSavedProvider(input: ImportProviderInput): SavedProvider {
     ...(input.proxy !== undefined && { proxy: input.proxy }),
     ...(input.notes !== undefined && { notes: input.notes }),
     ...(input.customHeaders?.trim() ? { customHeaders: input.customHeaders.trim() } : {}),
-    ...(input.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
     ...(input.autoCompactOnTurnLimit !== undefined && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
     ...(input.usageScript !== undefined && { usageScript: input.usageScript }),
   }
@@ -587,8 +586,6 @@ export class ProviderService {
         ...(input.customHeaders !== undefined && input.customHeaders !== null && input.customHeaders.trim()
           ? { customHeaders: input.customHeaders.trim() }
           : {}),
-        ...(input.turnLimitTrimBytes !== undefined && input.turnLimitTrimBytes !== null
-          && { turnLimitTrimBytes: input.turnLimitTrimBytes }),
         ...(input.autoCompactOnTurnLimit !== undefined && input.autoCompactOnTurnLimit !== null
           && { autoCompactOnTurnLimit: input.autoCompactOnTurnLimit }),
       }
@@ -597,9 +594,6 @@ export class ProviderService {
       }
       if (input.customHeaders === null) {
         delete updated.customHeaders
-      }
-      if (input.turnLimitTrimBytes === null) {
-        delete updated.turnLimitTrimBytes
       }
       if (input.autoCompactOnTurnLimit === null) {
         delete updated.autoCompactOnTurnLimit
@@ -1179,8 +1173,6 @@ export class ProviderService {
     customHeaders?: string
     requestCompatibility?: RequestCompatibility
     proxy?: ProviderProxyConfig
-    /** See SavedProviderSchema.turnLimitTrimBytes. */
-    turnLimitTrimBytes?: number
   } | null> {
     const toProxyConfig = (provider: SavedProvider) => {
       const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
@@ -1197,7 +1189,6 @@ export class ProviderService {
         ...(provider.customHeaders !== undefined && { customHeaders: provider.customHeaders }),
         ...(provider.requestCompatibility !== undefined && { requestCompatibility: provider.requestCompatibility }),
         ...(provider.proxy !== undefined && { proxy: provider.proxy }),
-        ...(provider.turnLimitTrimBytes !== undefined && { turnLimitTrimBytes: provider.turnLimitTrimBytes }),
       }
     }
     if (providerId) {

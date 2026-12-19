@@ -71,7 +71,7 @@ import { getTokenUsage, isUsableContextUsage } from '../../utils/tokens.js'
 import { ProviderService } from './providerService.js'
 import { OPENAI_OFFICIAL_PROVIDER_ID, isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
 import { GROK_OFFICIAL_PROVIDER_ID, isGrokOfficialProviderId } from './grokOfficialProvider.js'
-import { shouldHideCommandMetadataContent } from '../../utils/commandMetadata.js'
+import { getCommandMetadataDisplayText, shouldHideCommandMetadataContent } from '../../utils/commandMetadata.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
 import { findExplicitProjectRoot, readProjectIdentity } from './projectIdentity.js'
@@ -8179,10 +8179,70 @@ export class SessionService {
   // Private helpers
   // --------------------------------------------------------------------------
 
+  private turnLimitErrorEntryText(entry: RawEntry): string {
+    const content = entry.message?.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content.flatMap(block => {
+      if (!block || typeof block !== 'object') return []
+      const record = block as { type?: unknown; text?: unknown }
+      return record.type === 'text' && typeof record.text === 'string' ? [record.text] : []
+    }).join('\n')
+  }
+
+  private isTurnLimitApiErrorEntry(entry: RawEntry): boolean {
+    return (
+      entry.type === 'assistant' &&
+      entry.isApiErrorMessage === true &&
+      this.turnLimitErrorEntryText(entry).includes('session_turn_limit_exceeded')
+    )
+  }
+
+  /**
+   * A turn-limit 400 is a normal trigger for the automatic /compact turn; the
+   * desktop already rewrites it to a quiet notice while live. On transcript
+   * reload, hide it only when the compaction it triggered actually produced a
+   * boundary. If compaction failed, leave the error visible.
+   */
+  private hiddenTurnLimitErrors(entries: RawEntry[]): Set<RawEntry> {
+    const hidden = new Set<RawEntry>()
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]!
+      if (!this.isTurnLimitApiErrorEntry(entry)) continue
+      for (let next = index + 1; next < entries.length; next++) {
+        const candidate = entries[next]!
+        if (candidate.type === 'system' && candidate.subtype === 'compact_boundary') {
+          hidden.add(entry)
+          break
+        }
+        if (
+          candidate.type === 'system' &&
+          candidate.subtype === 'local_command' &&
+          typeof candidate.content === 'string' &&
+          candidate.content.includes('Error during compaction')
+        ) {
+          break
+        }
+        if (candidate.type === 'assistant') break
+        if (candidate.type === 'user' && candidate.isMeta !== true) {
+          const content = candidate.message?.content
+          if (candidate.isCompactSummary === true) continue
+          if (
+            shouldHideCommandMetadataContent(content) ||
+            getCommandMetadataDisplayText(content) !== null
+          ) continue
+          break
+        }
+      }
+    }
+    return hidden
+  }
+
   private entriesToMessages(entries: RawEntry[]): MessageEntry[] {
     const messages: MessageEntry[] = []
     const entriesByUuid = new Map<string, RawEntry>()
     const parentToolUseIdCache = new Map<string, string | undefined>()
+    const hiddenTurnLimitErrors = this.hiddenTurnLimitErrors(entries)
 
     for (const entry of entries) {
       if (typeof entry.uuid === 'string' && entry.uuid.length > 0) {
@@ -8195,6 +8255,7 @@ export class SessionService {
       // latest record already owns parent resolution above; project it once
       // too, so history cannot create duplicate desktop message/row identities.
       if (typeof entry.uuid === 'string' && entry.uuid && entriesByUuid.get(entry.uuid) !== entry) continue
+      if (hiddenTurnLimitErrors.has(entry)) continue
 
       const goalLocalCommandMessage = this.goalLocalCommandEntryToMessage(entry)
       if (goalLocalCommandMessage) {

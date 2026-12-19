@@ -209,22 +209,12 @@ export const SavedProviderSchema = z.object({
    */
   customHeaders: z.string().optional(),
   /**
-   * Optional override for the proxy's turn-limit trim budget, in UTF-8 bytes
-   * of model-visible message content. Some relays cap a request's history size
-   * and change both the wording and the threshold without notice; this lets the
-   * user raise or lower the budget from providers.json (or the desktop provider
-   * API) without waiting for a code change. Absent reads the environment
-   * variable, then the built-in default.
-   */
-  turnLimitTrimBytes: z.number().int().positive().optional(),
-  /**
    * When true (the default), a turn that dies with the relay's
    * `session_turn_limit_exceeded` 400 automatically submits a `/compact`
    * turn so the conversation continues in place instead of stalling until
-   * the user compacts by hand. Relays that cap history size keep refusing
-   * even after the proxy's one trimmed retry, and a real /compact is the
-   * only way to shrink the persisted history. Set to false on a provider
-   * to keep the old behavior (surface the error, do nothing).
+   * the user compacts by hand. The proxy returns that 400 unchanged so this
+   * handler can see it. Set to false on a provider to keep the old behavior
+   * (surface the error, do nothing).
    */
   autoCompactOnTurnLimit: z.boolean().optional(),
   /**
@@ -308,7 +298,6 @@ export const CreateProviderSchema = z.object({
   proxy: ProviderProxyConfigSchema.optional(),
   notes: z.string().optional(),
   customHeaders: z.string().optional(),
-  turnLimitTrimBytes: z.number().int().positive().optional(),
   autoCompactOnTurnLimit: z.boolean().optional(),
 })
 
@@ -333,7 +322,6 @@ export const UpdateProviderSchema = z.object({
   proxy: ProviderProxyConfigSchema.nullable().optional(),
   notes: z.string().optional(),
   customHeaders: z.string().nullable().optional(),
-  turnLimitTrimBytes: z.number().int().positive().nullable().optional(),
   autoCompactOnTurnLimit: z.boolean().nullable().optional(),
 })
 

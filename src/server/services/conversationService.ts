@@ -633,14 +633,18 @@ export class ConversationService {
   private lastAutoCompactAt = new Map<string, number>()
   /**
    * Sessions whose turn-limit error was answered with an automatic /compact
-   * that has not yet finished. While set, the raw turn-limit error assistant
-   * message is replaced with a neutral notice before it reaches renderers —
-   * the user sees the compaction stream, not a dead-end 400 bubble. Cleared
-   * when the compaction's result arrives (success or failure); a failure
-   * re-surfaces the next turn-limit error untouched because the debounce
-   * window blocks an immediate second auto-compact.
+   * that has not yet finished. While set, the trigger error (assistant message
+   * and its matching is_error result frame) is hidden from renderers — the
+   * user sees the compaction stream, not a dead-end 400 bubble. Cleared when
+   * the compaction's terminal result arrives; a successful compaction
+   * automatically submits a synthetic continuation so the interrupted task
+   * resumes instead of stopping like a manual /compact.
    */
-  private pendingAutoCompactSessions = new Set<string>()
+  private pendingAutoCompactSessions = new Map<string, {
+    noticeSent: boolean
+    compacted: boolean
+    skipContinuation: boolean
+  }>()
   private readonly processDeps: ConversationServiceProcessDeps
 
   constructor(processDeps: ConversationServiceProcessDeps = {}) {
@@ -2193,6 +2197,10 @@ export class ConversationService {
     options?: SendMessageOptions,
   ): Promise<boolean> {
     if (migrationMaintenance.isActive) return false
+    if (!options?.synthetic) {
+      const pending = this.pendingAutoCompactSessions.get(sessionId)
+      if (pending) pending.skipContinuation = true
+    }
     const userContent = await this.buildUserContent(content, sessionId, attachments)
     let session = this.sessions.get(sessionId)
     if (session?.antigravity) {
@@ -3193,7 +3201,9 @@ export class ConversationService {
           this.forwardTeamWorkerPermission(sessionId, session, msg)
         }
         this.maybeAutoCompactAfterTurnLimitError(sessionId, msg)
-        this.notifyOutputCallbacks(sessionId, session.outputCallbacks, this.rewritePendingAutoCompactError(sessionId, msg))
+        for (const outgoing of this.rewritePendingAutoCompactError(sessionId, msg)) {
+          this.notifyOutputCallbacks(sessionId, session.outputCallbacks, outgoing)
+        }
       } catch {
         console.warn(
           `[ConversationService] Ignoring malformed SDK payload for ${sessionId}`,
@@ -4651,11 +4661,11 @@ export class ConversationService {
 
   /**
    * Auto-compact after a relay's `session_turn_limit_exceeded` 400 (fork
-   * feature). The proxy already retries once with a trimmed history, but the
-   * persisted transcript keeps growing, so every later turn trips the same
-   * cap until a real /compact shrinks the stored history. A manual /compact
-   * is known to unblock the session, so when the failing turn carries that
-   * error code and the session's provider has not opted out
+   * feature). The proxy returns that 400 unchanged so the error reaches the
+   * SDK; a persisted transcript that keeps tripping the relay's cap is then
+   * shrunk by a real /compact instead of being silently trimmed per request.
+   * A manual /compact is known to unblock the session, so when the failing
+   * turn carries that error code and the session's provider has not opted out
    * (`autoCompactOnTurnLimit: false`), submit a synthetic /compact turn
    * automatically. Debounced per session (see lastAutoCompactAt) so a cap
    * the compact cannot satisfy does not loop.
@@ -4697,7 +4707,11 @@ export class ConversationService {
     // inside the async block would let the raw error bubble through first.
     // If the provider turns out to have opted out, the pending flag is
     // dropped without ever sending the compact.
-    this.pendingAutoCompactSessions.add(sessionId)
+    this.pendingAutoCompactSessions.set(sessionId, {
+      noticeSent: false,
+      compacted: false,
+      skipContinuation: false,
+    })
     this.lastAutoCompactAt.set(sessionId, Date.now())
 
     void (async () => {
@@ -4737,27 +4751,23 @@ export class ConversationService {
   /**
    * While an automatic /compact is pending, the trigger error (turn-limit OR
    * prompt-too-long) must not reach the renderer as a dead-end API-error
-   * bubble — the user would read a wall of 400 text while the compaction they
-   * need is already streaming. Rewrite that one assistant error into a quiet
-   * system notice (the compact stream itself says what is happening). Any
-   * result frame ends the pending state: a successful compact needs no
-   * error, and a failed one re-surfaces the next error normally (the
-   * debounce stops a second auto attempt, so the rewrite no longer applies).
+   * bubble. Both shapes are covered: the assistant API-error message and the
+   * matching is_error result frame (which carries "Retried N times."). Only
+   * the quiet system notice is forwarded once; the second trigger frame is
+   * suppressed so it cannot clear the pending state before /compact finishes.
+   * The synthetic /compact emits compact_boundary when it succeeds; its final
+   * success result then clears the pending state and auto-continues the
+   * interrupted task. A failed compaction yields no boundary and no
+   * continuation; its error is forwarded normally.
    */
-  private rewritePendingAutoCompactError(sessionId: string, message: any): any {
-    if (message?.type === 'result') {
-      this.pendingAutoCompactSessions.delete(sessionId)
-      return message
-    }
-    if (!this.pendingAutoCompactSessions.has(sessionId)) return message
-    if (!this.isAssistantApiErrorMessage(message)) return message
-    const detail = this.extractAssistantApiErrorDetail(message)
-    const isTrigger =
-      detail.includes('session_turn_limit_exceeded')
-      || message?.businessErrorCode === 'prompt_too_long'
+  private isAutoCompactTriggerDetail(detail: string): boolean {
+    return detail.includes('session_turn_limit_exceeded')
+      || detail.includes('prompt_too_long')
       || detail.includes('Prompt is too long')
       || detail.includes('exceeds the context window')
-    if (!isTrigger) return message
+  }
+
+  private autoCompactStartedMessage(sessionId: string, message: any): any {
     return {
       type: 'system',
       subtype: 'auto_compact_started',
@@ -4768,6 +4778,76 @@ export class ConversationService {
       timestamp: new Date().toISOString(),
       session_id: sessionId,
     }
+  }
+
+  private continueAfterAutoCompact(sessionId: string): void {
+    const session = this.sessions.get(sessionId)
+    if (!session || session.controlRevoked) return
+    void this.sendMessage(
+      sessionId,
+      'The conversation was compacted automatically. Continue the previous task from where you left off.',
+      undefined,
+      { synthetic: true },
+    ).then((sent) => {
+      if (sent) {
+        console.log(`[ConversationService] Auto-continue submitted for ${sessionId} after automatic compaction`)
+      }
+    }).catch(error => {
+      console.warn(`[ConversationService] Auto-continue after compaction failed for ${sessionId}:`, error)
+    })
+  }
+
+  private rewritePendingAutoCompactError(sessionId: string, message: any): any[] {
+    const pending = this.pendingAutoCompactSessions.get(sessionId)
+    if (!pending) return [message]
+
+    if (message?.type === 'system' && message.subtype === 'compact_boundary') {
+      pending.compacted = true
+      return [message]
+    }
+
+    if (message?.type === 'result') {
+      const detail = [
+        typeof message.result === 'string' ? message.result : '',
+        Array.isArray(message.errors) ? message.errors.join('\n') : '',
+        message?.businessErrorCode === 'prompt_too_long' ? 'prompt_too_long' : '',
+      ].filter(Boolean).join('\n')
+      const triggerResult = message.is_error === true
+        && this.isAutoCompactTriggerDetail(detail)
+        && !detail.includes('Error during compaction')
+      if (triggerResult) {
+        // Keep the turn lifecycle closing for the renderer (message_complete),
+        // but without its error bubble; the pending flag must survive it.
+        const settled = {
+          ...message,
+          is_error: false,
+          subtype: 'success',
+          result: '',
+          errors: undefined,
+        }
+        if (pending.noticeSent) return [settled]
+        pending.noticeSent = true
+        return [this.autoCompactStartedMessage(sessionId, message), settled]
+      }
+      this.pendingAutoCompactSessions.delete(sessionId)
+      if (message.is_error !== true && pending.compacted && !pending.skipContinuation) {
+        this.continueAfterAutoCompact(sessionId)
+      }
+      return [message]
+    }
+
+    if (this.isAssistantApiErrorMessage(message)) {
+      const detail = this.extractAssistantApiErrorDetail(message)
+      const isTrigger =
+        message?.businessErrorCode === 'prompt_too_long'
+        || this.isAutoCompactTriggerDetail(detail)
+      if (isTrigger) {
+        if (pending.noticeSent) return []
+        pending.noticeSent = true
+        return [this.autoCompactStartedMessage(sessionId, message)]
+      }
+    }
+    return [message]
   }
 
   private summarizeSdkMessages(messages: any[]): unknown[] {

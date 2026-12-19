@@ -86,9 +86,7 @@ import {
   recordSessionLimitExceeded,
   templateCarriesSessionId,
 } from './sessionRotation.js'
-import { TURN_LIMIT_BUDGET_ENV, TURN_LIMIT_ERROR_CODE, trimHistoryForTurnLimit } from './historyTrim.js'
 import { parseCustomHeaderLines } from './upstreamHeaders.js'
-import { ManagedSettingsService } from '../services/managedSettingsService.js'
 
 /**
  * Fork feature: whether the provider's saved custom headers carry the
@@ -106,25 +104,6 @@ function customHeadersCarrySessionId(customHeaders: string | undefined): boolean
 
 const providerService = new ProviderService()
 const MAX_CREDENTIAL_ERROR_BYTES = 64_000
-
-/**
- * Read the trim budget from the user-editable settings.json (Settings -> JSON
- * in the desktop app). This is the fastest place for a user to follow a relay
- * that changed its cap: the file is re-read on every refusal, so an edit
- * applies to the next request without restarting the app.
- */
-export async function readSettingsTurnLimitBudgetBytes(): Promise<number | undefined> {
-  try {
-    const settings = await new ManagedSettingsService().readSettings()
-    const env = settings.env
-    if (!env || typeof env !== 'object') return undefined
-    const raw = (env as Record<string, unknown>)[TURN_LIMIT_BUDGET_ENV]
-    const parsed = typeof raw === 'string' ? Number.parseInt(raw, 10) : NaN
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
 
 function formatUpstreamErrorMessage(status: number, text: string): string {
   let detail = text.slice(0, 500)
@@ -596,7 +575,6 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
 
   const dispatchUpstream = async (
     upstreamHeaders: Record<string, string>,
-    requestBody: AnthropicRequest = body,
   ): Promise<Response> => {
     if (apiFormat === 'anthropic') {
       // Anthropic-format providers normally connect directly to the upstream
@@ -628,12 +606,12 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         resolvedApiFormat: apiFormat,
         supportsNestedToolResultMedia: config.supportsNestedToolResultMedia,
       })
-      return handleAnthropicCompatible(requestBody, upstreamBaseUrl, config.apiKey, config.authStrategy, req.headers, isStream, networkSettings, traceContext, upstreamHeaders, hoistNestedMedia, req.signal)
+      return handleAnthropicCompatible(body, upstreamBaseUrl, config.apiKey, config.authStrategy, req.headers, isStream, networkSettings, traceContext, upstreamHeaders, hoistNestedMedia, req.signal)
     }
     if (apiFormat === 'google_vertex') {
-      if (isVertexAnthropicTarget(upstreamBaseUrl, requestBody.model)) {
+      if (isVertexAnthropicTarget(upstreamBaseUrl, body.model)) {
         return await handleVertexAnthropic(
-          requestBody,
+          body,
           upstreamBaseUrl,
           config.apiKey,
           config.authStrategy,
@@ -648,7 +626,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         )
       }
       return await handleGemini(
-        requestBody,
+        body,
         upstreamBaseUrl,
         config.apiKey,
         req.headers,
@@ -665,7 +643,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
     }
     if (apiFormat === 'gemini') {
       return await handleGemini(
-        requestBody,
+        body,
         upstreamBaseUrl,
         config.apiKey,
         req.headers,
@@ -682,7 +660,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
     }
     if (apiFormat === 'bedrock_converse') {
       return await handleBedrockConverse(
-        requestBody,
+        body,
         upstreamBaseUrl,
         config.apiKey,
         config.authStrategy === 'api_key',
@@ -697,7 +675,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
     }
     if (apiFormat === 'openai_chat' || apiFormat === 'azure_openai') {
       return await handleOpenaiChat(
-        requestBody,
+        body,
         upstreamBaseUrl,
         config.apiKey,
         req.headers,
@@ -714,7 +692,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
       )
     }
     return await handleOpenaiResponses(
-      requestBody,
+      body,
       upstreamBaseUrl,
       config.apiKey,
       req.headers,
@@ -733,27 +711,18 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   try {
     let response = await dispatchUpstream(upstreamHeaders)
     if (response.status === 400) {
-      // Only the relay's own cap codes trigger a retry; reading the (small)
-      // error body of an unrelated 400 stays bounded to this branch.
+      // Only the relay's own request-limit code triggers a retry; reading the
+      // (small) error body of an unrelated 400 stays bounded to this branch.
+      // `session_turn_limit_exceeded` is deliberately returned to the SDK
+      // unchanged: conversationService turns it into an automatic /compact so
+      // the persisted transcript really shrinks. Silently trimming history
+      // here would drop tool context and hide the error from auto-compact.
       const errText = await response.clone().text().catch(() => '')
       if (inboundSessionId && sessionRotationEnabled && errText.includes(SESSION_LIMIT_ERROR_CODE)) {
         const retrySessionId = recordSessionLimitExceeded(inboundSessionId, effectiveUpstreamSessionId ?? '')
         if (retrySessionId) {
           console.log(`[Proxy] upstream session request limit reached for session ${inboundSessionId}; retrying once with rotated session id ${retrySessionId}`)
           response = await dispatchUpstream(resolveUpstreamHeaders(config.upstreamHeaders, { sessionId: retrySessionId }))
-        }
-      } else if (errText.includes(TURN_LIMIT_ERROR_CODE)) {
-        // Relays that cap what one request may carry (history size or user
-        // turns) refuse the whole conversation; a shorter history is the only
-        // way to continue in place. Rotating the session id cannot help — the
-        // cap is on the request content, not on the conversation identity.
-        const settingsBudget = await readSettingsTurnLimitBudgetBytes()
-        const trimmedBody = trimHistoryForTurnLimit(body, errText, {
-          budgetBytes: config.turnLimitTrimBytes ?? settingsBudget,
-        })
-        if (trimmedBody) {
-          console.log(`[Proxy] upstream turn limit reached for session ${inboundSessionId ?? '<unknown>'}; retrying once with trimmed history (${body.messages.length} -> ${trimmedBody.messages.length} messages)`)
-          response = await dispatchUpstream(upstreamHeaders, trimmedBody)
         }
       }
     } else if (inboundSessionId && sessionRotationEnabled && response.ok && effectiveUpstreamSessionId !== inboundSessionId) {

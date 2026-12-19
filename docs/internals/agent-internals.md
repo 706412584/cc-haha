@@ -594,11 +594,11 @@ function enqueuePendingNotification(taskId, result) {
 
 ### 输出管理
 
-**存储路径**：`~/.claude/temp/{sessionId}/tasks/{taskId}.output`
+**存储路径**：`{projectTempDir}/{sessionId}/tasks/{taskId}.output`
 
 | 参数 | 值 |
 |------|----|
-| 最大容量 | 5GB / 文件 |
+| 流式日志上限 | 每个任务 64 MiB，含截断提示。Bash 和 PowerShell 的标准输出与错误输出共用额度，转后台不重置。超限时停止追加，后台命令还会触发进程树终止。 |
 | 循环缓冲区 | 1000 行 |
 | 轮询间隔 | 1 秒 |
 | 终态保持时间 | 3 秒（任务面板 30 秒） |

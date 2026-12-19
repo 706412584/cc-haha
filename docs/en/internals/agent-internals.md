@@ -598,11 +598,11 @@ function enqueuePendingNotification(taskId, result) {
 
 ### Output Management
 
-**Storage path**: `~/.claude/temp/{sessionId}/tasks/{taskId}.output`
+**Storage path**: `{projectTempDir}/{sessionId}/tasks/{taskId}.output`
 
 | Parameter | Value |
 |-----------|-------|
-| Max capacity | 5GB / file |
+| Streaming log limit | 64 MiB per task, including the truncation notice. Bash and PowerShell share one budget between stdout and stderr, even after backgrounding. At the limit, logging stops and the runtime requests termination of background command trees. |
 | Circular buffer | 1000 lines |
 | Poll interval | 1 second |
 | Terminal state retention | 3 seconds (30 seconds for task panel) |

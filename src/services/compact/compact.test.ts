@@ -283,6 +283,66 @@ describe('oversized compaction recovery (#1373)', () => {
   })
 })
 
+describe('relay turn-limit compaction recovery', () => {
+  function toolHistory(rounds: number): Message[] {
+    const messages: Message[] = [makePreservedUser()]
+    for (let index = 0; index < rounds; index++) {
+      messages.push({
+        ...makePreservedAssistant(),
+        uuid: crypto.randomUUID(),
+        message: {
+          id: `round-${index}`, role: 'assistant', model: 'gpt-6.3-astra',
+          content: [{ type: 'tool_use', id: `read-${index}`, name: 'Read', input: { file_path: `/fixture/${index}` } }],
+          stop_reason: 'tool_use', usage: { input_tokens: 0, output_tokens: 0 },
+        },
+      } as Message, {
+        ...makePreservedUser(),
+        uuid: crypto.randomUUID(),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `read-${index}`, content: 'log line' }] },
+      } as Message)
+    }
+    return messages
+  }
+
+  function turnLimitError(message: string): AssistantMessage {
+    const body = JSON.stringify({ error: { code: 'session_turn_limit_exceeded', message, type: 'invalid_request_error' } })
+    return createAssistantAPIErrorMessage({
+      content: `API Error: 400 Upstream returned HTTP 400: ${body}`,
+      error: 'unknown',
+    })
+  }
+
+  function assistantTurns(messages: Message[]): number {
+    return new Set(messages.flatMap(message => message.type === 'assistant' ? [message.message.id] : [])).size
+  }
+
+  test('drops oldest API rounds until the summarize request fits under the relay turn cap', () => {
+    const messages = toolHistory(101)
+    const result = truncateHeadForPTLRetry(
+      messages,
+      turnLimitError('当前会话模型已回复 100 轮，达到上限。Codex 请输入 /compact 压缩上下文后继续。'),
+    )!
+
+    expect(result).not.toBeNull()
+    expect(result[0]?.type).toBe('user')
+    expect(assistantTurns(result)).toBeLessThanOrEqual(90)
+    expect(assistantTurns(result)).toBeGreaterThan(0)
+    expect(result.at(-1)).toBe(messages.at(-1))
+  })
+
+  test('also reads the English turn-limit wording', () => {
+    const messages = toolHistory(21)
+    const result = truncateHeadForPTLRetry(
+      messages,
+      turnLimitError('This conversation has reached 20 model turns. Run /compact to continue with a summarized context.'),
+    )!
+
+    expect(result).not.toBeNull()
+    expect(assistantTurns(result)).toBeLessThanOrEqual(18)
+    expect(assistantTurns(result)).toBeGreaterThan(0)
+  })
+})
+
 describe('stripImagesFromMessages', () => {
   const image = {
     type: 'image',
@@ -443,6 +503,25 @@ describe('compaction fork output allowance near the context window', () => {
 
       expect(calls).toBe(1)
       expect(response.businessErrorCode).toBe('request_too_large')
+    })
+
+    test('hands a relay turn-limit rejection straight back instead of re-sending uncached', async () => {
+      let calls = 0
+      forkSpy.mockImplementation(async () => {
+        calls++
+        return {
+          messages: [createAssistantAPIErrorMessage({
+            content: 'API Error: 400 Upstream returned HTTP 400: {"error":{"code":"session_turn_limit_exceeded","message":"当前会话模型已回复 100 轮，达到上限。"}}',
+            error: 'unknown',
+          })],
+          totalUsage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        } as never
+      })
+
+      const response = await summarize(600_000)
+
+      expect(calls).toBe(1)
+      expect(response.isApiErrorMessage).toBe(true)
     })
   })
 })
