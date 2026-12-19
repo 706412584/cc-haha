@@ -21,6 +21,7 @@ import { parseJSONL } from '../../utils/json.js'
 import { formatSessionCollaborationPrompt } from '../../utils/sessionCollaborationEnvelope.js'
 import { createSessionBranch } from '../../utils/sessionBranching.js'
 import { sanitizePath } from '../../utils/sessionStoragePortable.js'
+import { normalizePathForConfigKey } from '../../utils/path.js'
 import { clearInstalledPluginsCache } from '../../utils/plugins/installedPluginsManager.js'
 import { clearPluginCache } from '../../utils/plugins/pluginLoader.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
@@ -4847,6 +4848,10 @@ describe('Sessions API', () => {
   it('POST /api/sessions accepts Antigravity with additional directories, modelId, effortLevel, and isolated worktree', async () => {
     const workDir = await fs.realpath(await fs.mkdtemp(path.join(tmpDir, 'agy-project-')))
     const extraDir = await fs.realpath(await fs.mkdtemp(path.join(tmpDir, 'agy-extra-')))
+    // resolveDirectory normalizes Windows paths to forward slashes (the CLI's
+    // --add-dir comparison is separator-insensitive). Compare against the
+    // normalized form so the assertion does not depend on the host's path style.
+    const expectedExtraDir = process.platform === 'win32' ? normalizePathForConfigKey(extraDir) : extraDir
     const preferences = new DesktopUiPreferencesService()
     await preferences.updateProjectDirectories({ workDir, additionalDirectories: [extraDir] })
 
@@ -4913,7 +4918,7 @@ describe('Sessions API', () => {
     expect(launchInfo?.runtimeModelId).toBe('gemini-3.8-flash')
     expect(launchInfo?.effortLevel).toBe('low')
     expect(launchInfo?.permissionMode).toBe('acceptEdits')
-    expect(launchInfo?.additionalDirectories).toEqual([extraDir])
+    expect(launchInfo?.additionalDirectories).toEqual([expectedExtraDir])
 
     // Antigravity slash-commands endpoint returns authoritative session commands without Claude fallbacks
     updateSessionSlashCommands(sessionId, [{ name: 'swarm', description: 'Run swarm' }], { notifyClient: false })
