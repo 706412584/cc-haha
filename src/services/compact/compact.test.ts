@@ -159,9 +159,17 @@ describe('getCompactTimeoutMs env override', () => {
     expect(getCompactTimeoutMs()).toBe(5 * 60_000)
   })
 
+  test('gives contexts over 250K tokens 10 minutes', () => {
+    delete process.env.CLAUDE_CODE_COMPACT_TIMEOUT_MS
+    expect(getCompactTimeoutMs(250_000)).toBe(5 * 60_000)
+    expect(getCompactTimeoutMs(250_001)).toBe(10 * 60_000)
+    expect(getCompactTimeoutMs(318_000)).toBe(10 * 60_000)
+  })
+
   test('honors a positive override', () => {
     process.env.CLAUDE_CODE_COMPACT_TIMEOUT_MS = '12345'
     expect(getCompactTimeoutMs()).toBe(12_345)
+    expect(getCompactTimeoutMs(318_000)).toBe(12_345)
   })
 
   test('0 disables the timeout', () => {
@@ -172,6 +180,7 @@ describe('getCompactTimeoutMs env override', () => {
   test('ignores negative and non-numeric values', () => {
     process.env.CLAUDE_CODE_COMPACT_TIMEOUT_MS = '-1'
     expect(getCompactTimeoutMs()).toBe(5 * 60_000)
+    expect(getCompactTimeoutMs(318_000)).toBe(10 * 60_000)
     process.env.CLAUDE_CODE_COMPACT_TIMEOUT_MS = 'abc'
     expect(getCompactTimeoutMs()).toBe(5 * 60_000)
   })

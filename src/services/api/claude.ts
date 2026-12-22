@@ -894,6 +894,22 @@ export async function queryModelWithoutStreaming({
   return assistantMessage;
 }
 
+const COMPACT_STREAM_IDLE_TIMEOUT_MS = 90_000;
+
+// Compaction must be able to retry after a mid-stream stall before its own
+// wall-clock bound (5-10 minutes) runs out. The desktop raises the idle
+// watchdog to 240s for healthy long streams; during a compact summary that
+// leaves under a minute for the retry, so compact requests keep the CLI's
+// original 90s idle budget. A lower configured value still wins.
+export function resolveStreamIdleTimeoutMs(
+  querySource: QuerySource | undefined,
+  configuredMs: number,
+): number {
+  return querySource === "compact"
+    ? Math.min(configuredMs, COMPACT_STREAM_IDLE_TIMEOUT_MS)
+    : configuredMs;
+}
+
 export async function* queryModelWithStreaming({
   messages,
   systemPrompt,
@@ -2503,8 +2519,12 @@ async function* queryModel(
     const streamWatchdogEnabled = isEnvTruthy(
       process.env.CLAUDE_ENABLE_STREAM_WATCHDOG,
     );
-    const STREAM_IDLE_TIMEOUT_MS =
+    const configuredStreamIdleTimeoutMs =
       parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || "", 10) || 90_000;
+    const STREAM_IDLE_TIMEOUT_MS = resolveStreamIdleTimeoutMs(
+      options.querySource,
+      configuredStreamIdleTimeoutMs,
+    );
     // Budget for the FIRST chunk after response headers arrive (the prefill /
     // time-to-first-token phase). Slow local models and 3P gateways can spend
     // minutes prefilling a large context while emitting zero SSE bytes (#826);
@@ -2512,11 +2532,12 @@ async function* queryModel(
     // mid-stream idle watchdog (STREAM_IDLE_TIMEOUT_MS) otherwise kills these
     // healthy-but-slow requests long before the user's configured timeout.
     // Falls back to API_TIMEOUT_MS (the user's request-timeout knob), then to
-    // the idle value so terminal CLI behavior is unchanged when unset.
+    // the uncapped idle value so terminal CLI behavior is unchanged when unset
+    // (the compact idle cap must not shorten the prefill budget).
     const configuredFirstTokenTimeoutMs =
       parseInt(process.env.CLAUDE_STREAM_FIRST_TOKEN_TIMEOUT_MS || "", 10) ||
       parseInt(process.env.API_TIMEOUT_MS || "", 10) ||
-      STREAM_IDLE_TIMEOUT_MS;
+      configuredStreamIdleTimeoutMs;
     // ChatGPT Codex can emit encrypted reasoning items for minutes before any
     // user-visible text. The OAuth fetch adapter marks only that direct path,
     // so its larger pre-output budget does not change third-party providers.

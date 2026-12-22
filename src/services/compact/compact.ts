@@ -432,13 +432,21 @@ export const ERROR_MESSAGE_COMPACT_TIMEOUT =
 // minute on healthy upstreams (measured 14s); the withRetry backoff chain can
 // legitimately stretch a retry storm past this, which is exactly the stuck-
 // forever "Compacting conversation" deadlock this bound exists to break.
+// Large contexts (>250K tokens) get 10 minutes: the summary replays the whole
+// context and a stalled upstream only retries after the mid-stream idle
+// watchdog, so a fixed 5-minute bound left no room to recover (observed
+// 2026-12-22: two 5-minute timeouts on a 318K-token session).
 // Override with CLAUDE_CODE_COMPACT_TIMEOUT_MS; 0 disables.
 const DEFAULT_COMPACT_TIMEOUT_MS = 5 * 60_000
+const LARGE_CONTEXT_COMPACT_TIMEOUT_MS = 10 * 60_000
+const LARGE_CONTEXT_TOKEN_THRESHOLD = 250_000
 
-export function getCompactTimeoutMs(): number {
+export function getCompactTimeoutMs(preCompactTokenCount = 0): number {
   const raw = parseInt(process.env.CLAUDE_CODE_COMPACT_TIMEOUT_MS || '', 10)
   if (Number.isFinite(raw) && raw >= 0) return raw
-  return DEFAULT_COMPACT_TIMEOUT_MS
+  return preCompactTokenCount > LARGE_CONTEXT_TOKEN_THRESHOLD
+    ? LARGE_CONTEXT_COMPACT_TIMEOUT_MS
+    : DEFAULT_COMPACT_TIMEOUT_MS
 }
 
 export interface CompactionResult {
@@ -582,16 +590,15 @@ export async function compactConversation(
   // this, an unresponsive upstream (retry storm inside the fork, or an
   // SSE body that never completes) leaves the UI stuck on "Compacting
   // conversation" forever — observed as a transcript-silent 30+ minute
-  // hang with CPU still churning.
-  const timeoutMs = getCompactTimeoutMs()
+  // hang with CPU still churning. Large contexts get the longer bound.
+  const preCompactTokenCount = messages.length > 0 ? tokenCountWithEstimation(messages) : 0
+  const timeoutMs = getCompactTimeoutMs(preCompactTokenCount)
   const compactAbort = createChildAbortController(context.abortController)
   const { compactTimeout, timedOut, deadline } = armCompactTimeout(compactAbort, timeoutMs)
   try {
     if (messages.length === 0) {
       throw new Error(ERROR_MESSAGE_NOT_ENOUGH_MESSAGES)
     }
-
-    const preCompactTokenCount = tokenCountWithEstimation(messages)
 
     const appState = context.getAppState()
     void logPermissionContextForAnts(appState.toolPermissionContext, 'summary')
@@ -1079,31 +1086,31 @@ export async function partialCompactConversation(
   direction: PartialCompactDirection = 'from',
 ): Promise<CompactionResult> {
   // Same wall-clock bound as compactConversation — see the rationale there.
-  const timeoutMs = getCompactTimeoutMs()
+  const messagesToSummarize =
+    direction === 'up_to'
+      ? allMessages.slice(0, pivotIndex)
+      : allMessages.slice(pivotIndex)
+  // 'up_to' must strip old compact boundaries/summaries: for 'up_to',
+  // summary_B sits BEFORE kept, so a stale boundary_A in kept wins
+  // findLastCompactBoundaryIndex's backward scan and drops summary_B.
+  // 'from' keeps them: summary_B sits AFTER kept (backward scan still
+  // works), and removing an old summary would lose its covered history.
+  const messagesToKeep =
+    direction === 'up_to'
+      ? allMessages
+          .slice(pivotIndex)
+          .filter(
+            m =>
+              m.type !== 'progress' &&
+              !isCompactBoundaryMessage(m) &&
+              !(m.type === 'user' && m.isCompactSummary),
+          )
+      : allMessages.slice(0, pivotIndex).filter(m => m.type !== 'progress')
+  const preCompactTokenCount = tokenCountWithEstimation(allMessages)
+  const timeoutMs = getCompactTimeoutMs(preCompactTokenCount)
   const compactAbort = createChildAbortController(context.abortController)
   const { compactTimeout, timedOut, deadline } = armCompactTimeout(compactAbort, timeoutMs)
   try {
-    const messagesToSummarize =
-      direction === 'up_to'
-        ? allMessages.slice(0, pivotIndex)
-        : allMessages.slice(pivotIndex)
-    // 'up_to' must strip old compact boundaries/summaries: for 'up_to',
-    // summary_B sits BEFORE kept, so a stale boundary_A in kept wins
-    // findLastCompactBoundaryIndex's backward scan and drops summary_B.
-    // 'from' keeps them: summary_B sits AFTER kept (backward scan still
-    // works), and removing an old summary would lose its covered history.
-    const messagesToKeep =
-      direction === 'up_to'
-        ? allMessages
-            .slice(pivotIndex)
-            .filter(
-              m =>
-                m.type !== 'progress' &&
-                !isCompactBoundaryMessage(m) &&
-                !(m.type === 'user' && m.isCompactSummary),
-            )
-        : allMessages.slice(0, pivotIndex).filter(m => m.type !== 'progress')
-
     if (messagesToSummarize.length === 0) {
       throw new Error(
         direction === 'up_to'
@@ -1111,8 +1118,6 @@ export async function partialCompactConversation(
           : 'Nothing to summarize after the selected message.',
       )
     }
-
-    const preCompactTokenCount = tokenCountWithEstimation(allMessages)
 
     context.onCompactProgress?.({
       type: 'hooks_start',
