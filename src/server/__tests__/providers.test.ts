@@ -5844,9 +5844,17 @@ describe('OpenCode Go preset request contract', () => {
 })
 
 describe('standalone Gemini provider', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
   const apiKey = 'fake-gemini-key'
 
   test('persists apiFormat=gemini, routes through proxy with reasoning capabilities, and proxies namespaced gateway models with images and thinking', async () => {
+    // Without the describe-level setup/teardown hooks this test writes its
+    // provider into whatever CLAUDE_CONFIG_DIR the caller has exported — a
+    // local `bun test` from the app shell appended "Local Gemini Gateway" to
+    // the real providers.json on every run.
+    expect(process.env.CLAUDE_CONFIG_DIR).toBe(tmpDir)
     const service = new ProviderService()
     const provider = await service.addProvider({
       presetId: 'custom',
