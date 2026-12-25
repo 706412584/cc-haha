@@ -214,7 +214,9 @@ export const SavedProviderSchema = z.object({
    * turn so the conversation continues in place instead of stalling until
    * the user compacts by hand. The proxy returns that 400 unchanged so this
    * handler can see it. Set to false on a provider to keep the old behavior
-   * (surface the error, do nothing).
+   * (surface the error, do nothing); it also sets
+   * `CLAUDE_CODE_AUTOCOMPACT_TURNS=0` so the CLI's proactive 90-turn-limit
+   * compaction stays off for that provider.
    */
   autoCompactOnTurnLimit: z.boolean().optional(),
   /**
