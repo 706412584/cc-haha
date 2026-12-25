@@ -1294,16 +1294,22 @@ describe('ProviderService', () => {
       expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined()
     })
 
-    test('autoCompactOnTurnLimit=false disables the CLI proactive turn-limit compaction', async () => {
+    test('autoCompactOnTurnLimit gates the CLI proactive turn-limit compaction', async () => {
       const svc = new ProviderService()
-      const added = await svc.addProvider(sampleInput({ autoCompactOnTurnLimit: false }))
+      const added = await svc.addProvider(sampleInput({ autoCompactOnTurnLimit: true }))
       await svc.activateProvider(added.id)
 
       let settings = await readSettings()
       let env = settings.env as Record<string, string>
+      expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('90')
+
+      await svc.updateProvider(added.id, { autoCompactOnTurnLimit: false })
+
+      settings = await readSettings()
+      env = settings.env as Record<string, string>
       expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('0')
 
-      await svc.updateProvider(added.id, { autoCompactOnTurnLimit: true })
+      await svc.updateProvider(added.id, { autoCompactOnTurnLimit: null })
 
       settings = await readSettings()
       env = settings.env as Record<string, string>

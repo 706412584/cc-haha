@@ -11,6 +11,7 @@ import {
   isIneffectiveCompaction,
   shouldAutoCompact,
   shouldThrottleAutoCompact,
+  AUTOCOMPACT_ASSISTANT_TURNS,
   AUTOCOMPACT_TURNS_ENV_KEY,
   type AutoCompactTrackingState,
 } from './autoCompact.js'
@@ -681,12 +682,19 @@ describe('proactive relay turn-limit auto compact', () => {
       },
     })) as never
 
-  test('compacts at 90 assistant replies even below the token threshold', async () => {
+  test('is off by default (no turn threshold without the env opt-in)', async () => {
+    expect(await shouldAutoCompact(assistantTurns(89), 'turn-test')).toBe(false)
+    expect(await shouldAutoCompact(assistantTurns(120), 'turn-test')).toBe(false)
+  })
+
+  test('compacts at 90 assistant replies when enabled, even below the token threshold', async () => {
+    process.env[AUTOCOMPACT_TURNS_ENV_KEY] = String(AUTOCOMPACT_ASSISTANT_TURNS)
     expect(await shouldAutoCompact(assistantTurns(89), 'turn-test')).toBe(false)
     expect(await shouldAutoCompact(assistantTurns(90), 'turn-test')).toBe(true)
   })
 
   test('ignores user messages when counting turns', async () => {
+    process.env[AUTOCOMPACT_TURNS_ENV_KEY] = String(AUTOCOMPACT_ASSISTANT_TURNS)
     const users = Array.from({ length: 200 }, () => ({
       type: 'user',
       message: { role: 'user', content: 'hello' },

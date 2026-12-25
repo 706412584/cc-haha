@@ -209,14 +209,16 @@ export const SavedProviderSchema = z.object({
    */
   customHeaders: z.string().optional(),
   /**
-   * When true (the default), a turn that dies with the relay's
-   * `session_turn_limit_exceeded` 400 automatically submits a `/compact`
-   * turn so the conversation continues in place instead of stalling until
-   * the user compacts by hand. The proxy returns that 400 unchanged so this
-   * handler can see it. Set to false on a provider to keep the old behavior
-   * (surface the error, do nothing); it also sets
-   * `CLAUDE_CODE_AUTOCOMPACT_TURNS=0` so the CLI's proactive 90-turn-limit
-   * compaction stays off for that provider.
+   * Turn-limit handling for relays that cap a conversation's turn count
+   * (e.g. 星驰 / keyruo's `session_turn_limit_exceeded` 400).
+   * - Unset (default): a turn that dies with that 400 still auto-submits a
+   *   `/compact` turn so the conversation continues in place instead of
+   *   stalling, but the CLI does no proactive compaction.
+   * - true: also pre-empt the cap — `buildProviderManagedEnv` injects
+   *   `CLAUDE_CODE_AUTOCOMPACT_TURNS=90`, so the CLI compacts once the current
+   *   context has 90 assistant replies. Only enable for relays with the cap.
+   * - false: turns both off (no post-400 handler; injects
+   *   `CLAUDE_CODE_AUTOCOMPACT_TURNS=0`).
    */
   autoCompactOnTurnLimit: z.boolean().optional(),
   /**

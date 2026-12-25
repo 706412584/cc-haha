@@ -91,8 +91,13 @@ export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
  * count is derived from the request content, never bound to the session id.
  * The token threshold alone can leave a conversation under the context limit
  * but at the relay's reply cap (e.g. 243K tokens against a 350K window), so
- * compact at 90 assistant replies. CLAUDE_CODE_AUTOCOMPACT_TURNS overrides
- * the threshold (0 disables).
+ * compact at 90 assistant replies.
+ *
+ * Off by default: the turn threshold only applies when
+ * `CLAUDE_CODE_AUTOCOMPACT_TURNS` is set to a positive integer. cc-haha's
+ * buildProviderManagedEnv injects 90 for providers with
+ * `autoCompactOnTurnLimit: true`, so relays that cap turns opt in while other
+ * providers (and official ones) keep the plain token threshold.
  */
 export const AUTOCOMPACT_ASSISTANT_TURNS = 90
 export const AUTOCOMPACT_TURNS_ENV_KEY = 'CLAUDE_CODE_AUTOCOMPACT_TURNS'
@@ -108,11 +113,9 @@ export function countAssistantTurns(messages: readonly Message[]): number {
 
 function getAssistantTurnAutoCompactThreshold(): number | undefined {
   const raw = process.env[AUTOCOMPACT_TURNS_ENV_KEY]
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number.parseInt(raw, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-  }
-  return AUTOCOMPACT_ASSISTANT_TURNS
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 // Stop trying autocompact after this many consecutive failures.

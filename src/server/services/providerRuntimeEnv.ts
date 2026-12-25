@@ -756,9 +756,14 @@ export function buildProviderManagedEnv(
     ...(provider.autoCompactPercent !== undefined && {
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(provider.autoCompactPercent),
     }),
-    // 0 turns off the CLI's proactive turn-limit compaction (the 90-assistant-
-    // reply threshold in autoCompact.ts); same opt-out as the post-400
-    // auto-compact in conversationService.
+    // Proactive turn-limit compaction is opt-in per provider: true injects the
+    // CLI's 90-assistant-reply threshold (autoCompact.ts) for relays that cap
+    // a conversation's turn count (星驰 / keyruo). Unset leaves the CLI default
+    // (off) while the post-400 handler in conversationService stays on; false
+    // also turns that handler off and pins the threshold to 0.
+    ...(provider.autoCompactOnTurnLimit === true && {
+      CLAUDE_CODE_AUTOCOMPACT_TURNS: '90',
+    }),
     ...(provider.autoCompactOnTurnLimit === false && {
       CLAUDE_CODE_AUTOCOMPACT_TURNS: '0',
     }),
