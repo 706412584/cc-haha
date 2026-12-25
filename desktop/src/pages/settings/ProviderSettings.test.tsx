@@ -812,6 +812,249 @@ describe('default provider settings ownership', () => {
     })))
   })
 
+  it('edits autoCompactOnTurnLimit and syncs CLAUDE_CODE_AUTOCOMPACT_TURNS', async () => {
+    const provider: SavedProvider = {
+      ...savedProviders[1]!, id: 'saved-turn-limit', autoCompactOnTurnLimit: true,
+    }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [provider], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+    const update = vi.spyOn(providersApi, 'update').mockImplementation(async (_id, input) => ({
+      provider: { ...provider, ...input } as SavedProvider,
+    }))
+
+    render(<ProviderSettings />)
+    const card = await screen.findByTestId('provider-saved-turn-limit')
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    expect(dialog.getByRole('button', { name: /Context and auto-compact/i })).toHaveTextContent('Compact at 90 turns')
+
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    const select = dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })
+    expect(select).toHaveValue('on')
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('90')
+
+    fireEvent.change(select, { target: { value: 'off' } })
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('0')
+
+    fireEvent.change(select, { target: { value: 'default' } })
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBeUndefined()
+
+    fireEvent.change(select, { target: { value: 'on' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-turn-limit', expect.objectContaining({
+      autoCompactOnTurnLimit: true,
+    })))
+  })
+
+  it('saves autoCompactOnTurnLimit false when turned off and null when returned to default', async () => {
+    const provider: SavedProvider = {
+      ...savedProviders[1]!, id: 'saved-turn-limit-off', autoCompactOnTurnLimit: true,
+    }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [provider], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+    const update = vi.spyOn(providersApi, 'update').mockResolvedValue({ provider })
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-turn-limit-off')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+
+    const select = dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })
+    fireEvent.change(select, { target: { value: 'off' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-turn-limit-off', expect.objectContaining({
+      autoCompactOnTurnLimit: false,
+    })))
+
+    const editAgain = within(await screen.findByTestId('provider-saved-turn-limit-off')).getByRole('button', { name: 'Edit' })
+    fireEvent.click(editAgain)
+    const secondDialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(secondDialog)).toContain('https://api.fenno.ai'))
+    fireEvent.click(secondDialog.getByRole('button', { name: /Context and auto-compact/i }))
+    const secondSelect = secondDialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })
+    fireEvent.change(secondSelect, { target: { value: 'default' } })
+    fireEvent.click(secondDialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenLastCalledWith('saved-turn-limit-off', expect.objectContaining({
+      autoCompactOnTurnLimit: null,
+    })))
+  })
+
+  it('creates a provider with autoCompactOnTurnLimit true when turned on', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({})
+    const create = vi.spyOn(providersApi, 'create').mockImplementation(async (input) => ({
+      provider: { ...input, id: 'new-turn-limit', apiFormat: input.apiFormat ?? 'anthropic' },
+    }))
+
+    render(<ProviderSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('ANTHROPIC_BASE_URL'))
+    fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-deepseek-key' } })
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    fireEvent.change(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' }), { target: { value: 'on' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      autoCompactOnTurnLimit: true,
+    })))
+  })
+
+  it('does not leak the default provider\'s managed auto-compaction env into another provider preview', async () => {
+    const activeProvider: SavedProvider = {
+      ...savedProviders[0]!, id: 'active-turn-limit', autoCompactOnTurnLimit: true,
+    }
+    const otherProvider: SavedProvider = { ...savedProviders[1]!, id: 'other-turn-limit' }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [activeProvider, otherProvider], activeId: activeProvider.id })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
+      providerEnvOwner: activeProvider.id,
+      env: {
+        CLAUDE_CODE_AUTOCOMPACT_TURNS: '90',
+        CLAUDE_CODE_DISABLE_THINKING: '1',
+        CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+      },
+    })
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-other-turn-limit')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    const env = JSON.parse(settingsJsonOf(dialog)).env
+    expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBeUndefined()
+    expect(env.CLAUDE_CODE_DISABLE_THINKING).toBeUndefined()
+    expect(env.CLAUDE_CODE_ATTRIBUTION_HEADER).toBeUndefined()
+  })
+
+  it('reflects a manually edited CLAUDE_CODE_AUTOCOMPACT_TURNS in the turn-limit select', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedProviders, activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-fennoai')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    const select = dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })
+    expect(select).toHaveValue('default')
+
+    const textarea = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    const parsed = JSON.parse(textarea.value) as { env: Record<string, string> }
+    parsed.env.CLAUDE_CODE_AUTOCOMPACT_TURNS = '90'
+    fireEvent.change(textarea, { target: { value: JSON.stringify(parsed, null, 2) } })
+    expect(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })).toHaveValue('on')
+
+    const parsedOff = JSON.parse(textarea.value) as { env: Record<string, string> }
+    parsedOff.env.CLAUDE_CODE_AUTOCOMPACT_TURNS = '0'
+    fireEvent.change(textarea, { target: { value: JSON.stringify(parsedOff, null, 2) } })
+    expect(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })).toHaveValue('off')
+  })
+
+  it('saves a custom CLAUDE_CODE_AUTOCOMPACT_TURNS threshold as a number', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedProviders, activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+    const update = vi.spyOn(providersApi, 'update').mockImplementation(async (id, input) => ({
+      provider: { ...savedProviders.find((saved) => saved.id === id)!, ...input } as SavedProvider,
+    }))
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-fennoai')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+
+    const textarea = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    const parsed = JSON.parse(textarea.value) as { env: Record<string, string> }
+    parsed.env.CLAUDE_CODE_AUTOCOMPACT_TURNS = '120'
+    fireEvent.change(textarea, { target: { value: JSON.stringify(parsed, null, 2) } })
+
+    expect(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })).toHaveValue('on')
+    expect(dialog.getByRole('button', { name: /Context and auto-compact/i })).toHaveTextContent('Compact at 120 turns')
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-fennoai', expect.objectContaining({
+      autoCompactOnTurnLimit: 120,
+    })))
+  })
+
+  it('loads a numeric autoCompactOnTurnLimit and keeps it when toggled off and back on', async () => {
+    const provider: SavedProvider = {
+      ...savedProviders[1]!, id: 'saved-turn-limit-custom', autoCompactOnTurnLimit: 120,
+    }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [provider], activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+    const update = vi.spyOn(providersApi, 'update').mockImplementation(async (_id, input) => ({
+      provider: { ...provider, ...input } as SavedProvider,
+    }))
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-turn-limit-custom')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    expect(dialog.getByRole('button', { name: /Context and auto-compact/i })).toHaveTextContent('Compact at 120 turns')
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
+
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    const select = dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })
+    expect(select).toHaveValue('on')
+
+    fireEvent.change(select, { target: { value: 'off' } })
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('0')
+    fireEvent.change(select, { target: { value: 'on' } })
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-turn-limit-custom', expect.objectContaining({
+      autoCompactOnTurnLimit: 120,
+    })))
+  })
+
+  it('seeds a custom turn threshold from the active provider settings.json env before the first save', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedProviders, activeId: 'saved-fennoai' })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({
+      providerEnvOwner: 'saved-fennoai',
+      env: { CLAUDE_CODE_AUTOCOMPACT_TURNS: '120' },
+    })
+    const update = vi.spyOn(providersApi, 'update').mockImplementation(async (id, input) => ({
+      provider: { ...savedProviders.find((saved) => saved.id === id)!, ...input } as SavedProvider,
+    }))
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-fennoai')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    await waitFor(() => expect(dialog.getByRole('button', { name: /Context and auto-compact/i })).toHaveTextContent('Compact at 120 turns'))
+    expect(JSON.parse(settingsJsonOf(dialog)).env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+    expect(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })).toHaveValue('on')
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('saved-fennoai', expect.objectContaining({
+      autoCompactOnTurnLimit: 120,
+    })))
+    expect(providersApi.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      env: expect.objectContaining({ CLAUDE_CODE_AUTOCOMPACT_TURNS: '120' }),
+    }), 'saved-fennoai')
+  })
+
+  it('treats a negative CLAUDE_CODE_AUTOCOMPACT_TURNS as unset instead of off', async () => {
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: savedProviders, activeId: null })
+    vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: {} })
+
+    render(<ProviderSettings />)
+    fireEvent.click(within(await screen.findByTestId('provider-saved-fennoai')).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect(settingsJsonOf(dialog)).toContain('https://api.fenno.ai'))
+    fireEvent.click(dialog.getByRole('button', { name: /Context and auto-compact/i }))
+
+    const textarea = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    const parsed = JSON.parse(textarea.value) as { env: Record<string, string> }
+    parsed.env.CLAUDE_CODE_AUTOCOMPACT_TURNS = '-5'
+    fireEvent.change(textarea, { target: { value: JSON.stringify(parsed, null, 2) } })
+    expect(dialog.getByRole('combobox', { name: 'Turn-limit pre-compaction' })).toHaveValue('default')
+  })
+
   it.each([
     ['saved-fennoai', 'fixture-subagent'],
     ['saved-xuanshuapi', 'fixture-subagent'],

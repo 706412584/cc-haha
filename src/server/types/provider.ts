@@ -177,6 +177,16 @@ export const ProviderUsageScriptSchema = z.object({
 
 export type ProviderUsageScript = z.infer<typeof ProviderUsageScriptSchema>
 
+/**
+ * Turn-limit handling for relays that cap a conversation's turn count
+ * (e.g. 星驰 / keyruo's `session_turn_limit_exceeded` 400). See
+ * SavedProviderSchema.autoCompactOnTurnLimit for the per-value semantics.
+ */
+export const AutoCompactOnTurnLimitSchema = z.union([
+  z.boolean(),
+  z.number().int().positive(),
+])
+
 export const SavedProviderSchema = z.object({
   id: z.string(),
   presetId: z.string(),
@@ -215,12 +225,16 @@ export const SavedProviderSchema = z.object({
    *   `/compact` turn so the conversation continues in place instead of
    *   stalling, but the CLI does no proactive compaction.
    * - true: also pre-empt the cap — `buildProviderManagedEnv` injects
-   *   `CLAUDE_CODE_AUTOCOMPACT_TURNS=90`, so the CLI compacts once the current
-   *   context has 90 assistant replies. Only enable for relays with the cap.
+   *   `CLAUDE_CODE_AUTOCOMPACT_TURNS=90` (the CLI default threshold), so the
+   *   CLI compacts once the current context has 90 assistant replies. Only
+   *   enable for relays with the cap.
+   * - positive number: same as true, but injects that assistant-reply
+   *   threshold instead of the default 90. Lets a provider carry the
+   *   user-edited `CLAUDE_CODE_AUTOCOMPACT_TURNS` value.
    * - false: turns both off (no post-400 handler; injects
    *   `CLAUDE_CODE_AUTOCOMPACT_TURNS=0`).
    */
-  autoCompactOnTurnLimit: z.boolean().optional(),
+  autoCompactOnTurnLimit: AutoCompactOnTurnLimitSchema.optional(),
   /**
    * Sticky compatibility marker: set to true when cc-haha observes this
    * provider rejecting Anthropic's `thinking` field via a 4xx like
@@ -302,7 +316,7 @@ export const CreateProviderSchema = z.object({
   proxy: ProviderProxyConfigSchema.optional(),
   notes: z.string().optional(),
   customHeaders: z.string().optional(),
-  autoCompactOnTurnLimit: z.boolean().optional(),
+  autoCompactOnTurnLimit: AutoCompactOnTurnLimitSchema.optional(),
 })
 
 export const UpdateProviderSchema = z.object({
@@ -326,7 +340,7 @@ export const UpdateProviderSchema = z.object({
   proxy: ProviderProxyConfigSchema.nullable().optional(),
   notes: z.string().optional(),
   customHeaders: z.string().nullable().optional(),
-  autoCompactOnTurnLimit: z.boolean().nullable().optional(),
+  autoCompactOnTurnLimit: AutoCompactOnTurnLimitSchema.nullable().optional(),
 })
 
 export const TestProviderSchema = z.object({

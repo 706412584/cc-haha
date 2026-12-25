@@ -1221,8 +1221,22 @@ function requirePreset(preset: ProviderPreset | undefined): ProviderPreset {
 
 const AUTO_COMPACT_WINDOW_ENV_KEY = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
 const AUTO_COMPACT_PERCENT_ENV_KEY = 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'
+const AUTOCOMPACT_TURNS_ENV_KEY = 'CLAUDE_CODE_AUTOCOMPACT_TURNS'
+// Default assistant-reply threshold (mirrors AUTOCOMPACT_ASSISTANT_TURNS in
+// src/services/compact/autoCompact.ts). Only used when the provider opts in
+// without a custom CLAUDE_CODE_AUTOCOMPACT_TURNS value.
+const AUTOCOMPACT_TURNS_THRESHOLD = 90
 const MODEL_CONTEXT_WINDOWS_ENV_KEY = 'CLAUDE_CODE_MODEL_CONTEXT_WINDOWS'
 const DISABLE_EXPERIMENTAL_BETAS_ENV_KEY = 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'
+
+/**
+ * Per-provider turn-limit auto-compaction (SavedProvider.autoCompactOnTurnLimit):
+ * - default: unset — no proactive compaction; the post-400 `/compact` recovery stays on
+ * - on: injects CLAUDE_CODE_AUTOCOMPACT_TURNS with the custom threshold, or the
+ *   CLI default (90) when the provider only carries `true`
+ * - off: injects 0 and disables the post-400 recovery
+ */
+type AutoCompactTurnLimit = 'default' | 'on' | 'off'
 const DEFAULT_MODEL_1M_SUPPORT: Model1mSupport = {
   main: false,
   fable: false,
@@ -1243,6 +1257,54 @@ function getPresetAutoCompactWindow(preset: ProviderPreset): string {
 
 function getPresetAutoCompactPercent(preset: ProviderPreset): string {
   return preset.defaultEnv?.[AUTO_COMPACT_PERCENT_ENV_KEY] ?? ''
+}
+
+function parseAutoCompactTurnsNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) ? raw : undefined
+  }
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) return undefined
+  const parsed = Number.parseInt(trimmed, 10)
+  return Number.isSafeInteger(parsed) ? parsed : undefined
+}
+
+function normalizeAutoCompactTurnsValue(raw: string): number | undefined {
+  const parsed = parseAutoCompactTurnsNumber(raw)
+  return parsed !== undefined && parsed > 0 ? parsed : undefined
+}
+
+function getAutoCompactTurnLimit(provider?: SavedProvider): AutoCompactTurnLimit {
+  const value = provider?.autoCompactOnTurnLimit
+  if (value === true) return 'on'
+  if (typeof value === 'number') return value > 0 ? 'on' : 'off'
+  if (value === false) return 'off'
+  return 'default'
+}
+
+function getAutoCompactTurns(provider?: SavedProvider): string {
+  const value = provider?.autoCompactOnTurnLimit
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? String(value) : ''
+}
+
+function readAutoCompactTurnLimitFromEnv(env: Record<string, unknown>): AutoCompactTurnLimit {
+  const parsed = parseAutoCompactTurnsNumber(env[AUTOCOMPACT_TURNS_ENV_KEY])
+  // The CLI treats a negative value as unset (threshold undefined, post-limit
+  // recovery still on), so it must not map to 'off' and get rewritten to '0'.
+  if (parsed === undefined || parsed < 0) return 'default'
+  return parsed === 0 ? 'off' : 'on'
+}
+
+function readAutoCompactTurnsFromEnv(env: Record<string, unknown>): string {
+  const parsed = parseAutoCompactTurnsNumber(env[AUTOCOMPACT_TURNS_ENV_KEY])
+  return parsed !== undefined && parsed > 0 ? String(parsed) : ''
+}
+
+function autoCompactTurnsEnvValue(limit: AutoCompactTurnLimit, customTurns?: number): string | undefined {
+  if (limit === 'on') return String(customTurns ?? AUTOCOMPACT_TURNS_THRESHOLD)
+  if (limit === 'off') return '0'
+  return undefined
 }
 
 function getPresetAuthStrategy(preset: ProviderPreset): ProviderAuthStrategy {
@@ -1599,6 +1661,30 @@ function updateSettingsJsonAutoCompactPercent(raw: string, value: string): strin
   }
 }
 
+function updateSettingsJsonAutoCompactTurns(
+  raw: string,
+  limit: AutoCompactTurnLimit,
+  customTurns?: number,
+): string {
+  try {
+    const parsed = JSON.parse(raw || '{}') as { env?: Record<string, unknown> }
+    const existingEnv = parsed.env && typeof parsed.env === 'object' && !Array.isArray(parsed.env)
+      ? parsed.env
+      : {}
+    const env = { ...existingEnv }
+    const value = autoCompactTurnsEnvValue(limit, customTurns)
+    if (value !== undefined) {
+      env[AUTOCOMPACT_TURNS_ENV_KEY] = value
+    } else {
+      delete env[AUTOCOMPACT_TURNS_ENV_KEY]
+    }
+    parsed.env = env
+    return JSON.stringify(parsed, null, 2)
+  } catch {
+    return raw
+  }
+}
+
 function updateSettingsJsonModelContextWindows(
   raw: string,
   modelContextWindows: Record<string, number>,
@@ -1798,6 +1884,10 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       ? String(provider.autoCompactPercent)
       : getPresetAutoCompactPercent(initialPreset),
   )
+  const [autoCompactOnTurnLimit, setAutoCompactOnTurnLimit] = useState<AutoCompactTurnLimit>(
+    getAutoCompactTurnLimit(provider),
+  )
+  const [autoCompactTurns, setAutoCompactTurns] = useState(getAutoCompactTurns(provider))
   const [toolSearchEnabled, setToolSearchEnabled] = useState(provider?.toolSearchEnabled ?? false)
   const [toolSearchConfirmOpen, setToolSearchConfirmOpen] = useState(false)
   const [disableExperimentalBetas, setDisableExperimentalBetas] = useState(provider?.disableExperimentalBetas ?? false)
@@ -1860,6 +1950,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     modelContextInputs,
     autoCompactWindow,
     autoCompactPercent,
+    autoCompactOnTurnLimit,
+    autoCompactTurns,
     toolSearchEnabled,
     disableExperimentalBetas,
     supportsNestedToolResultMedia,
@@ -1892,6 +1984,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           modelContextInputs,
           autoCompactWindow,
           autoCompactPercent,
+          autoCompactOnTurnLimit,
+          autoCompactTurns,
           toolSearchEnabled,
           disableExperimentalBetas,
           supportsNestedToolResultMedia,
@@ -1903,6 +1997,30 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         const normalizedModels = normalizeModelMapping(models)
         const runtimeModels = applyModel1mSupportMapping(normalizedModels, model1mSupport)
         const existingEnv = (settings.env as Record<string, string>) || {}
+        // The active provider's settings.json env is what sessions actually
+        // read. A CLAUDE_CODE_AUTOCOMPACT_TURNS hand-edited there while the
+        // record has no flag yet must seed the form, or the first save
+        // rewrites env without it and silently clears the custom threshold.
+        const settingsEnvAutoCompactTurns = writesManagedSettings && settings.providerEnvOwner === provider?.id
+          ? parseAutoCompactTurnsNumber(existingEnv[AUTOCOMPACT_TURNS_ENV_KEY])
+          : undefined
+        const seedsTurnsFromSettingsEnv = provider?.autoCompactOnTurnLimit === undefined
+          && autoCompactOnTurnLimit === 'default'
+          && settingsEnvAutoCompactTurns !== undefined
+          && settingsEnvAutoCompactTurns >= 0
+        const seededAutoCompactTurns = seedsTurnsFromSettingsEnv && settingsEnvAutoCompactTurns !== undefined
+          ? settingsEnvAutoCompactTurns
+          : undefined
+        if (seededAutoCompactTurns !== undefined) {
+          setAutoCompactOnTurnLimit(seededAutoCompactTurns > 0 ? 'on' : 'off')
+          setAutoCompactTurns(seededAutoCompactTurns > 0 ? String(seededAutoCompactTurns) : '')
+        }
+        const autoCompactTurnsEnv = seededAutoCompactTurns !== undefined
+          ? String(seededAutoCompactTurns)
+          : autoCompactTurnsEnvValue(
+            autoCompactOnTurnLimit,
+            normalizeAutoCompactTurnsValue(autoCompactTurns),
+          )
         const cleanedEnv = stripProviderSettingsJsonEnv(existingEnv, presetDefaultEnvKeys)
         // ANTHROPIC_CUSTOM_HEADERS in the shared settings.json is the active
         // provider's. Only that provider's form may carry it over: in any other
@@ -1917,6 +2035,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             : {}),
           ...(autoCompactWindowEnv ? { [AUTO_COMPACT_WINDOW_ENV_KEY]: autoCompactWindowEnv } : {}),
           ...(autoCompactPercentEnv ? { [AUTO_COMPACT_PERCENT_ENV_KEY]: autoCompactPercentEnv } : {}),
+          ...(autoCompactTurnsEnv !== undefined ? { [AUTOCOMPACT_TURNS_ENV_KEY]: autoCompactTurnsEnv } : {}),
           ...(Object.keys(modelContextWindows).length > 0
             ? { [MODEL_CONTEXT_WINDOWS_ENV_KEY]: JSON.stringify(modelContextWindows) }
             : {}),
@@ -2004,6 +2123,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setModelContextInputs(nextModelContextInputs)
     setAutoCompactWindow(getPresetAutoCompactWindow(preset))
     setAutoCompactPercent(getPresetAutoCompactPercent(preset))
+    setAutoCompactOnTurnLimit('default')
+    setAutoCompactTurns('')
     setToolSearchEnabled(false)
     setToolSearchConfirmOpen(false)
     setDisableExperimentalBetas(false)
@@ -2187,10 +2308,28 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       percent: String(parsedAutoCompactPercentSummary),
     })
     : null
+  const effectiveAutoCompactTurns = autoCompactOnTurnLimit === 'on'
+    ? normalizeAutoCompactTurnsValue(autoCompactTurns) ?? AUTOCOMPACT_TURNS_THRESHOLD
+    : undefined
+  const turnLimitContextSummary = effectiveAutoCompactTurns !== undefined
+    ? t('settings.providers.contextTurnLimitSummary', { turns: String(effectiveAutoCompactTurns) })
+    : null
+  // Persisted per-provider value: null clears, false disables post-limit
+  // recovery, a positive integer pins a custom threshold, true means the CLI
+  // default. An untouched default 90 saves as `true` so the record stays
+  // forward-compatible if the CLI default ever changes.
+  const autoCompactTurnLimitInput: boolean | number | null = autoCompactOnTurnLimit === 'default'
+    ? null
+    : autoCompactOnTurnLimit === 'off'
+      ? false
+      : effectiveAutoCompactTurns !== undefined && effectiveAutoCompactTurns !== AUTOCOMPACT_TURNS_THRESHOLD
+        ? effectiveAutoCompactTurns
+        : true
   const contextSummaryParts = [
     ...configuredContextSummary,
     ...(configuredContextSummary.length > 0 || parsedFallbackContextWindow !== undefined ? [fallbackContextSummary] : []),
     ...(percentContextSummary ? [percentContextSummary] : []),
+    ...(turnLimitContextSummary ? [turnLimitContextSummary] : []),
   ]
   const contextSummary = contextSummaryParts.length > 0
     ? contextSummaryParts.join(' · ')
@@ -2203,6 +2342,11 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   const handleAutoCompactPercentChange = (value: string) => {
     setAutoCompactPercent(value)
     setSettingsJson((current) => updateSettingsJsonAutoCompactPercent(current, value))
+  }
+  const handleAutoCompactOnTurnLimitChange = (value: AutoCompactTurnLimit) => {
+    setAutoCompactOnTurnLimit(value)
+    const customTurns = value === 'on' ? normalizeAutoCompactTurnsValue(autoCompactTurns) : undefined
+    setSettingsJson((current) => updateSettingsJsonAutoCompactTurns(current, value, customTurns))
   }
   const handleBaseUrlChange = (value: string) => {
     setBaseUrl(value)
@@ -2490,6 +2634,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           ...(storedModel1mSupport !== undefined && { model1mSupport: storedModel1mSupport }),
           ...(parsedAutoCompactWindow !== undefined && { autoCompactWindow: parsedAutoCompactWindow }),
           ...(parsedAutoCompactPercent !== undefined && { autoCompactPercent: parsedAutoCompactPercent }),
+          ...(autoCompactTurnLimitInput !== null && { autoCompactOnTurnLimit: autoCompactTurnLimitInput }),
           ...(Object.keys(parsedModelContextWindows).length > 0 && { modelContextWindows: parsedModelContextWindows }),
           toolSearchEnabled,
           ...(disableExperimentalBetas && { disableExperimentalBetas }),
@@ -2510,6 +2655,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           model1mSupport: storedModel1mSupport ?? null,
           autoCompactWindow: parsedAutoCompactWindow ?? null,
           autoCompactPercent: parsedAutoCompactPercent ?? null,
+          autoCompactOnTurnLimit: autoCompactTurnLimitInput,
           modelContextWindows: Object.keys(parsedModelContextWindows).length > 0
             ? parsedModelContextWindows
             : null,
@@ -3041,6 +3187,23 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                   </p>
                 )}
               </div>
+
+              <div className="mt-3">
+                <SelectField
+                  label={t('settings.providers.autoCompactOnTurnLimit')}
+                  value={autoCompactOnTurnLimit}
+                  onChange={(value) => handleAutoCompactOnTurnLimitChange(value as AutoCompactTurnLimit)}
+                  hint={t('settings.providers.autoCompactOnTurnLimitDesc', {
+                    turns: String(AUTOCOMPACT_TURNS_THRESHOLD),
+                  })}
+                  size="md"
+                  options={[
+                    { value: 'default', label: t('settings.providers.autoCompactOnTurnLimitDefault') },
+                    { value: 'on', label: t('settings.providers.autoCompactOnTurnLimitOn') },
+                    { value: 'off', label: t('settings.providers.autoCompactOnTurnLimitOff') },
+                  ]}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -3193,6 +3356,8 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                   } else {
                     setAutoCompactPercent('')
                   }
+                  setAutoCompactOnTurnLimit(readAutoCompactTurnLimitFromEnv(env))
+                  setAutoCompactTurns(readAutoCompactTurnsFromEnv(env))
                   let parsedContextWindows: Record<string, number> = {}
                   if (typeof env[MODEL_CONTEXT_WINDOWS_ENV_KEY] === 'string') {
                     try {

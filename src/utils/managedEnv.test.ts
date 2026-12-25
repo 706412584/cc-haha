@@ -30,6 +30,7 @@ const originalEnv = {
   CC_HAHA_IMAGE_MODEL: process.env.CC_HAHA_IMAGE_MODEL,
   CC_HAHA_IMAGE_PROTOCOL: process.env.CC_HAHA_IMAGE_PROTOCOL,
   CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS,
+  CLAUDE_CODE_AUTOCOMPACT_TURNS: process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS,
 }
 
 function restoreEnv(key: keyof typeof originalEnv): void {
@@ -72,6 +73,7 @@ describe('managedEnv', () => {
     delete process.env.CC_HAHA_IMAGE_MODEL
     delete process.env.CC_HAHA_IMAGE_PROTOCOL
     delete process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS
+    delete process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS
   })
 
   afterEach(async () => {
@@ -102,6 +104,7 @@ describe('managedEnv', () => {
     restoreEnv('CC_HAHA_IMAGE_MODEL')
     restoreEnv('CC_HAHA_IMAGE_PROTOCOL')
     restoreEnv('CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS')
+    restoreEnv('CLAUDE_CODE_AUTOCOMPACT_TURNS')
   })
 
   test.each(['0', '1', undefined])('protects the General team preference %j through settings application', async (enabled) => {
@@ -207,6 +210,53 @@ describe('managedEnv', () => {
     expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
     applyConfigEnvironmentVariables()
     expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('originator: codex_cli_rs')
+  })
+
+  test('does not leak the active provider turn-limit autocompact env into host-managed sessions', async () => {
+    // The shared settings.json mirrors the active provider, which opted into
+    // turn-limit compaction. A session pinned to a provider that did not opt in
+    // carries no CLAUDE_CODE_AUTOCOMPACT_TURNS in its explicit spawn env; the
+    // active provider's value must not reach it through settings.
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 11,
+      activeId: 'turn-limit-on',
+      providers: [{
+        id: 'turn-limit-on', presetId: 'custom', name: 'Fixture', apiKey: 'fake-key',
+        baseUrl: 'https://fixture.invalid', autoCompactOnTurnLimit: true,
+        models: { main: 'fixture-main', haiku: 'fixture-small', sonnet: 'fixture-medium', opus: 'fixture-large' },
+      }],
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      providerEnvOwner: 'turn-limit-on',
+      env: { CLAUDE_CODE_AUTOCOMPACT_TURNS: '90' },
+    })
+    process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBeUndefined()
+    applyConfigEnvironmentVariables()
+    expect(process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBeUndefined()
+  })
+
+  test('applies the active provider turn-limit autocompact env for standalone CLI sessions', async () => {
+    await writeJson(path.join(tmpDir, 'cc-haha', 'providers.json'), {
+      schemaVersion: 11,
+      activeId: 'turn-limit-custom',
+      providers: [{
+        id: 'turn-limit-custom', presetId: 'custom', name: 'Fixture', apiKey: 'fake-key',
+        baseUrl: 'https://fixture.invalid', autoCompactOnTurnLimit: 120,
+        models: { main: 'fixture-main', haiku: 'fixture-small', sonnet: 'fixture-medium', opus: 'fixture-large' },
+      }],
+    })
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      providerEnvOwner: 'turn-limit-custom',
+      env: { CLAUDE_CODE_AUTOCOMPACT_TURNS: '120' },
+    })
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
+    applyConfigEnvironmentVariables()
+    expect(process.env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
   })
 
   test.each(['active', 'previous'])('loads the subagent override only from its matching settings owner %s', async (owner) => {

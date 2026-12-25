@@ -135,6 +135,15 @@ export type SavedProvider = {
   model1mSupport?: Model1mSupport
   autoCompactWindow?: number
   autoCompactPercent?: number
+  /**
+   * Turn-limit handling for relays that cap a conversation's turn count
+   * (e.g. `session_turn_limit_exceeded`). Unset: no proactive compaction, but
+   * a turn that dies with the cap still auto-submits `/compact`. true: also
+   * injects the default threshold (`CLAUDE_CODE_AUTOCOMPACT_TURNS=90`).
+   * positive number: injects that custom assistant-reply threshold. false:
+   * injects `0` and disables the post-400 compaction handler.
+   */
+  autoCompactOnTurnLimit?: boolean | number
   modelContextWindows?: ModelContextWindows
   modelMaxOutputTokens?: Record<string, number>
   toolSearchEnabled?: boolean
@@ -177,6 +186,7 @@ export type CreateProviderInput = {
   model1mSupport?: Model1mSupport
   autoCompactWindow?: number
   autoCompactPercent?: number
+  autoCompactOnTurnLimit?: boolean | number
   modelContextWindows?: ModelContextWindows
   modelMaxOutputTokens?: Record<string, number>
   toolSearchEnabled?: boolean
@@ -200,6 +210,7 @@ export type UpdateProviderInput = {
   model1mSupport?: Model1mSupport | null
   autoCompactWindow?: number | null
   autoCompactPercent?: number | null
+  autoCompactOnTurnLimit?: boolean | number | null
   modelContextWindows?: ModelContextWindows | null
   modelMaxOutputTokens?: Record<string, number> | null
   toolSearchEnabled?: boolean

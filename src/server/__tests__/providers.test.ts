@@ -1316,6 +1316,22 @@ describe('ProviderService', () => {
       expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBeUndefined()
     })
 
+    test('autoCompactOnTurnLimit accepts a custom positive turn threshold', async () => {
+      const svc = new ProviderService()
+      const added = await svc.addProvider(sampleInput({ autoCompactOnTurnLimit: 120 }))
+      await svc.activateProvider(added.id)
+
+      let settings = await readSettings()
+      let env = settings.env as Record<string, string>
+      expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('120')
+
+      await svc.updateProvider(added.id, { autoCompactOnTurnLimit: true })
+
+      settings = await readSettings()
+      env = settings.env as Record<string, string>
+      expect(env.CLAUDE_CODE_AUTOCOMPACT_TURNS).toBe('90')
+    })
+
     test('should normalize empty model mappings before syncing settings', async () => {
       const svc = new ProviderService()
       const provider = await svc.addProvider(sampleInput({
