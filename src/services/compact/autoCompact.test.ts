@@ -11,6 +11,7 @@ import {
   isIneffectiveCompaction,
   shouldAutoCompact,
   shouldThrottleAutoCompact,
+  AUTOCOMPACT_TURNS_ENV_KEY,
   type AutoCompactTrackingState,
 } from './autoCompact.js'
 import type { CompactionResult } from './compact.js'
@@ -643,5 +644,61 @@ describe('percentage-based auto-compact threshold (#2098)', () => {
       () => getAutoCompactThreshold('scoped/model'),
     )
     expect(threshold).toBe(150_000)
+  })
+})
+
+describe('proactive relay turn-limit auto compact', () => {
+  let originalTurns: string | undefined
+  let originalWindows: string | undefined
+
+  beforeEach(() => {
+    originalTurns = process.env[AUTOCOMPACT_TURNS_ENV_KEY]
+    originalWindows = process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    delete process.env[AUTOCOMPACT_TURNS_ENV_KEY]
+    process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = JSON.stringify({ 'turn-test': 1_000_000 })
+  })
+
+  afterEach(() => {
+    if (originalTurns === undefined) delete process.env[AUTOCOMPACT_TURNS_ENV_KEY]
+    else process.env[AUTOCOMPACT_TURNS_ENV_KEY] = originalTurns
+    if (originalWindows === undefined) delete process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY]
+    else process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = originalWindows
+  })
+
+  const assistantTurns = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      type: 'assistant',
+      message: {
+        id: `turn-${index}`,
+        model: 'turn-test',
+        content: [{ type: 'text', text: 'ok' }],
+        usage: {
+          input_tokens: 1,
+          output_tokens: 1,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+        },
+      },
+    })) as never
+
+  test('compacts at 90 assistant replies even below the token threshold', async () => {
+    expect(await shouldAutoCompact(assistantTurns(89), 'turn-test')).toBe(false)
+    expect(await shouldAutoCompact(assistantTurns(90), 'turn-test')).toBe(true)
+  })
+
+  test('ignores user messages when counting turns', async () => {
+    const users = Array.from({ length: 200 }, () => ({
+      type: 'user',
+      message: { role: 'user', content: 'hello' },
+    })) as never
+    expect(await shouldAutoCompact(users, 'turn-test')).toBe(false)
+  })
+
+  test('CLAUDE_CODE_AUTOCOMPACT_TURNS overrides the threshold and 0 disables it', async () => {
+    process.env[AUTOCOMPACT_TURNS_ENV_KEY] = '10'
+    expect(await shouldAutoCompact(assistantTurns(9), 'turn-test')).toBe(false)
+    expect(await shouldAutoCompact(assistantTurns(10), 'turn-test')).toBe(true)
+    process.env[AUTOCOMPACT_TURNS_ENV_KEY] = '0'
+    expect(await shouldAutoCompact(assistantTurns(120), 'turn-test')).toBe(false)
   })
 })

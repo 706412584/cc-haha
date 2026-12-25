@@ -79,6 +79,39 @@ export const WARNING_THRESHOLD_BUFFER_TOKENS = 20_000
 export const ERROR_THRESHOLD_BUFFER_TOKENS = 20_000
 export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
 
+/**
+ * Code Council fork — proactive relay turn-limit compaction.
+ *
+ * 星驰 / keyruo (Codex relays) refuse a conversation with
+ * `400 session_turn_limit_exceeded` once the request carries ~100 assistant
+ * replies. Measured 2026-12-25: 100 alternating text replies are refused while
+ * 105 tool rounds still pass, so the count is derived from the request content
+ * and is never bound to the session id. The token threshold alone can leave a
+ * conversation under the context limit but at the relay's reply cap (e.g.
+ * 243K tokens against a 350K window), so compact at 90 assistant replies.
+ * `CLAUDE_CODE_AUTOCOMPACT_TURNS` overrides the threshold (0 disables).
+ */
+export const AUTOCOMPACT_ASSISTANT_TURNS = 90
+export const AUTOCOMPACT_TURNS_ENV_KEY = 'CLAUDE_CODE_AUTOCOMPACT_TURNS'
+
+/** Assistant replies in the current (post-compact-boundary) context. */
+export function countAssistantTurns(messages: readonly Message[]): number {
+  let turns = 0
+  for (const message of messages) {
+    if (message.type === 'assistant') turns += 1
+  }
+  return turns
+}
+
+function getAssistantTurnAutoCompactThreshold(): number | undefined {
+  const raw = process.env[AUTOCOMPACT_TURNS_ENV_KEY]
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+  }
+  return AUTOCOMPACT_ASSISTANT_TURNS
+}
+
 // Stop trying autocompact after this many consecutive failures.
 // BQ 2026-03-10: 1,279 sessions had 50+ consecutive failures (up to 3,272)
 // in a single session, wasting ~250K API calls/day globally.
@@ -377,8 +410,10 @@ export async function shouldAutoCompact(
     tokenCount,
     model,
   )
+  if (isAboveAutoCompactThreshold) return true
 
-  return isAboveAutoCompactThreshold
+  const turnThreshold = getAssistantTurnAutoCompactThreshold()
+  return turnThreshold !== undefined && countAssistantTurns(messages) >= turnThreshold
 }
 
 // 方案2 predicate (pure, exported for tests): suppress proactive autocompaction
