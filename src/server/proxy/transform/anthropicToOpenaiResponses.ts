@@ -13,6 +13,7 @@ import type {
   OpenAIResponsesInputContentPart,
 } from './types.js'
 import { stripLeadingBillingHeader } from './billingHeader.js'
+import { stripClaudeCodeIdentityPrefix } from './clientIdentity.js'
 import { normalizeOpenAIReasoningEffort } from './effort.js'
 import { isForwardableImageUrl, unfowardableImageUrlText } from './imageUrlSource.js'
 import { decodeOpenAIReasoningEnvelope } from './openaiReasoning.js'
@@ -53,11 +54,15 @@ export function anthropicToOpenaiResponses(
 
   // system → instructions, minus the leading billing attribution: its
   // rotating cch= signature would change the prefix every turn and defeat
-  // upstream prompt caching.
+  // upstream prompt caching. The Claude Code identity prefix is dropped too:
+  // Codex-whitelisting gateways reject instructions carrying it with 403
+  // client_not_allowed (see clientIdentity.ts).
   if (body.system) {
+    const stripSystem = (text: string): string =>
+      stripClaudeCodeIdentityPrefix(stripLeadingBillingHeader(text))
     const instructions = typeof body.system === 'string'
-      ? stripLeadingBillingHeader(body.system)
-      : body.system.map((b) => stripLeadingBillingHeader(b.text)).filter(Boolean).join('\n')
+      ? stripSystem(body.system)
+      : body.system.map((b) => stripSystem(b.text)).filter(Boolean).join('\n')
     if (instructions) {
       result.instructions = instructions
     }

@@ -15,6 +15,7 @@ import type {
   OpenAITool,
 } from './types.js'
 import { stripLeadingBillingHeader } from './billingHeader.js'
+import { stripClaudeCodeIdentityPrefix } from './clientIdentity.js'
 import { normalizeOpenAIReasoningEffort } from './effort.js'
 import { isForwardableImageUrl, unfowardableImageUrlText } from './imageUrlSource.js'
 import { resolveRequestCompatibility, type RequestCompatibilityOptions } from './requestCompatibility.js'
@@ -61,11 +62,15 @@ export function anthropicToOpenaiChat(
 
   // Convert system prompt, minus the leading billing attribution: its
   // rotating cch= signature would change the prefix every turn and defeat
-  // upstream prompt caching.
+  // upstream prompt caching. The Claude Code identity prefix is dropped too:
+  // client-whitelisting gateways reject system messages carrying it with 403
+  // client_not_allowed (see clientIdentity.ts).
   if (body.system) {
+    const stripSystem = (text: string): string =>
+      stripClaudeCodeIdentityPrefix(stripLeadingBillingHeader(text))
     const text = typeof body.system === 'string'
-      ? stripLeadingBillingHeader(body.system)
-      : body.system.map((b) => stripLeadingBillingHeader(b.text)).filter(Boolean).join('\n')
+      ? stripSystem(body.system)
+      : body.system.map((b) => stripSystem(b.text)).filter(Boolean).join('\n')
     if (text) {
       messages.push({ role: 'system', content: text })
     }

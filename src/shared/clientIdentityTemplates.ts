@@ -41,7 +41,7 @@ export const CLAUDE_CODE_IDENTITY_HEADERS = [
  * official-login path) — the test module pins that relationship so the two
  * constants cannot drift apart silently.
  */
-export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.174.0'
+export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.180.0'
 
 /**
  * The Codex CLI identity set, as accepted by gateways that whitelist official
@@ -51,7 +51,11 @@ export const CODEX_IDENTITY_TEMPLATE_VERSION = '0.174.0'
  * Header names/values mirror what openai/codex `codex-rs` actually sends on
  * Responses requests as of ~0.174.0 (client.rs build_responses_headers +
  * codex-api requests/headers.rs; full set captured from a live 0.174.0
- * `codex exec` request on 2026-12-06):
+ * `codex exec` request on 2026-12-06). The reported version tracks latest
+ * @openai/codex (0.180.0 re-verified against gateways on 2026-12-25; 0.180.0
+ * adds `x-codex-turn-metadata` and a body `client_metadata` object, which the
+ * template still omits on purpose because the whitelist checks pass without
+ * them):
  * - `session-id` (hyphenated): the CLI stopped sending the underscored
  *   `session_id` spelling in #22193 (2026-05-13) because some proxies reject
  *   underscore header names. zzzcoding's client check reads THIS header —
