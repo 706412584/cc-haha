@@ -84,12 +84,15 @@ export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
  *
  * 星驰 / keyruo (Codex relays) refuse a conversation with
  * `400 session_turn_limit_exceeded` once the request carries ~100 assistant
- * replies. Measured 2026-12-25: 100 alternating text replies are refused while
- * 105 tool rounds still pass, so the count is derived from the request content
- * and is never bound to the session id. The token threshold alone can leave a
- * conversation under the context limit but at the relay's reply cap (e.g.
- * 243K tokens against a 350K window), so compact at 90 assistant replies.
- * `CLAUDE_CODE_AUTOCOMPACT_TURNS` overrides the threshold (0 disables).
+ * replies. Measured 2026-12-25: a tool-free conversation is refused at 100
+ * assistant replies (99 passes); once the history has any tool call the cap
+ * is a total of 106 assistant replies (105 passes, any text/tool mix) and a
+ * single tool round lifts a 100-text-turn history past the 100 line. The
+ * count is derived from the request content, never bound to the session id.
+ * The token threshold alone can leave a conversation under the context limit
+ * but at the relay's reply cap (e.g. 243K tokens against a 350K window), so
+ * compact at 90 assistant replies. CLAUDE_CODE_AUTOCOMPACT_TURNS overrides
+ * the threshold (0 disables).
  */
 export const AUTOCOMPACT_ASSISTANT_TURNS = 90
 export const AUTOCOMPACT_TURNS_ENV_KEY = 'CLAUDE_CODE_AUTOCOMPACT_TURNS'
