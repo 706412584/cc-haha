@@ -56,6 +56,7 @@ import {
 import {
   extractConnectionErrorDetails,
   hasAPIErrorType,
+  parseRelayWrappedError,
 } from './errorUtils.js'
 import { isLocalProtocolProxy } from './outputBudget.js'
 import { StreamEndedEarlyError } from './streamFallback.js'
@@ -1222,6 +1223,15 @@ function shouldRetry(error: APIError): boolean {
   // (context overflow was filtered above), so retry it rather than surfacing
   // "Retried 0 times".
   if (hasAPIErrorType(error, 'upstream_error')) {
+    return true
+  }
+
+  // The local proxy also normalizes relay error bodies to `api_error` and puts
+  // the original body in the message (`Upstream returned HTTP 400: {...}`).
+  // Read the relay's own type back out so wrapped transient failures still
+  // retry instead of surfacing "Retried 0 times".
+  const relayWrapped = parseRelayWrappedError(error)
+  if (relayWrapped?.type === 'get_channel_failed' || relayWrapped?.type === 'upstream_error') {
     return true
   }
 

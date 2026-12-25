@@ -443,6 +443,47 @@ describe('withRetry statusless transient API errors', () => {
     expect(recovered).toBe('recovered')
     expect(attempts).toBe(2)
   })
+
+  test('retries an HTTP 400 upstream_error that the local proxy re-wrapped as api_error', async () => {
+    // The local proxy answers relay failures with
+    // { type: 'error', error: { type: 'api_error', message: 'Upstream returned HTTP 400: <relay body>' } },
+    // so hasAPIErrorType() only sees `api_error`. The relay's own type has to
+    // be read back out of the message, otherwise a transient 400 surfaces as
+    // "Retried 0 times" and the user's "继续" fails immediately.
+    const relayBody = { error: { message: 'Upstream request failed', type: 'upstream_error' } }
+    const proxyBody = {
+      type: 'error',
+      error: {
+        type: 'api_error',
+        message: `Upstream returned HTTP 400: ${JSON.stringify(relayBody)}`,
+      },
+    }
+    const error = APIError.generate(400, proxyBody, undefined, new Headers())
+    let attempts = 0
+    const generator = withRetry(
+      async () => ({} as Anthropic),
+      async () => {
+        attempts += 1
+        if (attempts === 1) throw error
+        return 'recovered'
+      },
+      {
+        model: 'claude-test',
+        thinkingConfig: { type: 'disabled' },
+        maxRetries: 1,
+      },
+    )
+    let recovered = ''
+    for (;;) {
+      const next = await generator.next()
+      if (next.done) {
+        recovered = next.value
+        break
+      }
+    }
+    expect(recovered).toBe('recovered')
+    expect(attempts).toBe(2)
+  })
 })
 
 describe('CannotRetryError retry metadata', () => {

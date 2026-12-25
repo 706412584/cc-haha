@@ -222,6 +222,65 @@ export function hasAPIErrorType(
   return error instanceof APIError && types.includes(getAPIErrorType(error) ?? '')
 }
 
+export type RelayWrappedErrorInfo = {
+  status?: number
+  type?: string
+  code?: string
+  message?: string
+}
+
+/**
+ * Unwrap the local proxy's upstream-error envelope:
+ *   { type: 'error', error: { type: 'api_error', message: 'Upstream returned HTTP 400: <raw body>' } }
+ * The proxy normalizes the outer type to `api_error` for the SDK, so a relay's
+ * own `upstream_error` / `get_channel_failed` type only survives inside the
+ * message text. Retry and presentation logic need to read it from there.
+ */
+export function parseRelayWrappedError(error: unknown): RelayWrappedErrorInfo | null {
+  if (!(error instanceof APIError)) return null
+  const candidates: string[] = []
+  const body = error.error as unknown
+  if (body && typeof body === 'object') {
+    const nested = (body as { error?: { message?: unknown } }).error
+    if (nested && typeof nested.message === 'string') candidates.push(nested.message)
+  }
+  if (typeof error.message === 'string') candidates.push(error.message)
+  for (const candidate of candidates) {
+    const match = /^Upstream returned HTTP (\d{3}):\s*([\s\S]*)$/.exec(candidate.trim())
+    if (!match) continue
+    try {
+      const parsed = JSON.parse(match[2]!) as {
+        error?: {
+          type?: unknown
+          code?: unknown
+          message?: unknown
+          error?: { type?: unknown; message?: unknown }
+        }
+      }
+      const inner = parsed?.error
+      if (!inner || typeof inner !== 'object') continue
+      const type = typeof inner.type === 'string'
+        ? inner.type
+        : typeof inner.error?.type === 'string' ? inner.error.type : undefined
+      const code = typeof inner.code === 'string' ? inner.code : undefined
+      const message = typeof inner.message === 'string'
+        ? inner.message
+        : typeof inner.error?.message === 'string' ? inner.error.message : undefined
+      if (type || code || message) {
+        return {
+          status: Number(match[1]),
+          ...(type ? { type } : {}),
+          ...(code ? { code } : {}),
+          ...(message ? { message } : {}),
+        }
+      }
+    } catch {
+      // Malformed/truncated relay body: leave it to the normal error path.
+    }
+  }
+  return null
+}
+
 export function formatAPIError(error: APIError): string {
   // Extract connection error details from the cause chain
   const connectionDetails = extractConnectionErrorDetails(error)

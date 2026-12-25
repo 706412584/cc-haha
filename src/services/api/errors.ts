@@ -58,6 +58,7 @@ import {
   extractConnectionErrorDetails,
   formatAPIError,
   hasAPIErrorType,
+  parseRelayWrappedError,
   sanitizeRetryDiagnosticText,
 } from './errorUtils.js'
 import {
@@ -952,7 +953,8 @@ export function getAssistantMessageFromError(
     })
   }
 
-  if (hasAPIErrorType(error, 'upstream_error')) {
+  const relayWrapped = parseRelayWrappedError(error)
+  if (hasAPIErrorType(error, 'upstream_error') || relayWrapped?.type === 'upstream_error') {
     return createAssistantAPIErrorMessage({
       content: `${API_ERROR_MESSAGE_PREFIX}: Upstream service is temporarily unavailable. Please try again.`,
       error: 'server_error',
@@ -960,7 +962,7 @@ export function getAssistantMessageFromError(
     })
   }
 
-  if (hasAPIErrorType(error, 'get_channel_failed')) {
+  if (hasAPIErrorType(error, 'get_channel_failed') || relayWrapped?.type === 'get_channel_failed') {
     return createAssistantAPIErrorMessage({
       content: `${API_ERROR_MESSAGE_PREFIX}: 中转服务商通道繁忙，请稍后重试`,
       error: 'server_error',

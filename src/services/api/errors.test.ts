@@ -17,6 +17,7 @@ import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
   parsePromptTooLongTokenCounts,
 } from './errors.js'
+import { parseRelayWrappedError } from './errorUtils.js'
 
 describe('invalid image API errors', () => {
   test('maps malformed image rejections to a recoverable synthetic error', () => {
@@ -980,5 +981,64 @@ describe('provider usage limits reported as 401/403 (#1208)', () => {
       const msg = getAssistantMessageFromError(apiError(status, 'authentication_error', message), MODEL)
       expect(msg.error).toBe('authentication_failed')
     }
+  })
+})
+
+describe('relay errors re-wrapped by the local proxy', () => {
+  const MODEL = 'gpt-6.3-astra'
+  // What the proxy returns when the relay answers HTTP 400 with
+  // {"error":{"message":"Upstream request failed","type":"upstream_error"}}.
+  const proxyWrapped = (relayBody: unknown, status = 400) => APIError.generate(
+    status,
+    {
+      type: 'error',
+      error: {
+        type: 'api_error',
+        message: `Upstream returned HTTP ${status}: ${JSON.stringify(relayBody)}`,
+      },
+    },
+    undefined,
+    new Headers(),
+  )
+  const textOf = (msg: ReturnType<typeof getAssistantMessageFromError>) => {
+    const block = msg.message.content[0]
+    return block && block.type === 'text' ? block.text : ''
+  }
+
+  test('recovers the relay upstream_error type from the proxy message', () => {
+    const error = proxyWrapped({ error: { message: 'Upstream request failed', type: 'upstream_error' } })
+    expect(parseRelayWrappedError(error)).toEqual({
+      status: 400,
+      type: 'upstream_error',
+      message: 'Upstream request failed',
+    })
+  })
+
+  test('recovers a relay get_channel_failed type from the proxy message', () => {
+    const error = proxyWrapped({ error: { message: 'No available channel', type: 'get_channel_failed', code: 'channel_busy' } })
+    expect(parseRelayWrappedError(error)).toEqual({
+      status: 400,
+      type: 'get_channel_failed',
+      code: 'channel_busy',
+      message: 'No available channel',
+    })
+  })
+
+  test('ignores a plain proxy api_error that carries no relay envelope', () => {
+    const error = APIError.generate(
+      400,
+      { type: 'error', error: { type: 'api_error', message: 'Invalid JSON in request body' } },
+      undefined,
+      new Headers(),
+    )
+    expect(parseRelayWrappedError(error)).toBeNull()
+  })
+
+  test('maps a wrapped upstream_error to a retryable server_error message', () => {
+    const error = proxyWrapped({ error: { message: 'Upstream request failed', type: 'upstream_error' } })
+    const msg = getAssistantMessageFromError(error, MODEL)
+    expect(msg.error).toBe('server_error')
+    expect(textOf(msg)).toBe('API Error: Upstream service is temporarily unavailable. Please try again.')
+    expect(categorizeRetryableAPIError(error)).toBe('server_error')
   })
 })
