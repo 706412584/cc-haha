@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import * as fsPromises from 'fs/promises'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 
 import {
@@ -203,14 +203,20 @@ describe('DiskTaskOutput', () => {
   test('refuses to write after the output file is replaced', async () => {
     const id = 'replaced-output'
     const outputPath = await initTaskOutput(id)
+    const displacedPath = `${outputPath}.displaced`
     try {
-      rmSync(outputPath)
+      // Keep the original inode allocated while creating the replacement.
+      // Filesystems that recycle a freed inode immediately (Linux CI) can hand
+      // rm + recreate the same dev/ino, which makes the identity check look
+      // like a match even though the path now names a different file.
+      renameSync(outputPath, displacedPath)
       writeFileSync(outputPath, 'attacker')
       const output = new DiskTaskOutput(id, 128)
       output.append('secret')
       await output.flush()
       expect(readFileSync(outputPath, 'utf8')).toBe('attacker')
     } finally {
+      rmSync(displacedPath, { force: true })
       await cleanupTaskOutput(id)
     }
   })

@@ -2231,6 +2231,10 @@ describe('Antigravity ACP server core & integration', () => {
       })
       expect(midTurnSteerRes).toEqual({ routed: true, delivery: 'steering', formattedPrompt: '@reader ping' })
       await waitUntil(() => received.filter(m => m.type === 'message_complete').length > busyTurnDoneBefore)
+      // The fake ACP settles the superseded prompt immediately and streams the
+      // steered chunk on a 30ms timer; under coverage instrumentation the
+      // completion can reach `received` before that chunk, so wait for it.
+      await waitUntil(() => received.some(m => m.type === 'content_delta' && typeof m.text === 'string' && m.text.includes('Steered:@reader ping')))
       expect(received.some(m => m.type === 'content_delta' && typeof m.text === 'string' && m.text.includes('Steered:@reader ping'))).toBe(true)
 
       const permBusyBefore = received.filter(m => m.type === 'permission_request').length
@@ -2978,6 +2982,7 @@ describe('Antigravity ACP server core & integration', () => {
       expect(received.filter(m => m.type === 'error').slice(errorsBeforeSteer)).toHaveLength(0)
       expect(received.filter(m => m.type === 'message_complete')).toHaveLength(completesBeforeSteer + 1)
       expect(received.some(m => m.type === 'user_message_replay' && m.content === '怎么样了')).toBe(true)
+      await waitUntil(() => received.some(m => m.type === 'content_delta' && m.text.includes('Steered:怎么样了')))
       expect(received.some(m => m.type === 'content_delta' && m.text.includes('Steered:怎么样了'))).toBe(true)
 
       const completeMsg = received.filter(m => m.type === 'message_complete').at(-1) as Extract<ServerMessage, { type: 'message_complete' }>
