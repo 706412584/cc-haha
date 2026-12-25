@@ -4,7 +4,7 @@ import type { ApiClient } from '../../core/client'
 import { formatRate } from '../../core/streamRate'
 import type { TokenUsage } from '../../core/types'
 import { DetentSheet } from '../DetentSheet'
-import { Callout, Icon, Mono, Spinner, useColors } from '../kit'
+import { Button, Callout, Icon, Mono, Spinner, useColors } from '../kit'
 import { type } from '../palette'
 import { Text } from '../Text'
 import {
@@ -155,6 +155,9 @@ export function ContextSheet({
   loading,
   failed,
   onRetry,
+  onCompact,
+  compactDisabled = false,
+  compacting = false,
 }: {
   visible: boolean
   onClose(): void
@@ -167,6 +170,10 @@ export function ContextSheet({
   loading?: boolean
   failed?: boolean
   onRetry?(): void
+  /** 手动压缩上下文（Code Council 定制）：发一条 `/compact`，等电脑端压缩完成。 */
+  onCompact?(): void
+  compactDisabled?: boolean
+  compacting?: boolean
 }) {
   const colors = useColors()
   const categories = categoryRows(snapshot)
@@ -259,6 +266,18 @@ export function ContextSheet({
               <Row key={row.key} label={row.label} value={row.value} first={index === 0} />
             ))}
           </Section>
+        ) : null}
+
+        {onCompact ? (
+          <Button
+            testID="context-compact-button"
+            title={compacting ? '正在压缩…' : '压缩上下文'}
+            variant="secondary"
+            icon="layers"
+            disabled={compactDisabled}
+            busy={compacting}
+            onPress={onCompact}
+          />
         ) : null}
       </View>
     </DetentSheet>

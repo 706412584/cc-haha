@@ -939,6 +939,14 @@ function ChatSession({
     }
     return false
   }
+  /** 手动压缩上下文（Code Council 定制）：和桌面端上下文面板的「压缩上下文」一致，发一条 `/compact`。 */
+  function compactContext() {
+    if (!ready || busy || workspaceMissing) return
+    if (dispatch({ type: 'user_message', content: '/compact' })) {
+      setPanel(null)
+      showLatest()
+    }
+  }
   async function rename() {
     const nextTitle = titleDraft.trim()
     if (!client || !nextTitle || working) return
@@ -1712,6 +1720,9 @@ function ChatSession({
         loading={insight.loading}
         failed={insight.failed}
         onRetry={insight.reload}
+        onCompact={compactContext}
+        compactDisabled={!ready || busy || workspaceMissing}
+        compacting={state.status === 'compacting'}
       />
       <ActivitySheet
         visible={panel === 'activity'}
