@@ -32,7 +32,7 @@ Android OTA 的三处仓库锚点必须一起核对：移动端 `mobile/src/core
 | 接口AI（jiekouai）可选、无广告 | `providerPresets.json:147` | 无 `deprecated`、无 `featured`、无推荐码 |
 | 去广告策略：上游赞助位剔除（aruhub 无 sponsor 星标；opencode-go 无 `?ref=`） | `providerPresets.json` | grep `?ref=`、`Sponsor`、`aria-label="Sponsor"` 为 0；`featuredIds === []`（`desktop/src/config/providerPresets.test.ts`） |
 | 中性 promoText 保留（zhipu 邀请链接、LM Studio/Ollama 配置说明） | `providerPresets.json:67,441,460` | 合并 diff 审查时不误删 |
-| ★ relay 重试：`get_channel_failed` + `api_error` 5xx | `src/services/api/withRetry.ts:294-298,1087,1095` | grep `get_channel_failed` 非零；`withRetry.test.ts` 对应用例绿 |
+| ★ relay 重试：`get_channel_failed` + `api_error` 5xx + `upstream_error`（含星驰 HTTP 400 `Upstream request failed` 包装） | `src/services/api/withRetry.ts`（`shouldRetry` / `isRetryableStreamError`） | grep `get_channel_failed` 非零；`withRetry.test.ts` 对应用例绿（含 400 upstream_error 重试） |
 | ★ `thinking` 透传（reasoning_content / reasoning 双向） | `src/server/proxy/transform/openaiChatToAnthropic.ts:35-37`、`anthropicToOpenaiChat.ts` | grep `reasoning_content`；上游合并不得条件化该透传 |
 | ★ `xhigh` 推理档（K3/兼容模型），含 ultracode/max 档位 | `src/commands/effort/effort.tsx:30`、`src/server/services/providerRuntimeEnv.ts`（grep `xhigh_effort`） | ModelSelector / ReasoningEffortPopover 测试绿 |
 | Provider 运行时环境官方账号分支（OpenAI/Grok OAuth runtime env） | `src/server/services/providerRuntimeEnv.ts` | grep `buildOpenAIOfficialRuntimeEnv`、`buildGrokOfficialRuntimeEnv` |

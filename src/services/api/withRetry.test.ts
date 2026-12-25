@@ -414,6 +414,35 @@ describe('withRetry statusless transient API errors', () => {
     await expect(typed400Generator.next()).rejects.toThrow('deterministic gateway rejection')
     expect(typed400Attempts).toBe(1)
   })
+
+  test('retries an HTTP 400 upstream_error wrapper from a relay', async () => {
+    const body = { error: { message: 'Upstream request failed', type: 'upstream_error' } }
+    const error = new APIError(400, body, JSON.stringify(body), undefined)
+    let attempts = 0
+    const generator = withRetry(
+      async () => ({} as Anthropic),
+      async () => {
+        attempts += 1
+        if (attempts === 1) throw error
+        return 'recovered'
+      },
+      {
+        model: 'claude-test',
+        thinkingConfig: { type: 'disabled' },
+        maxRetries: 1,
+      },
+    )
+    let recovered = ''
+    for (;;) {
+      const next = await generator.next()
+      if (next.done) {
+        recovered = next.value
+        break
+      }
+    }
+    expect(recovered).toBe('recovered')
+    expect(attempts).toBe(2)
+  })
 })
 
 describe('CannotRetryError retry metadata', () => {

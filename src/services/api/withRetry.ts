@@ -1216,6 +1216,15 @@ function shouldRetry(error: APIError): boolean {
     return true
   }
 
+  // Relays also return an explicit `upstream_error` wrapper on HTTP 400 (e.g.
+  // 星驰 {"error":{"message":"Upstream request failed","type":"upstream_error"}}).
+  // That type means a transient upstream dependency failure, not a bad request
+  // (context overflow was filtered above), so retry it rather than surfacing
+  // "Retried 0 times".
+  if (hasAPIErrorType(error, 'upstream_error')) {
+    return true
+  }
+
   // Check for max tokens context overflow errors that we can handle
   if (parseMaxTokensContextOverflowError(error)) {
     return true
