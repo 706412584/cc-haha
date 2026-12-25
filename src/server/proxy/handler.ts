@@ -80,8 +80,8 @@ import {
 import { resolveModelApiBaseUrl, resolveModelApiRule } from '../../shared/modelApiFormats.js'
 import { applyUpstreamHeaders, resolveUpstreamHeaders, UPSTREAM_SESSION_ID_PLACEHOLDER } from './upstreamHeaders.js'
 import {
+  SESSION_LIMIT_ERROR_CODE,
   getEffectiveUpstreamSessionId,
-  isRotatableSessionLimitError,
   markUpstreamSessionSuccess,
   recordSessionLimitExceeded,
   templateCarriesSessionId,
@@ -537,7 +537,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   const networkSettings = resolveProviderNetworkSettings(await loadNetworkSettings(), config.proxy)
   const traceContext = buildProxyTraceContext(req, config, body)
   const inboundSessionId = req.headers.get('x-claude-code-session-id')
-  const basePromptCacheKey = resolvePromptCacheKey(body, inboundSessionId)
+  const promptCacheKey = resolvePromptCacheKey(body, inboundSessionId)
   // Fork feature — per-session Fast mode: the CLI marks a Fast session with an
   // internal header (see SERVICE_TIER_OVERRIDE_HEADER). It overrides the
   // provider-level serviceTier for this request only; any other value is
@@ -558,33 +558,23 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   const modelApiFormat = modelApiRule?.apiFormat
   const apiFormat = modelApiFormat ?? config.apiFormat
   const upstreamBaseUrl = resolveModelApiBaseUrl(baseUrl, modelApiRule)
-  // Relays that count requests or model turns per conversation id refuse the
-  // conversation with `session_request_limit_exceeded` /
-  // `session_turn_limit_exceeded` once the cap is hit. The request body already
-  // re-sends the full history, so only the identities sent upstream need to
-  // change — see sessionRotation.ts. Rotation applies when the conversation id
-  // actually travels upstream: a preset's `$SESSION_ID` template OR the user's
-  // customHeaders carrying the same placeholder.
+  // Relays that count requests per conversation id refuse the conversation with
+  // `session_request_limit_exceeded` once its cap is hit. The request body
+  // already re-sends the full history, so only the id sent upstream needs to
+  // change — see sessionRotation.ts. The local session identity (trace,
+  // prompt-cache routing) keeps using the inbound id. Rotation applies when the
+  // conversation id actually travels upstream: a preset's `$SESSION_ID`
+  // template OR the user's customHeaders carrying the same placeholder.
   const sessionRotationEnabled = templateCarriesSessionId(config.upstreamHeaders)
     || Object.values(config.upstreamHeaders).some(value => value.includes(UPSTREAM_SESSION_ID_PLACEHOLDER))
     || customHeadersCarrySessionId(config.customHeaders)
   const effectiveUpstreamSessionId = inboundSessionId && sessionRotationEnabled
     ? getEffectiveUpstreamSessionId(inboundSessionId)
     : inboundSessionId
-  // Keep prompt_cache_key in lockstep with a rotated upstream session id.
-  // Relays may count their conversation cap on the Responses prompt cache key
-  // rather than the header template; leaving it on the inbound id would make
-  // the rotated identity only half-applied. Without an active rotation the
-  // original resolution (metadata user_id or inbound header) is untouched.
-  const promptCacheKey = sessionRotationEnabled
-    && effectiveUpstreamSessionId && effectiveUpstreamSessionId !== inboundSessionId
-    ? effectiveUpstreamSessionId
-    : basePromptCacheKey
   const upstreamHeaders = resolveUpstreamHeaders(config.upstreamHeaders, { sessionId: effectiveUpstreamSessionId })
 
   const dispatchUpstream = async (
     upstreamHeaders: Record<string, string>,
-    promptCacheKeyOverride?: string,
   ): Promise<Response> => {
     if (apiFormat === 'anthropic') {
       // Anthropic-format providers normally connect directly to the upstream
@@ -710,7 +700,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
       isStream,
       networkSettings,
       traceContext,
-      promptCacheKeyOverride ?? promptCacheKey,
+      promptCacheKey,
       requestOptions,
       upstreamHeaders,
       req.signal,
@@ -721,22 +711,18 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
   try {
     let response = await dispatchUpstream(upstreamHeaders)
     if (response.status === 400) {
-      // Only the relay's own per-conversation limit codes trigger a retry;
-      // reading the (small) error body of an unrelated 400 stays bounded to
-      // this branch. A turn-limit refusal whose rotation is not eligible (no
-      // `$SESSION_ID` template) still passes through unchanged so
-      // conversationService can turn it into an automatic /compact. History is
-      // never trimmed here: that would drop tool context and hide the error.
+      // Only the relay's own request-limit code triggers a retry; reading the
+      // (small) error body of an unrelated 400 stays bounded to this branch.
+      // `session_turn_limit_exceeded` is deliberately returned to the SDK
+      // unchanged: conversationService turns it into an automatic /compact so
+      // the persisted transcript really shrinks. Silently trimming history
+      // here would drop tool context and hide the error from auto-compact.
       const errText = await response.clone().text().catch(() => '')
-      if (inboundSessionId && sessionRotationEnabled && isRotatableSessionLimitError(errText)) {
+      if (inboundSessionId && sessionRotationEnabled && errText.includes(SESSION_LIMIT_ERROR_CODE)) {
         const retrySessionId = recordSessionLimitExceeded(inboundSessionId, effectiveUpstreamSessionId ?? '')
         if (retrySessionId) {
-          console.log(`[Proxy] upstream session limit reached for session ${inboundSessionId}; retrying once with rotated session id ${retrySessionId}`)
-          response = await dispatchUpstream(
-            resolveUpstreamHeaders(config.upstreamHeaders, { sessionId: retrySessionId }),
-            retrySessionId,
-          )
-          if (response.ok) markUpstreamSessionSuccess(inboundSessionId)
+          console.log(`[Proxy] upstream session request limit reached for session ${inboundSessionId}; retrying once with rotated session id ${retrySessionId}`)
+          response = await dispatchUpstream(resolveUpstreamHeaders(config.upstreamHeaders, { sessionId: retrySessionId }))
         }
       }
     } else if (inboundSessionId && sessionRotationEnabled && response.ok && effectiveUpstreamSessionId !== inboundSessionId) {

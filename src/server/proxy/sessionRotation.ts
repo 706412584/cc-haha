@@ -3,17 +3,14 @@
  *
  * Some relays (OpenCode Zen Go, for example) count requests per conversation id
  * and refuse the whole conversation once the cap is hit, answering
- * `400 {"error":{"code":"session_request_limit_exceeded"}}`. Others cap model
- * replies per conversation (星驰/keyruo: `session_turn_limit_exceeded` after
- * 100 turns). The conversation itself is not lost — every request re-sends the
- * full history — so the cap only binds the identities the proxy sends upstream.
- * Rotating them (same conversation, fresh counter) lets the session continue
- * in place instead of forcing the user to export the transcript and start
- * over. The proxy rotates both the `$SESSION_ID` header template AND
- * `prompt_cache_key`, since relays may key their counter on either.
+ * `400 {"error":{"code":"session_request_limit_exceeded"}}`. The conversation
+ * itself is not lost — every request re-sends the full history — so the cap
+ * only binds the identity the proxy sends upstream. Rotating that id (same
+ * conversation, fresh counter) lets the session continue in place instead of
+ * forcing the user to export the transcript and start over.
  *
  * Rotation is deliberately narrow:
- * - Only the relay's own limit error codes trigger it, never any other 400.
+ * - Only the relay's own error code triggers it, never any other 400.
  * - Only presets whose upstream header template carries `$SESSION_ID` opt in;
  *   a relay that identifies the conversation by something else gains nothing
  *   from a rotated id, and the retry would double upstream traffic for nothing.
@@ -29,13 +26,6 @@ const MAX_ROTATIONS_PER_SESSION = 25
 const MAX_TRACKED_SESSIONS = 1000
 
 export const SESSION_LIMIT_ERROR_CODE = 'session_request_limit_exceeded'
-/** Relays also cap model-turn counts per conversation (e.g. 星驰's 100 轮). */
-export const TURN_LIMIT_ERROR_CODE = 'session_turn_limit_exceeded'
-
-/** Whether a 400 body is a per-conversation cap that a fresh upstream id can lift. */
-export function isRotatableSessionLimitError(errorText: string): boolean {
-  return errorText.includes(SESSION_LIMIT_ERROR_CODE) || errorText.includes(TURN_LIMIT_ERROR_CODE)
-}
 
 type RotationEntry = {
   count: number

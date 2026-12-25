@@ -8,7 +8,6 @@ import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { handleProxyRequest } from './handler.js'
 import {
   getEffectiveUpstreamSessionId,
-  isRotatableSessionLimitError,
   markUpstreamSessionSuccess,
   recordSessionLimitExceeded,
   resetSessionRotationForTests,
@@ -70,12 +69,6 @@ describe('upstream session-id rotation state', () => {
 
   test('an empty session id never rotates', () => {
     expect(recordSessionLimitExceeded('', '')).toBeNull()
-  })
-
-  test('recognizes both request-limit and turn-limit refusal codes', () => {
-    expect(isRotatableSessionLimitError('{"error":{"code":"session_request_limit_exceeded"}}')).toBe(true)
-    expect(isRotatableSessionLimitError('{"error":{"code":"session_turn_limit_exceeded"}}')).toBe(true)
-    expect(isRotatableSessionLimitError('{"error":{"message":"Invalid tools array"}}')).toBe(false)
   })
 })
 
@@ -274,173 +267,6 @@ describe('proxy retries a session-limit refusal under a rotated id', () => {
       expect(calls).toEqual([])
       // No rotation was recorded, so nothing changes for the next request.
       expect(getEffectiveUpstreamSessionId('sess-abc')).toBe('sess-abc')
-    } finally {
-      fetchMock.mockRestore()
-      callMock.mockRestore()
-      eventMock.mockRestore()
-    }
-  })
-})
-
-/**
- * 星驰/keyruo cap model replies per conversation (`session_turn_limit_exceeded`)
- * and may key the cap on the Responses `prompt_cache_key` rather than the
- * header template. Rotating both identities lets the same conversation keep
- * going; when the rotated id is refused too, the 400 still reaches the SDK so
- * automatic compaction can take over.
- */
-describe('proxy rotates turn-limit refusals and prompt_cache_key together', () => {
-  let fixture: string
-  let previous: string | undefined
-  beforeEach(async () => {
-    fixture = await mkdtemp(join(tmpdir(), 'turn-limit-rotation-'))
-    previous = process.env.CLAUDE_CONFIG_DIR
-    process.env.CLAUDE_CONFIG_DIR = fixture
-    resetSettingsCache()
-    resetSessionRotationForTests()
-  })
-  afterEach(async () => {
-    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR
-    else process.env.CLAUDE_CONFIG_DIR = previous
-    resetSettingsCache()
-    resetSessionRotationForTests()
-    await rm(fixture, { recursive: true, force: true })
-  })
-
-  const TURN_LIMIT_BODY = JSON.stringify({
-    error: {
-      code: 'session_turn_limit_exceeded',
-      message: '当前会话模型已回复 100 轮，达到上限。Codex 请输入 /compact 压缩上下文后继续，或输入 /new 新开会话；其他客户端请新建对话。',
-      type: 'invalid_request_error',
-    },
-  })
-  const RESPONSES_OK = {
-    id: 'resp_fixture', object: 'response', created_at: 0, model: 'fixture-model', status: 'completed',
-    output: [{ type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok' }] }],
-    usage: { input_tokens: 1, output_tokens: 1 },
-  }
-  const CODEX_HEADERS = [
-    'User-Agent: codex_cli_rs/0.180.0 (Windows 11; x86_64) xterm-256color',
-    'originator: codex_cli_rs',
-    'session-id: $SESSION_ID',
-    'thread-id: $SESSION_ID',
-    'x-client-request-id: $SESSION_ID',
-    'x-codex-window-id: $SESSION_ID:0',
-  ].join('\n')
-
-  async function addResponsesProvider() {
-    return new ProviderService().addProvider({
-      presetId: 'custom',
-      name: 'Fixture',
-      baseUrl: 'https://fixture.invalid',
-      apiKey: 'fake-key',
-      apiFormat: 'openai_responses',
-      models: { main: 'fixture-model', haiku: 'fixture-model', sonnet: 'fixture-model', opus: 'fixture-model' },
-      customHeaders: CODEX_HEADERS,
-    })
-  }
-
-  async function sendTurnRequest(providerId: string, extraBody: Record<string, unknown> = {}) {
-    const request = new Request(`http://localhost/proxy/providers/${providerId}/v1/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-claude-code-session-id': 'sess-turn-abc',
-        'User-Agent': 'codex_cli_rs/0.180.0 (Windows 11; x86_64) xterm-256color',
-        'originator': 'codex_cli_rs',
-        'session-id': '$SESSION_ID',
-        'thread-id': '$SESSION_ID',
-        'x-client-request-id': '$SESSION_ID',
-        'x-codex-window-id': '$SESSION_ID:0',
-      },
-      body: JSON.stringify({
-        model: 'fixture-model', max_tokens: 1024, stream: false,
-        messages: [{ role: 'user', content: 'fixture' }],
-        ...extraBody,
-      }),
-    })
-    const response = await handleProxyRequest(request, new URL(request.url))
-    return { status: response.status, text: await response.text() }
-  }
-
-  function captureFetch(limits: number) {
-    const calls: Array<{ headers: Headers; body: Record<string, unknown> }> = []
-    const fetchMock = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-      const headers = new Headers(init?.headers as HeadersInit)
-      calls.push({ headers, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> })
-      if (calls.length <= limits) {
-        return new Response(TURN_LIMIT_BODY, { status: 400, headers: { 'Content-Type': 'application/json' } })
-      }
-      return new Response(JSON.stringify(RESPONSES_OK), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    })
-    return { calls, fetchMock }
-  }
-
-  function expectRotatedIdentity(call: { headers: Headers; body: Record<string, unknown> }, id: string) {
-    expect(call.headers.get('session-id')).toBe(id)
-    expect(call.headers.get('thread-id')).toBe(id)
-    expect(call.headers.get('x-client-request-id')).toBe(id)
-    expect(call.headers.get('x-codex-window-id')).toBe(`${id}:0`)
-    expect(call.body.prompt_cache_key).toBe(id)
-  }
-
-  test('rotates the session headers and prompt_cache_key on session_turn_limit_exceeded', async () => {
-    const provider = await addResponsesProvider()
-    const callMock = spyOn(traceCaptureService, 'recordCall').mockResolvedValue(null)
-    const eventMock = spyOn(traceCaptureService, 'recordEvent').mockResolvedValue(null)
-    const { calls, fetchMock } = captureFetch(1)
-    try {
-      const { status } = await sendTurnRequest(provider.id)
-
-      expect(status).toBe(200)
-      expect(calls.length).toBe(2)
-      expectRotatedIdentity(calls[0]!, 'sess-turn-abc')
-      expectRotatedIdentity(calls[1]!, 'sess-turn-abc-r1')
-    } finally {
-      fetchMock.mockRestore()
-      callMock.mockRestore()
-      eventMock.mockRestore()
-    }
-  })
-
-  test('keeps the rotated headers and prompt_cache_key on following requests', async () => {
-    const provider = await addResponsesProvider()
-    const callMock = spyOn(traceCaptureService, 'recordCall').mockResolvedValue(null)
-    const eventMock = spyOn(traceCaptureService, 'recordEvent').mockResolvedValue(null)
-    const { calls, fetchMock } = captureFetch(1)
-    try {
-      await sendTurnRequest(provider.id)
-      const second = await sendTurnRequest(provider.id)
-
-      expect(second.status).toBe(200)
-      expect(calls.length).toBe(3)
-      expectRotatedIdentity(calls[2]!, 'sess-turn-abc-r1')
-    } finally {
-      fetchMock.mockRestore()
-      callMock.mockRestore()
-      eventMock.mockRestore()
-    }
-  })
-
-  test('passes the 400 through when the rotated id is refused too', async () => {
-    const provider = await addResponsesProvider()
-    const callMock = spyOn(traceCaptureService, 'recordCall').mockResolvedValue(null)
-    const eventMock = spyOn(traceCaptureService, 'recordEvent').mockResolvedValue(null)
-    const { calls, fetchMock } = captureFetch(Number.POSITIVE_INFINITY)
-    try {
-      const first = await sendTurnRequest(provider.id)
-      expect(first.status).toBe(400)
-      expect(first.text).toContain('session_turn_limit_exceeded')
-      expect(calls.length).toBe(2)
-      expectRotatedIdentity(calls[1]!, 'sess-turn-abc-r1')
-
-      // The rotated id never succeeded, so the next refusal disables rotation
-      // and automatic compaction still receives the original 400.
-      const second = await sendTurnRequest(provider.id)
-      expect(second.status).toBe(400)
-      expect(calls.length).toBe(3)
-      expectRotatedIdentity(calls[2]!, 'sess-turn-abc-r1')
-      expect(getEffectiveUpstreamSessionId('sess-turn-abc')).toBe('sess-turn-abc')
     } finally {
       fetchMock.mockRestore()
       callMock.mockRestore()
