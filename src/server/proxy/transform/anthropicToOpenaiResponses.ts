@@ -54,12 +54,18 @@ export function anthropicToOpenaiResponses(
 
   // system → instructions, minus the leading billing attribution: its
   // rotating cch= signature would change the prefix every turn and defeat
-  // upstream prompt caching. The Claude Code identity prefix is dropped too:
-  // Codex-whitelisting gateways reject instructions carrying it with 403
-  // client_not_allowed (see clientIdentity.ts).
+  // upstream prompt caching. The Claude Code identity prefix is dropped only
+  // when the outgoing headers declare the Codex CLI identity: Codex-
+  // whitelisting gateways reject instructions carrying it with 403
+  // client_not_allowed, while other upstreams keep the system prompt intact
+  // (see clientIdentity.ts).
   if (body.system) {
-    const stripSystem = (text: string): string =>
-      stripClaudeCodeIdentityPrefix(stripLeadingBillingHeader(text))
+    const stripSystem = (text: string): string => {
+      const withoutBilling = stripLeadingBillingHeader(text)
+      return options.stripClaudeCodeIdentity
+        ? stripClaudeCodeIdentityPrefix(withoutBilling)
+        : withoutBilling
+    }
     const instructions = typeof body.system === 'string'
       ? stripSystem(body.system)
       : body.system.map((b) => stripSystem(b.text)).filter(Boolean).join('\n')

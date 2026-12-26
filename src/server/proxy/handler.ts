@@ -48,6 +48,7 @@ import {
 } from './openaiChatReasoningFieldSupport.js'
 import { anthropicToOpenaiChat, type OpenAIChatImageContentMode } from './transform/anthropicToOpenaiChat.js'
 import { anthropicToOpenaiResponses } from './transform/anthropicToOpenaiResponses.js'
+import { hasCodexClientIdentity } from './transform/clientIdentity.js'
 import { RequestCompatibilityError, resolveRequestCompatibility, type RequestCompatibilityOptions } from './transform/requestCompatibility.js'
 import { ProtocolTraceObserver, observeProtocolStream, type ProtocolTraceTransport } from './protocolTrace.js'
 import { OUTPUT_BUDGET_SOURCE_HEADER, SERVICE_TIER_OVERRIDE_HEADER } from '../../services/api/outputBudget.js'
@@ -1273,9 +1274,25 @@ async function handleOpenaiChat(
     ...getOpenAIChatUnsupportedReasoningFields(url, body.model),
     ...rejectedReasoningFields,
   ])
+  // Client identity first, then preset-declared headers: a preset still wins
+  // over the pass-through (opencode-go deliberately replaces the UA), while
+  // `Authorization` is applied last so a preset can never shadow the credential.
+  const upstreamRequestHeaders: Record<string, string> = forwardClientHeaders(incomingHeaders, true)
+  applyUpstreamHeaders(upstreamRequestHeaders, upstreamHeaders)
+  upstreamRequestHeaders['Content-Type'] = 'application/json'
+  Object.assign(upstreamRequestHeaders, buildOpenaiAuthHeaders({
+    url,
+    apiKey,
+    authStrategy: options?.authStrategy,
+    forceAzure,
+  }))
   let transformed = anthropicToOpenaiChat(body, {
     ...requestOptions,
     protocol,
+    // Fork feature — Codex-whitelisting gateways fingerprint the body too: the
+    // Claude Code identity sentence is only dropped when the outgoing headers
+    // claim the Codex CLI identity (see clientIdentity.ts).
+    stripClaudeCodeIdentity: hasCodexClientIdentity(upstreamRequestHeaders),
     // Fork invariant: reasoning round-trips unconditionally on OpenAI Chat
     // hosts — third-party Anthropic-compatible endpoints hide reasoning behind
     // the OpenAI `thinking` toggle and `reasoning_content`, so generic models
@@ -1290,18 +1307,6 @@ async function handleOpenaiChat(
     traceContext.protocolTrace = new ProtocolTraceObserver(protocol, transformed,
       resolveRequestCompatibility(body, { ...requestOptions, protocol }).outputBudget)
   }
-  // Client identity first, then preset-declared headers: a preset still wins
-  // over the pass-through (opencode-go deliberately replaces the UA), while
-  // `Authorization` is applied last so a preset can never shadow the credential.
-  const upstreamRequestHeaders: Record<string, string> = forwardClientHeaders(incomingHeaders, true)
-  applyUpstreamHeaders(upstreamRequestHeaders, upstreamHeaders)
-  upstreamRequestHeaders['Content-Type'] = 'application/json'
-  Object.assign(upstreamRequestHeaders, buildOpenaiAuthHeaders({
-    url,
-    apiKey,
-    authStrategy: options?.authStrategy,
-    forceAzure,
-  }))
   const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()
@@ -1590,11 +1595,6 @@ async function handleOpenaiResponses(
   downstreamSignal?: AbortSignal,
   authStrategy?: ProviderAuthStrategy,
 ): Promise<Response> {
-  let transformed = anthropicToOpenaiResponses(body, { ...requestOptions, cacheKey: promptCacheKey })
-  if (traceContext) {
-    traceContext.protocolTrace = new ProtocolTraceObserver('openai_responses', transformed,
-      resolveRequestCompatibility(body, { ...requestOptions, protocol: 'openai_responses' }).outputBudget)
-  }
   const url = buildOpenaiEndpoint(baseUrl, 'responses', { modelId: body.model })
   // Client identity first, then preset-declared headers: a preset still wins
   // over the pass-through (opencode-go deliberately replaces the UA), while
@@ -1607,6 +1607,18 @@ async function handleOpenaiResponses(
     apiKey,
     authStrategy,
   }))
+  let transformed = anthropicToOpenaiResponses(body, {
+    ...requestOptions,
+    cacheKey: promptCacheKey,
+    // Fork feature — Codex-whitelisting gateways fingerprint the body too: the
+    // Claude Code identity sentence is only dropped when the outgoing headers
+    // claim the Codex CLI identity (see clientIdentity.ts).
+    stripClaudeCodeIdentity: hasCodexClientIdentity(upstreamRequestHeaders),
+  })
+  if (traceContext) {
+    traceContext.protocolTrace = new ProtocolTraceObserver('openai_responses', transformed,
+      resolveRequestCompatibility(body, { ...requestOptions, protocol: 'openai_responses' }).outputBudget)
+  }
   const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()

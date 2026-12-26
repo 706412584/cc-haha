@@ -15,6 +15,14 @@ export type RequestCompatibilityOptions = {
   budgetSource?: OutputBudgetSource
   openAICodexOAuth?: boolean
   passSamplingParams?: boolean
+  /**
+   * Drop the leading Claude Code client-identity sentence from system prompts.
+   * Set only when the provider's outgoing headers declare the Codex CLI
+   * identity (see clientIdentity.ts): Codex-whitelisting gateways reject the
+   * contradictory Claude Code identity in the body, while other upstreams keep
+   * the system prompt as sent.
+   */
+  stripClaudeCodeIdentity?: boolean
 }
 
 export type ResolvedOutputBudget = {
