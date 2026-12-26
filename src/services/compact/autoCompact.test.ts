@@ -9,6 +9,7 @@ import {
   getRapidRefillDecision,
   isContextExhausted,
   isIneffectiveCompaction,
+  countAssistantTurns,
   shouldAutoCompact,
   shouldThrottleAutoCompact,
   AUTOCOMPACT_ASSISTANT_TURNS,
@@ -691,6 +692,39 @@ describe('proactive relay turn-limit auto compact', () => {
     process.env[AUTOCOMPACT_TURNS_ENV_KEY] = String(AUTOCOMPACT_ASSISTANT_TURNS)
     expect(await shouldAutoCompact(assistantTurns(89), 'turn-test')).toBe(false)
     expect(await shouldAutoCompact(assistantTurns(90), 'turn-test')).toBe(true)
+  })
+
+  test('counts a reply split into content blocks once (shared message.id)', async () => {
+    process.env[AUTOCOMPACT_TURNS_ENV_KEY] = String(AUTOCOMPACT_ASSISTANT_TURNS)
+    // claude.ts records thinking / text / tool_use as separate assistant
+    // messages sharing one message.id — one real reply, not three turns.
+    const splitReplies = (count: number) =>
+      Array.from({ length: count }, (_, index) => ['thinking', 'text', 'tool_use'].map((type) => ({
+        type: 'assistant',
+        message: {
+          id: `reply-${index}`,
+          model: 'turn-test',
+          content: [{ type, text: 'ok' }],
+          usage: {
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+          },
+        },
+      }))).flat() as never
+
+    expect(countAssistantTurns(splitReplies(30))).toBe(30)
+    expect(await shouldAutoCompact(splitReplies(89), 'turn-test')).toBe(false)
+    expect(await shouldAutoCompact(splitReplies(90), 'turn-test')).toBe(true)
+  })
+
+  test('counts assistant messages without an id individually', () => {
+    const noIds = Array.from({ length: 90 }, () => ({
+      type: 'assistant',
+      message: { model: 'turn-test', content: [{ type: 'text', text: 'ok' }] },
+    })) as never
+    expect(countAssistantTurns(noIds)).toBe(90)
   })
 
   test('ignores user messages when counting turns', async () => {
