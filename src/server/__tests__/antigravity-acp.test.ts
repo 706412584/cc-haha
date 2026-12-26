@@ -938,7 +938,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
           if (activeSlowPrompt?.id !== rpc.id) return
           activeSlowPrompt = null
           reply(rpc.id, { stopReason: 'end_turn', usage: { inputTokens: 15, outputTokens: 5 } })
-        }, 250)
+        }, 1_000)
         activeSlowPrompt = { id: rpc.id, timer }
         break
       }
@@ -2218,8 +2218,15 @@ describe('Antigravity ACP server core & integration', () => {
 
       // #12c steerAntigravitySwarmMember steers mid-turn while responding, returns busy while a permission prompt is pending, and routes + emits session_state_changed when idle
       const busyTurnDoneBefore = received.filter(m => m.type === 'message_complete').length
+      const slowChunksBefore = received.filter(m => m.type === 'content_delta' && typeof m.text === 'string' && m.text.includes('Working...')).length
       send({ type: 'user_message', content: 'hold [slow-turn]' })
-      await waitUntil(() => conversationService.isAntigravityResponding(sessionId))
+      // Wait for the fake ACP to have the slow prompt active (it emits "Working..."
+      // immediately): isAntigravityResponding flips before the prompt reaches the
+      // fake, and a steer landing first would miss the activeSlowPrompt handoff.
+      await waitUntil(() =>
+        conversationService.isAntigravityResponding(sessionId) &&
+        received.filter(m => m.type === 'content_delta' && typeof m.text === 'string' && m.text.includes('Working...')).length > slowChunksBefore,
+      )
       const midTurnSteerRes = await conversationService.steerAntigravitySwarmMember({
         teamName: 'agy-swarm-native-session-1',
         nativeSessionId: 'native-session-1',

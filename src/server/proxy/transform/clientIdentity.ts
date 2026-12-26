@@ -25,6 +25,24 @@ const CLAUDE_CODE_IDENTITY_PREFIXES = [
 ] as const
 
 /**
+ * True when outgoing request headers declare the Codex CLI identity: the
+ * `originator: codex_cli_rs` header or a `User-Agent` naming `codex_cli_rs/...`
+ * (the Codex identity template in clientIdentityTemplates.ts sets both).
+ *
+ * Gateways that whitelist Codex clients fingerprint the body as well, so the
+ * Claude Code identity sentence may only be dropped when the request claims to
+ * be Codex — other OpenAI-format upstreams keep the system prompt as sent.
+ */
+export function hasCodexClientIdentity(headers: Record<string, string>): boolean {
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase()
+    if (lower === 'originator' && value.trim().toLowerCase() === 'codex_cli_rs') return true
+    if (lower === 'user-agent' && /(?:^|[,\s])codex_cli_rs\//i.test(value)) return true
+  }
+  return false
+}
+
+/**
  * Remove a leading Claude Code client-identity sentence from a system block.
  * An exact identity block becomes empty; when the sentence is followed by
  * more prompt text, only the leading separator is removed.

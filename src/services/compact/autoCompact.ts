@@ -105,8 +105,20 @@ export const AUTOCOMPACT_TURNS_ENV_KEY = 'CLAUDE_CODE_AUTOCOMPACT_TURNS'
 /** Assistant replies in the current (post-compact-boundary) context. */
 export function countAssistantTurns(messages: readonly Message[]): number {
   let turns = 0
+  // claude.ts yields one assistant message per content block (thinking, text,
+  // tool_use, …) and the blocks of one reply share `message.id`;
+  // normalizeMessagesForAPI merges them back into a single API message.
+  // Count each reply once: counting blocks made a thinking + tool_use reply
+  // burn 2–3 of the 90 turns, compacting after ~30–50 real replies.
+  const seenIds = new Set<string>()
   for (const message of messages) {
-    if (message.type === 'assistant') turns += 1
+    if (message.type !== 'assistant') continue
+    const id = message.message?.id
+    if (id) {
+      if (seenIds.has(id)) continue
+      seenIds.add(id)
+    }
+    turns += 1
   }
   return turns
 }

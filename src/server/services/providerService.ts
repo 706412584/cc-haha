@@ -32,6 +32,7 @@ import { writeJsonFileAtomic } from '../storage/atomicWrite.js'
 import { ManagedSettingsService } from './managedSettingsService.js'
 import { anthropicToOpenaiChat } from '../proxy/transform/anthropicToOpenaiChat.js'
 import { anthropicToOpenaiResponses } from '../proxy/transform/anthropicToOpenaiResponses.js'
+import { hasCodexClientIdentity } from '../proxy/transform/clientIdentity.js'
 import { anthropicToGemini, type GeminiRequest } from '../proxy/transform/anthropicToGemini.js'
 import { geminiResponseToAnthropic } from '../proxy/streaming/geminiStreamToAnthropic.js'
 import { anthropicToBedrockConverse } from '../proxy/transform/anthropicToBedrockConverse.js'
@@ -1553,6 +1554,7 @@ export class ProviderService {
           requestCompatibility,
           budgetSource: 'explicit',
           protocol: format,
+          stripClaudeCodeIdentity: hasCodexClientIdentity(upstreamHeaders),
         })
         upstreamUrl = buildOpenaiEndpoint(base, 'chat/completions', { modelId, forceAzure })
         headers = {}
@@ -1560,7 +1562,11 @@ export class ProviderService {
         headers['Content-Type'] = 'application/json'
         Object.assign(headers, buildOpenaiAuthHeaders({ url: upstreamUrl, apiKey, authStrategy, forceAzure }))
       } else if (format === 'openai_responses') {
-        transformedBody = anthropicToOpenaiResponses(anthropicReq, { requestCompatibility, budgetSource: 'explicit' })
+        transformedBody = anthropicToOpenaiResponses(anthropicReq, {
+          requestCompatibility,
+          budgetSource: 'explicit',
+          stripClaudeCodeIdentity: hasCodexClientIdentity(upstreamHeaders),
+        })
         upstreamUrl = buildOpenaiEndpoint(base, 'responses', { modelId })
         headers = {}
         applyUpstreamHeaders(headers, upstreamHeaders)
