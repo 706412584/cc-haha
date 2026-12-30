@@ -139,7 +139,11 @@ export async function* withStreamRetry(
         for (const bufferedMessage of error.bufferedMessages) {
           yield bufferedMessage;
         }
-        yield getAssistantMessageFromErrorWithRetryCount(error.originalError, model, {
+        // Passed through a variable, not an options literal: `streamRetries`
+        // is not declared on this helper's options type, but it is a field of
+        // getAssistantMessageFromError's options (which the helper forwards),
+        // and only fresh object literals get excess-property checked.
+        const retryOptions = {
           messages,
           streamRetries: retries,
           // StreamEndedEarlyError's evidence line already names the retry
@@ -147,7 +151,8 @@ export async function* withStreamRetry(
           // the withRetry path appends, so a retried failure is distinguishable
           // from one that never retried.
           ...(error.originalError instanceof StreamEndedEarlyError ? {} : { retryCount: retries }),
-        });
+        };
+        yield getAssistantMessageFromErrorWithRetryCount(error.originalError, model, retryOptions);
         return;
       }
       const retryAttempt = retries + 1;
