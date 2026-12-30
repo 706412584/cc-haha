@@ -1556,6 +1556,8 @@ export function getAssistantMessageFromErrorWithRetryCount(
     messagesForAPI?: (UserMessage | AssistantMessage)[]
     retryCount?: number
     requestId?: string
+    /** Mid-stream re-sends already spent on this failure. */
+    streamRetries?: number
   },
 ): AssistantMessage {
   const message = getAssistantMessageFromError(error, model, options)

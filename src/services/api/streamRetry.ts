@@ -17,7 +17,8 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from "../analytics/index.js";
-import { getAssistantMessageFromError } from "./errors.js";
+import { getAssistantMessageFromErrorWithRetryCount } from "./errors.js";
+import { StreamEndedEarlyError } from "./streamFallback.js";
 import {
   type ApiAttemptBudget,
   getMaxStreamRetries,
@@ -138,9 +139,14 @@ export async function* withStreamRetry(
         for (const bufferedMessage of error.bufferedMessages) {
           yield bufferedMessage;
         }
-        yield getAssistantMessageFromError(error.originalError, model, {
+        yield getAssistantMessageFromErrorWithRetryCount(error.originalError, model, {
           messages,
           streamRetries: retries,
+          // StreamEndedEarlyError's evidence line already names the retry
+          // count; every other error gets the same "Retried N times." suffix
+          // the withRetry path appends, so a retried failure is distinguishable
+          // from one that never retried.
+          ...(error.originalError instanceof StreamEndedEarlyError ? {} : { retryCount: retries }),
         });
         return;
       }

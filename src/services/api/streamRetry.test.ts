@@ -99,6 +99,9 @@ describe('withStreamRetry', () => {
     const last = out.at(-1)
     expect(last?.type).toBe('assistant')
     expect(last?.isApiErrorMessage).toBe(true)
+    // Same suffix the withRetry path appends: a retried failure must not look
+    // like it was never retried.
+    expect(JSON.stringify(last?.message.content)).toContain('Retried 2 times.')
     delete process.env[RETRY_ENV]
   })
 
