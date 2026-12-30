@@ -875,6 +875,43 @@ describe('isRetryableStreamError', () => {
     expect(isRetryableStreamError(err)).toBe(true)
   })
 
+  test('matches a statusless rate_limit_error relayed inside an open stream', () => {
+    // Gateways like magpie open the 200 stream first, then relay the upstream
+    // 429 as an SSE error event: rate_limit_error with the vendor's queue-full
+    // wording. It deserves the retry an HTTP 429 would get.
+    const err = apiErrorWithBody({
+      type: 'error',
+      error: {
+        type: 'rate_limit_error',
+        message:
+          'chatflowsai-706412584@qq.com: Too many pending requests, please retry later (HTTP 429, gateway_queue_full, request id 5e90e80e-c240-4fde-904e-fcdf601326ee)',
+      },
+    })
+    expect(isRetryableStreamError(err)).toBe(true)
+  })
+
+  test('leaves an HTTP-status rate_limit_error to the 429 retry in shouldRetry', () => {
+    const err = apiErrorWithBody(
+      { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } },
+      429,
+    )
+    expect(isRetryableStreamError(err)).toBe(false)
+  })
+
+  test('does not retry a statusless rate_limit_error carrying a durable quota exhaustion', () => {
+    // A gateway can relay a permanent quota error as rate_limit_error with
+    // code insufficient_quota; re-sending cannot succeed.
+    const err = apiErrorWithBody({
+      type: 'error',
+      error: {
+        type: 'rate_limit_error',
+        code: 'insufficient_quota',
+        message: 'You exceeded your current quota, please check your plan and billing details.',
+      },
+    })
+    expect(isRetryableStreamError(err)).toBe(false)
+  })
+
   test('matches a statusless stream_read_error (upstream EOF)', () => {
     const err = apiErrorWithBody({
       type: 'error',
@@ -1145,6 +1182,10 @@ describe('getStreamRetryKind', () => {
   test('keeps upstream-reported errors on the transient budget, only where allowed', () => {
     expect(getStreamRetryKind({ ...replayable, error: sseErrorEvent('api_error') })).toBe('transient')
     expect(getStreamRetryKind({ ...replayable, error: sseErrorEvent('overloaded_error') })).toBe('transient')
+    expect(getStreamRetryKind({
+      ...replayable,
+      error: sseErrorEvent('rate_limit_error', 'Too many pending requests, please retry later'),
+    })).toBe('transient')
     expect(getStreamRetryKind({
       ...replayable,
       error: sseErrorEvent('api_error'),

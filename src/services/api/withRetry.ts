@@ -37,6 +37,7 @@ import {
 import { isNonCustomOpusModel } from '../../utils/model/model.js'
 import { getRequestProviderRoute, readProviderEnv } from '../../utils/model/providerEnvScope.js'
 import { INVALID_PROVIDER_KEY_HEADER } from '../../shared/providerCredentialError.js'
+import { inspectProviderUsageError } from '../../shared/providerUsageLimit.js'
 import { disableKeepAlive } from '../../utils/proxy.js'
 import { sleep } from '../../utils/sleep.js'
 import type { ThinkingConfig } from '../../utils/thinking.js'
@@ -324,14 +325,18 @@ export class RetriableStreamError extends Error {
 /**
  * Detect transient, server-side errors that the SDK surfaces *during streaming*
  * without a usable HTTP status. The upstream sends them inside a 200 SSE body as
- *   {"type":"error","error":{"type":"api_error"|"overloaded_error"|"upstream_error"|"stream_read_error",...}}
+ *   {"type":"error","error":{"type":"api_error"|"overloaded_error"|"upstream_error"|"stream_read_error"|"rate_limit_error",...}}
  * so `error.status` is undefined and every status-based check in shouldRetry()
  * falls through to `return false`. These errors are retryable: `api_error` =
  * unexpected server failure, `overloaded_error` = capacity, `upstream_error` =
- * a temporary dependency/provider failure, and `stream_read_error` = the
+ * a temporary dependency/provider failure, `stream_read_error` = the
  * upstream stream disconnected mid-body (e.g. "upstream stream disconnected:
  * unexpected EOF"), which a fresh re-send clears the same way a socket reset
- * does. Local/proxy providers (e.g. LM Studio) also wrap transient
+ * does, and `rate_limit_error` = a gateway that already opened the stream and
+ * then relays its upstream 429 as an SSE error event (e.g. magpie's
+ * "Too many pending requests, please retry later (HTTP 429, gateway_queue_full,
+ * request id …)"), which deserves the same retry an HTTP 429 would get.
+ * Local/proxy providers (e.g. LM Studio) also wrap transient
  * generation failures — such as a malformed tool_call the runtime rejects
  * mid-stream — as `api_error`, which a fresh attempt almost always clears.
  *
@@ -351,6 +356,19 @@ export function isRetryableStreamError(error: unknown): boolean {
   // with type "api_error" and would otherwise be misclassified as retryable.
   const earlyMessage = error instanceof Error ? error.message : String(error)
   if (earlyMessage && isContextOverflowErrorText(earlyMessage)) return false
+  // A gateway can relay a durable quota/balance exhaustion as a statusless
+  // rate_limit_error (e.g. code "insufficient_quota"). Re-sending it only
+  // burns the retry budget before surfacing the real error, so reject it the
+  // way shouldRetry() rejects isProviderUsageLimitError at an HTTP 429.
+  // inspectProviderUsageError is status-independent (isProviderUsageLimitError
+  // requires status 429, which a mid-stream error lacks); temporary
+  // queue-full rate limits stay retryable.
+  if (
+    hasAPIErrorType(error, 'rate_limit_error') &&
+    inspectProviderUsageError(error instanceof APIError ? (error.error ?? error.message) : earlyMessage).usageLimit
+  ) {
+    return false
+  }
   if (hasAPIErrorType(
     error,
     'api_error',
@@ -358,6 +376,7 @@ export function isRetryableStreamError(error: unknown): boolean {
     'upstream_error',
     'stream_read_error',
     'get_channel_failed',
+    'rate_limit_error',
   )) return true
 
   const message = earlyMessage
