@@ -37,6 +37,7 @@ import {
 import { isNonCustomOpusModel } from '../../utils/model/model.js'
 import { getRequestProviderRoute, readProviderEnv } from '../../utils/model/providerEnvScope.js'
 import { INVALID_PROVIDER_KEY_HEADER } from '../../shared/providerCredentialError.js'
+import { inspectProviderUsageError } from '../../shared/providerUsageLimit.js'
 import { disableKeepAlive } from '../../utils/proxy.js'
 import { sleep } from '../../utils/sleep.js'
 import type { ThinkingConfig } from '../../utils/thinking.js'
@@ -355,6 +356,19 @@ export function isRetryableStreamError(error: unknown): boolean {
   // with type "api_error" and would otherwise be misclassified as retryable.
   const earlyMessage = error instanceof Error ? error.message : String(error)
   if (earlyMessage && isContextOverflowErrorText(earlyMessage)) return false
+  // A gateway can relay a durable quota/balance exhaustion as a statusless
+  // rate_limit_error (e.g. code "insufficient_quota"). Re-sending it only
+  // burns the retry budget before surfacing the real error, so reject it the
+  // way shouldRetry() rejects isProviderUsageLimitError at an HTTP 429.
+  // inspectProviderUsageError is status-independent (isProviderUsageLimitError
+  // requires status 429, which a mid-stream error lacks); temporary
+  // queue-full rate limits stay retryable.
+  if (
+    hasAPIErrorType(error, 'rate_limit_error') &&
+    inspectProviderUsageError(error instanceof APIError ? (error.error ?? error.message) : earlyMessage).usageLimit
+  ) {
+    return false
+  }
   if (hasAPIErrorType(
     error,
     'api_error',

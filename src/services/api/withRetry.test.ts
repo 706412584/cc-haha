@@ -898,6 +898,20 @@ describe('isRetryableStreamError', () => {
     expect(isRetryableStreamError(err)).toBe(false)
   })
 
+  test('does not retry a statusless rate_limit_error carrying a durable quota exhaustion', () => {
+    // A gateway can relay a permanent quota error as rate_limit_error with
+    // code insufficient_quota; re-sending cannot succeed.
+    const err = apiErrorWithBody({
+      type: 'error',
+      error: {
+        type: 'rate_limit_error',
+        code: 'insufficient_quota',
+        message: 'You exceeded your current quota, please check your plan and billing details.',
+      },
+    })
+    expect(isRetryableStreamError(err)).toBe(false)
+  })
+
   test('matches a statusless stream_read_error (upstream EOF)', () => {
     const err = apiErrorWithBody({
       type: 'error',
