@@ -10,6 +10,7 @@ let tmpDir: string
 const originalEnv = {
   CC_HAHA_AGENT_TEAMS_ENABLED: process.env.CC_HAHA_AGENT_TEAMS_ENABLED,
   CC_HAHA_AGENT_TEAMS_DEFAULT: process.env.CC_HAHA_AGENT_TEAMS_DEFAULT,
+  CC_HAHA_REDTEAM_MODE: process.env.CC_HAHA_REDTEAM_MODE,
   CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT,
   CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
   CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
@@ -55,6 +56,7 @@ describe('managedEnv', () => {
     delete process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
     delete process.env.CC_HAHA_AGENT_TEAMS_ENABLED
     delete process.env.CC_HAHA_AGENT_TEAMS_DEFAULT
+    delete process.env.CC_HAHA_REDTEAM_MODE
     process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
     delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
     delete process.env.ANTHROPIC_BASE_URL
@@ -87,6 +89,7 @@ describe('managedEnv', () => {
     restoreEnv('CC_HAHA_LOCAL_ACCESS_TOKEN')
     restoreEnv('CC_HAHA_AGENT_TEAMS_ENABLED')
     restoreEnv('CC_HAHA_AGENT_TEAMS_DEFAULT')
+    restoreEnv('CC_HAHA_REDTEAM_MODE')
     restoreEnv('CLAUDE_CODE_ENTRYPOINT')
     restoreEnv('ANTHROPIC_BASE_URL')
     restoreEnv('ANTHROPIC_CUSTOM_HEADERS')
@@ -125,6 +128,28 @@ describe('managedEnv', () => {
     applyConfigEnvironmentVariables()
     expect(process.env.CC_HAHA_AGENT_TEAMS_ENABLED).toBe(enabled)
     expect(process.env.CC_HAHA_AGENT_TEAMS_DEFAULT).toBe('1')
+  })
+
+  test('never lets settings env turn on red team mode (host-owned flag)', async () => {
+    // Both the user settings and the cc-haha settings mirror are settings
+    // sources; neither may set the per-process redteam gate.
+    await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
+      env: { CC_HAHA_REDTEAM_MODE: '1' },
+    })
+    await writeJson(path.join(tmpDir, 'settings.json'), {
+      env: { CC_HAHA_REDTEAM_MODE: '1' },
+    })
+
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.CC_HAHA_REDTEAM_MODE).toBeUndefined()
+    applyConfigEnvironmentVariables()
+    expect(process.env.CC_HAHA_REDTEAM_MODE).toBeUndefined()
+
+    // A redteam CLI spawned by the desktop host sets the flag in its real
+    // process env; applying settings must leave that host value intact.
+    process.env.CC_HAHA_REDTEAM_MODE = '1'
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.CC_HAHA_REDTEAM_MODE).toBe('1')
   })
 
   test('starts a standalone provider proxy for CLI-only OpenAI-compatible providers', async () => {

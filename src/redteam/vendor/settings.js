@@ -1,7 +1,7 @@
 /**
  * 插件级设置（零依赖）：目前只有一项 —— **并发执行智能体上限**。
  *
- * 为什么不用环境变量：`REDTEAM_MAX_AGENTS` 只能启动前设，改完得重启 dsh web；
+ * 为什么不用环境变量：`REDTEAM_MAX_AGENTS` 只能启动前设，改完得重启 cc-haha 会话；
  * 而"同时派几个执行智能体"是使用中最常调的一项，面板上应该能直接改。
  * 所以落一份 JSON 到事实库根目录：`$DSH_HOME/redteam/settings.json`。
  *

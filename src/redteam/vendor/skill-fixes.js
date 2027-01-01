@@ -501,8 +501,8 @@ export function fixesForIssue(issue) {
       + '不需要另一份的话把它删掉或改个名，避免再次盖住。')
   } else if (kind === 'file-stale') {
     parts.push('技能记录的文件路径在本机不存在（技能正文仍能加载，不影响调用）：这类路径是上一次在某台机器上解析出来的绝对路径，换机器必然指空。')
-    parts.push('修法：重启一次 cc-haha 会话（插件启动会把随包技能同步到本机的 `$DSH_HOME/redteam/skills`）；'
-      + '若本机 `DSH_HOME` 与宿主实际使用的目录不一致（换过盘 / 装在非默认目录），把 `DSH_HOME` 指到宿主真正用的那个再重启。')
+    parts.push('修法：重启一次 cc-haha 会话后重新体检；cc-haha 的数据根固定为 `~/.claude/cc-haha`'
+      + '（或 `$CLAUDE_CONFIG_DIR/cc-haha`），不读取宿主环境里的 `DSH_HOME`。')
   } else if (kind === 'file-missing') {
     parts.push('技能文件不存在：重新安装 redteam 插件（或把技能目录挂回技能根）覆盖技能文件，然后重启 cc-haha 会话再体检一次。')
     parts.push('若是自己放的技能，确认文件在技能根下且文件名与技能名一致（`<技能名>.md`）。')

@@ -71,6 +71,11 @@ function withoutHostManagedProviderVars(
 const HOST_TEAM_ENV_KEYS = new Set([
   'CC_HAHA_AGENT_TEAMS_ENABLED',
   'CC_HAHA_AGENT_TEAMS_DEFAULT',
+  // Red team mode is a per-process host decision (the desktop server sets it
+  // only on the CLI it spawns for a redteam session). A project or user
+  // settings.json `env` block must never be able to turn it on — otherwise an
+  // ordinary session would expose the 64 auto-allowed redteam tools.
+  'CC_HAHA_REDTEAM_MODE',
 ])
 
 const HOST_OWNED_ENV_KEYS = new Set([
