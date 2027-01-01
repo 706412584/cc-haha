@@ -13,6 +13,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import { atomicWriteFileSync } from './atomic-write.js'
 import { homedir, platform as osPlatform } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
+import { getCcHahaDir } from '../../utils/envUtils.js'
 
 /** 配置文件路径。 */
 export function configPathOf(root) {
@@ -22,9 +23,9 @@ export function configPathOf(root) {
 export function redteamRoot() {
   // cc-haha adaptation: the fact store lives under the cc-haha config dir
   // (`$CLAUDE_CONFIG_DIR/cc-haha/redteam`, default ~/.claude/cc-haha/redteam)
-  // instead of dsh-purge's `$DSH_HOME/redteam`.
-  const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
-  return join(configDir, 'cc-haha', 'redteam')
+  // instead of dsh-purge's `$DSH_HOME/redteam`. Reuses getCcHahaDir() so this
+  // and tools.getRedteamRoot() can never resolve to two different roots.
+  return join(getCcHahaDir(), 'redteam')
 }
 
 /** 默认工具箱目录。 */

@@ -10,9 +10,13 @@ import { getSharedRedteamToolbox } from './tools.js'
  * Build the dynamic MCP config + allowed-tool list for the red team tools.
  *
  * Mirrors `setupComputerUseMCP`: `command/args` are never spawned — the MCP
- * client intercepts the `redteam` server name and connects the in-process
- * server instead; the config only needs to exist with `type: 'stdio'` to hit
- * that branch. Called from `main.tsx` when `CC_HAHA_REDTEAM_MODE=1`.
+ * client intercepts the `redteam` server name (only while
+ * `CC_HAHA_REDTEAM_MODE === '1'`) and connects the in-process server instead;
+ * the config only needs to exist with `type: 'stdio'` to hit that branch.
+ * `command/args` are placeholders (they reference a `cli.js` that does not
+ * exist) — do not assume they are executable; if the interception branch were
+ * ever skipped, spawning them would fail with a confusing error.
+ * Called from `main.tsx` when `CC_HAHA_REDTEAM_MODE=1`.
  */
 export function setupRedteamMCP(): {
   mcpConfig: Record<string, ScopedMcpServerConfig>

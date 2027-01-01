@@ -194,19 +194,15 @@ function persistSelections(selections: Record<string, RuntimeSelection>) {
 function loadCoordinatorModes(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(COORDINATOR_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as Record<string, boolean>
     // The coordinator (编排模式) menu entry was replaced by 无限制模式 / 红队模式
-    // and hidden; persisted flags from older builds are dropped so a hidden
-    // mode never stays active without a visible switch to turn it off.
-    if (parsed && typeof parsed === 'object') {
-      localStorage.removeItem(COORDINATOR_STORAGE_KEY)
-    }
-    return {}
+    // and hidden; persisted flags from older builds are dropped — including
+    // malformed values — so a hidden mode never stays active without a visible
+    // switch to turn it off.
+    localStorage.removeItem(COORDINATOR_STORAGE_KEY)
   } catch {
-    return {}
+    // noop
   }
+  return {}
 }
 
 function persistCoordinatorModes(modes: Record<string, boolean>) {

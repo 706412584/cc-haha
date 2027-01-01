@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { isRedteamMCPServer } from '../common.js'
+import { isRedteamMCPServer, isRedteamMCPServerEnabled } from '../common.js'
 import { REDTEAM_AGENTS } from '../../tools/AgentTool/built-in/redteamAgents.js'
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -30,12 +30,29 @@ describe('redteam MCP wiring', () => {
     expect(isRedteamMCPServer('redteam')).toBe(true)
     expect(isRedteamMCPServer('computer-use')).toBe(false)
   })
+
+  test('in-process red team server is gated on CC_HAHA_REDTEAM_MODE=1 (a user server named redteam is not hijacked)', () => {
+    // Ordinary session: a user/project MCP server named `redteam` must not hit
+    // the in-process branch.
+    delete process.env.CC_HAHA_REDTEAM_MODE
+    expect(isRedteamMCPServerEnabled('redteam')).toBe(false)
+    process.env.CC_HAHA_REDTEAM_MODE = 'true'
+    expect(isRedteamMCPServerEnabled('redteam')).toBe(false)
+    // Redteam session CLI: the injected config is intercepted.
+    process.env.CC_HAHA_REDTEAM_MODE = '1'
+    expect(isRedteamMCPServerEnabled('redteam')).toBe(true)
+    expect(isRedteamMCPServerEnabled('computer-use')).toBe(false)
+  })
 })
 
 describe('redteam built-in agents', () => {
   test('getBuiltInAgents adds the five redteam-* roles only while CC_HAHA_REDTEAM_MODE=1', async () => {
     const { getBuiltInAgents } = await import('../../tools/AgentTool/builtInAgents.js')
     delete process.env.CC_HAHA_REDTEAM_MODE
+    expect(getBuiltInAgents().map((agent) => agent.agentType)).not.toContain('redteam-recon')
+
+    // Same predicate as main.tsx / bundled skills: only the exact value '1'.
+    process.env.CC_HAHA_REDTEAM_MODE = 'true'
     expect(getBuiltInAgents().map((agent) => agent.agentType)).not.toContain('redteam-recon')
 
     process.env.CC_HAHA_REDTEAM_MODE = '1'

@@ -395,6 +395,30 @@ describe('the Browser Use row', () => {
   })
 })
 
+describe('the orchestration mode rows', () => {
+  it('shows unrestricted, solo and redteam switches and hides the old coordinator/re rows', () => {
+    const input = buildInput({ orchestration: { coordinator: false, pipeline: 'unrestricted' } })
+    const runItems = buildCapabilitySections(input)[1]!.items
+    expect(keys(runItems)).toEqual([
+      'agent-team', 'browser-use', 'computer-use',
+      'unrestricted-mode', 'solo-pipeline-mode', 'redteam-mode',
+    ])
+    expect(runItems.some(item => item.key === 'coordinator-mode' || item.key === 're-pipeline-mode')).toBe(false)
+    expect(runItems.slice(-3).map(item => [item.label, item.action, item.switch])).toEqual([
+      ['chat.unrestrictedMode', { type: 'setPipeline', flavor: 'unrestricted' }, { checked: true, disabled: false }],
+      ['chat.soloPipelineMode', { type: 'setPipeline', flavor: 'solo' }, { checked: false, disabled: false }],
+      ['chat.redteamMode', { type: 'setPipeline', flavor: 'redteam' }, { checked: false, disabled: false }],
+    ])
+  })
+
+  it('checks the active flavor and keeps the rows hidden without a session', () => {
+    const redteam = buildCapabilitySections(buildInput({ orchestration: { coordinator: false, pipeline: 'redteam' } }))[1]!.items
+    expect(redteam.slice(-3).map(item => item.switch?.checked)).toEqual([false, false, true])
+    expect(keys(buildCapabilitySections(buildInput())[1]!.items))
+      .toEqual(['agent-team', 'browser-use', 'computer-use'])
+  })
+})
+
 describe('Antigravity capability menu', () => {
   it('keeps add-files, agent-team, browser-use, computer-use, and slash-commands while hiding Claude-only controls', () => {
     const sections = buildCapabilitySections(buildInput({

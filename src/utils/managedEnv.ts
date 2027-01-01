@@ -71,6 +71,11 @@ function withoutHostManagedProviderVars(
 const HOST_TEAM_ENV_KEYS = new Set([
   'CC_HAHA_AGENT_TEAMS_ENABLED',
   'CC_HAHA_AGENT_TEAMS_DEFAULT',
+  // Red team mode is a per-process host decision (the desktop server sets it
+  // only on the CLI it spawns for a redteam session). A project or user
+  // settings.json `env` block must never be able to turn it on — otherwise an
+  // ordinary session would expose the 64 auto-allowed redteam tools.
+  'CC_HAHA_REDTEAM_MODE',
 ])
 
 const HOST_OWNED_ENV_KEYS = new Set([
@@ -85,10 +90,14 @@ function withoutHostOwnedEnvVars(
   const hostManagedProvider = isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)
 
   return Object.fromEntries(
-    Object.entries(env).filter(([key]) =>
-      !HOST_TEAM_ENV_KEYS.has(key) &&
-      !(hostManagedProvider && HOST_OWNED_ENV_KEYS.has(key)),
-    ),
+    Object.entries(env).filter(([key]) => {
+      // process.env is case-insensitive on Windows: a settings key like
+      // `cc_haha_redteam_mode` would otherwise become readable as the
+      // uppercase host-owned variable. Compare uppercased keys.
+      const upper = key.toUpperCase()
+      return !HOST_TEAM_ENV_KEYS.has(upper) &&
+        !(hostManagedProvider && HOST_OWNED_ENV_KEYS.has(upper))
+    }),
   )
 }
 

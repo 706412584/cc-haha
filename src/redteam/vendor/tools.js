@@ -614,7 +614,7 @@ export function apply(ctx) {
           path,
           when_to_use: summary.whenToUse || '',
           needs_user: verdict.needs_user.map((n) => (n.startsWith('环境变量')
-            ? n + (plat.runtime.windows ? '（可在「环境适配」页填写）' : '（拿到后 export 并重启 dsh web）')
+            ? n + (plat.runtime.windows ? '（可在「环境适配」页填写）' : '（拿到后 export 并重启 cc-haha 会话）')
             : n === 'VPS 地址' || n === 'VPS 主机名'
               ? '反弹 Shell / 载荷投递用的 ' + n + '（技能里还是占位符）'
               : n)),
@@ -2063,7 +2063,7 @@ export function apply(ctx) {
       description: { type: 'string', description: '这个 POC 干什么、原理要点、前提条件' },
       usage: { type: 'string', description: '用法：完整命令行示例 + 需要替换的参数' },
       content: { type: 'string', description: '正文：脚本/POC 源码、原始请求包、nuclei 模板、调用步骤' },
-      path: { type: 'string', description: '也可以给本机已有文件路径（相对 pocs/ 或绝对路径），由知识库读取正文' },
+      path: { type: 'string', description: '也可以给 pocs/ 目录内已有文件路径（相对 pocs/；绝对路径也必须落在 pocs/ 内），由知识库读取正文' },
       filename: { type: 'string', description: '正文落盘文件名，默认按语言给（poc.py / poc.sh / poc.yaml…）' },
       verified: { type: 'boolean', description: '是否已实测验证（**只有在真实目标上验证过的才填 true**）' },
       verified_note: { type: 'string', description: '验证证据：在哪台目标、什么回显/结果、是否需要认证' },

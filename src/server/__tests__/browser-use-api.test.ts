@@ -372,6 +372,11 @@ describe('Browser Use API routing and security boundaries', () => {
       ['POST', '/api/browser-use/chrome/disconnect'],
       ['POST', '/api/browser-use/takeover/resume'],
       ['POST', '/api/browser-use/takeover/abort'],
+      // Global prompt/mode preferences are desktop-only.
+      ['GET', '/api/mode-hardcore'],
+      ['PUT', '/api/mode-hardcore'],
+      ['GET', '/api/orchestration-prompts'],
+      ['PUT', '/api/orchestration-prompts/solo'],
     ]
 
     for (const [method, pathname] of blockedRoutes) {
