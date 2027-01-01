@@ -132,18 +132,21 @@ describe('managedEnv', () => {
 
   test('never lets settings env turn on red team mode (host-owned flag)', async () => {
     // Both the user settings and the cc-haha settings mirror are settings
-    // sources; neither may set the per-process redteam gate.
+    // sources; neither may set the per-process redteam gate. Lowercase keys
+    // are the same variable on Windows (process.env is case-insensitive).
     await writeJson(path.join(tmpDir, 'cc-haha', 'settings.json'), {
       env: { CC_HAHA_REDTEAM_MODE: '1' },
     })
     await writeJson(path.join(tmpDir, 'settings.json'), {
-      env: { CC_HAHA_REDTEAM_MODE: '1' },
+      env: { CC_HAHA_REDTEAM_MODE: '1', cc_haha_redteam_mode: '1' },
     })
 
     applySafeConfigEnvironmentVariables()
     expect(process.env.CC_HAHA_REDTEAM_MODE).toBeUndefined()
+    expect(process.env.cc_haha_redteam_mode).toBeUndefined()
     applyConfigEnvironmentVariables()
     expect(process.env.CC_HAHA_REDTEAM_MODE).toBeUndefined()
+    expect(process.env.cc_haha_redteam_mode).toBeUndefined()
 
     // A redteam CLI spawned by the desktop host sets the flag in its real
     // process env; applying settings must leave that host value intact.

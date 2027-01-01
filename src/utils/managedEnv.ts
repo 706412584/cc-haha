@@ -90,10 +90,14 @@ function withoutHostOwnedEnvVars(
   const hostManagedProvider = isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)
 
   return Object.fromEntries(
-    Object.entries(env).filter(([key]) =>
-      !HOST_TEAM_ENV_KEYS.has(key) &&
-      !(hostManagedProvider && HOST_OWNED_ENV_KEYS.has(key)),
-    ),
+    Object.entries(env).filter(([key]) => {
+      // process.env is case-insensitive on Windows: a settings key like
+      // `cc_haha_redteam_mode` would otherwise become readable as the
+      // uppercase host-owned variable. Compare uppercased keys.
+      const upper = key.toUpperCase()
+      return !HOST_TEAM_ENV_KEYS.has(upper) &&
+        !(hostManagedProvider && HOST_OWNED_ENV_KEYS.has(upper))
+    }),
   )
 }
 
