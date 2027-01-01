@@ -31,6 +31,7 @@ import type {
   AgentRunStreamMessage,
   ClientMessage,
   PermissionMode,
+  PipelineModeFlavor,
   RuntimeConfigResult,
   ServerMessage,
   TokenUsage,
@@ -927,11 +928,13 @@ function isPermissionMode(value: unknown): value is PermissionMode {
 // getRuntimeSettings and threaded into the CLI as --append-system-prompt.
 const coordinatorModeSessions = new Set<string>()
 
-// Per-session pipeline flavor (`solo` delivery or `re` reverse-engineering).
+// Per-session pipeline flavor: `solo` (delivery), `re` (reverse-engineering,
+// hidden), `unrestricted` (无限制模式) and `redteam` (红队模式 — the two modes
+// that replaced the old coordinator / re menu entries).
 // Absent key = normal (no pipeline addendum). Mutually exclusive with
 // coordinator mode at the WS handler level so the CLI subprocess never sees
 // contradictory --append-system-prompt addenda.
-type PipelineFlavorActive = 'solo' | 're'
+type PipelineFlavorActive = Exclude<PipelineModeFlavor, 'normal'>
 const pipelineModeSessions = new Map<string, PipelineFlavorActive>()
 
 // Per-session pending hand-off summary text. When set, the next CLI launch
@@ -3380,7 +3383,12 @@ async function handleSetPipelineMode(
 ): Promise<void> {
   const { sessionId } = ws.data
   const nextFlavor: PipelineFlavorActive | null =
-    message.flavor === 'solo' || message.flavor === 're' ? message.flavor : null
+    message.flavor === 'solo' ||
+    message.flavor === 're' ||
+    message.flavor === 'unrestricted' ||
+    message.flavor === 'redteam'
+      ? message.flavor
+      : null
   const was = pipelineModeSessions.get(sessionId) ?? null
   // Mutual exclusion: enabling any pipeline clears coordinator for the
   // same session (different system-prompt addenda / top-of-loop semantics).

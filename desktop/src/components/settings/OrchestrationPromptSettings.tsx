@@ -7,6 +7,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { MarkdownRenderer } from '@/components/markdown/MarkdownRenderer'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
+import { ModeHardcoreSettings } from '@/components/settings/ModeHardcoreSettings'
 import { useTranslation } from '@/i18n'
 import {
   ORCHESTRATION_MODES,
@@ -18,6 +19,8 @@ const MODE_LABEL_KEYS = {
   coordinator: 'settings.orchestration.coordinator',
   solo: 'settings.orchestration.solo',
   re: 'settings.orchestration.re',
+  unrestricted: 'settings.orchestration.unrestricted',
+  redteam: 'settings.orchestration.redteam',
 } as const
 
 /**
@@ -82,6 +85,8 @@ export function OrchestrationPromptSettings() {
         title={t('settings.orchestration.title')}
         description={t('settings.orchestration.description')}
       />
+
+      <ModeHardcoreSettings />
 
       {prompts === null && (isLoading || error === null) ? (
         // `error === null` covers the first paint, before the mount effect has
@@ -169,7 +174,7 @@ export function OrchestrationPromptSettings() {
               </div>
             </div>
 
-            {selectedMode === 're' ? (
+            {selectedMode === 're' || selectedMode === 'redteam' ? (
               <p
                 role="status"
                 className="flex items-start gap-2 border-b border-[var(--color-border)] bg-[var(--color-warning-container)] px-3 py-2 text-xs leading-5 text-[var(--color-on-warning-container)]"

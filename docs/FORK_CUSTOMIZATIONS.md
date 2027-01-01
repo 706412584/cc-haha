@@ -137,6 +137,20 @@ Android OTA 的三处仓库锚点必须一起核对：移动端 `mobile/src/core
 
 在 Antigravity ACP 上，回合中追加消息必须由原回合处理 steering，不得进入普通 CLI 的 `sendMessage` 注入分支。Stop 的 provider 守卫仅排除普通 CLI 的强杀定时器，不能排除 ACP 的 `sendInterrupt`。同时跑 `antigravity-acp.test.ts`（POSIX 夹具）和 `websocket-handler.test.ts` 验证这条边界。
 
+## I. 无限制模式 / 红队模式（2027-01-01；替换原「编排模式 / 逆向编排」菜单入口）
+
+输入框 `+` 菜单里的「编排模式」(coordinator) 与「逆向编排」(re) 两行被替换为「无限制模式」与「红队模式」，原功能代码保留但隐藏（设置后端仍接受旧 coordinator / re 覆盖）。菜单现在是无限制模式 / Solo 模式 / 红队模式。
+
+| 定制 | 锚点 | 验证 |
+| --- | --- | --- |
+| 两模式默认提示词 + 强注入层（head/tail/both 放置） | `src/server/redteamModePrompts.ts`（UNRESTRICTED_SYSTEM_PROMPT / REDTEAM_SYSTEM_PROMPT / HARDCORE_INJECTION_LAYER / placeHardcoreLayer） | `src/server/__tests__/redteam-mode-prompts.test.ts` |
+| 提示词偏好 modes 扩到 5 个 | `src/server/services/orchestrationPromptPreferencesService.ts`（ORCHESTRATION_PROMPT_MODES） | `orchestration-prompts-api.test.ts`「all five modes」 |
+| 强注入偏好 + API | `src/server/services/modeHardcorePreferencesService.ts`、`src/server/api/mode-hardcore.ts`、`src/server/router.ts`（`mode-hardcore`） | `mode-hardcore-api.test.ts` |
+| WS flavor 扩 `unrestricted` / `redteam`；追加提示词含强注入；redteam 会话设 `CC_HAHA_REDTEAM_MODE=1` | `src/server/ws/events.ts`（PipelineModeFlavor）、`src/server/ws/handler.ts`（handleSetPipelineMode）、`src/server/services/conversationService.ts`（resolveAppendPromptFile / buildChildEnv） | `conversations.test.ts` 的 pipelineFlavor is unrestricted / red team / hardcore 用例 |
+| 桌面菜单替换 + chips + 设置页 + 强注入开关 | `desktop/src/components/chat/capabilityMenuModel.ts`（unrestricted-mode / redteam-mode）、`desktop/src/pages/ActiveSession.tsx`、`desktop/src/components/settings/OrchestrationPromptSettings.tsx`、`desktop/src/components/settings/ModeHardcoreSettings.tsx`、`desktop/src/stores/orchestrationPromptStore.ts`（ORCHESTRATION_MODES 只显示 3 项） | `OrchestrationPromptSettings.test.tsx`、`capabilityMenuModel.test.ts`、5 locale `locale.test.ts` |
+| 红队 64 个工具（dsh-purge 移植，MIT，in-process MCP `mcp__redteam__redteam_*`） | `src/redteam/vendor/*`（vendor 自 dsh-purge；`sqlite.js` 把 node:sqlite 换 bun:sqlite）、`src/redteam/tools.ts`、`src/redteam/mcpServer.ts`、`src/redteam/setup.ts`、`src/services/mcp/client.ts`（isRedteamMCPServer in-process 分支）、`src/main.tsx`（CC_HAHA_REDTEAM_MODE=1 → dynamicMcpConfig + allowedTools） | `src/redteam/__tests__/redteam.test.ts`（64 工具 / MCP 列工具 / 落库） |
+| 红队 23 技能 + 5 个 `redteam-*` 子代理角色（同一 env 门控） | `src/redteam/redteamSkillData.ts`、`src/redteam/redteamRolePrompts.ts`、`src/skills/bundled/redteam.ts` + `src/skills/bundled/index.ts`、`src/tools/AgentTool/built-in/redteamAgents.ts` + `src/tools/AgentTool/builtInAgents.ts` | 同上 redteam.test.ts「red team skill + role data」 |
+
 ## G. 保删除项（上游功能，fork 主动移除——合并时**不要复活**）
 
 | 已删项 | 处理 |

@@ -428,14 +428,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   // `+`-menu toggle in ChatInput is the entry point but only surfaces the
   // current state inside that menu — the chip is the persistent affordance
   // that the steering contract calls "明示当前模式" (must be explicit).
-  const coordinatorModeForActive = useSessionRuntimeStore((s) =>
-    activeTabId ? s.coordinatorModes[activeTabId] ?? false : false,
-  )
   const pipelineModeForActive = useSessionRuntimeStore((s) =>
     activeTabId ? s.pipelineModes[activeTabId] ?? 'normal' : 'normal',
   )
   const soloPipelineModeForActive = pipelineModeForActive === 'solo'
-  const rePipelineModeForActive = pipelineModeForActive === 're'
+  const unrestrictedModeForActive = pipelineModeForActive === 'unrestricted'
+  const redteamModeForActive = pipelineModeForActive === 'redteam'
   const pendingProviderTransition = sessionState?.pendingProviderTransition ?? null
   const runtimeConfigError = sessionState?.runtimeConfigError ?? null
   const fetchSessionTasks = useCLITaskStore((s) => s.fetchSessionTasks)
@@ -1342,14 +1340,14 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                         {t('session.handoffChip', { tokens: handoffInfoForActive.approxTokens })}
                       </span>
                     ) : null}
-                    {coordinatorModeForActive ? (
+                    {unrestrictedModeForActive ? (
                       <span
-                        data-testid="session-coordinator-chip"
-                        title={t('session.coordinatorChipTooltip')}
+                        data-testid="session-unrestricted-chip"
+                        title={t('session.unrestrictedChipTooltip')}
                         className="inline-flex shrink-0 items-center gap-1 cursor-help text-[var(--color-primary)]"
                       >
-                        <span className="material-symbols-outlined text-[12px]" aria-hidden="true">hub</span>
-                        {t('session.coordinatorChip')}
+                        <span className="material-symbols-outlined text-[12px]" aria-hidden="true">all_inclusive</span>
+                        {t('session.unrestrictedChip')}
                       </span>
                     ) : null}
                     {soloPipelineModeForActive ? (
@@ -1362,14 +1360,14 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                         {t('session.soloPipelineChip')}
                       </span>
                     ) : null}
-                    {rePipelineModeForActive ? (
+                    {redteamModeForActive ? (
                       <span
-                        data-testid="session-re-chip"
-                        title={t('session.rePipelineChipTooltip')}
+                        data-testid="session-redteam-chip"
+                        title={t('session.redteamChipTooltip')}
                         className="inline-flex shrink-0 items-center gap-1 cursor-help text-[var(--color-primary)]"
                       >
-                        <span className="material-symbols-outlined text-[12px]" aria-hidden="true">troubleshoot</span>
-                        {t('session.rePipelineChip')}
+                        <span className="material-symbols-outlined text-[12px]" aria-hidden="true">shield</span>
+                        {t('session.redteamChip')}
                       </span>
                     ) : null}
                   </div>

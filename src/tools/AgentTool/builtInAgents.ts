@@ -109,6 +109,16 @@ export function getBuiltInAgentsWithoutOverrides(): AgentDefinition[] {
     agents.push(VERIFICATION_AGENT)
   }
 
+  // 红队模式: the five redteam-* execution roles exist only in a CLI process
+  // launched for a redteam session (CC_HAHA_REDTEAM_MODE=1). Its system prompt
+  // is the role prompt from here, not a plugin markdown file.
+  if (isEnvTruthy(process.env.CC_HAHA_REDTEAM_MODE)) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { REDTEAM_AGENTS } =
+      require('./built-in/redteamAgents.js') as typeof import('./built-in/redteamAgents.js')
+    agents.push(...REDTEAM_AGENTS)
+  }
+
   return agents
 }
 

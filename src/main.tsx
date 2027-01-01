@@ -1662,6 +1662,29 @@ async function run(): Promise<CommanderCommand> {
       }
     }
 
+    // 红队模式: the desktop server sets CC_HAHA_REDTEAM_MODE=1 only on the CLI
+    // process it spawns for a redteam session. Register the in-process red
+    // team MCP server (64 redteam_* tools) and allow them without per-call
+    // prompts — the same shape as the Computer Use block above.
+    if (process.env.CC_HAHA_REDTEAM_MODE === '1') {
+      try {
+        const {
+          setupRedteamMCP
+        } = await import('src/redteam/setup.js');
+        const {
+          mcpConfig,
+          allowedTools: redteamTools
+        } = setupRedteamMCP();
+        dynamicMcpConfig = {
+          ...dynamicMcpConfig,
+          ...mcpConfig
+        };
+        allowedTools.push(...redteamTools);
+      } catch (error) {
+        logForDebugging(`[Redteam MCP] Setup failed: ${errorMessage(error)}`);
+      }
+    }
+
     // Store additional directories for CLAUDE.md loading (controlled by env var)
     setAdditionalDirectoriesForClaudeMd(addDir);
 

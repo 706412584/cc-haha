@@ -253,6 +253,7 @@ function getMcpToolTimeoutMs(): number {
 }
 
 import { isClaudeInChromeMCPServer } from '../../utils/claudeInChrome/common.js'
+import { isRedteamMCPServer } from '../../redteam/common.js'
 
 // Lazy: toolRendering.tsx pulls React/ink; only needed when Claude-in-Chrome MCP server is connected
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -1117,6 +1118,24 @@ const connectToServerMemoized = memoize(
         await inProcessServer.connect(serverTransport)
         transport = clientTransport
         logMCPDebug(name, `In-process Computer Use MCP server started`)
+      } else if (
+        (serverRef.type === 'stdio' || !serverRef.type) &&
+        isRedteamMCPServer(name)
+      ) {
+        // In-process red team MCP server (64 redteam_* tools). Only reaches
+        // this branch when the CLI was launched with CC_HAHA_REDTEAM_MODE=1 —
+        // main.tsx adds the server config only for redteam sessions.
+        const { createRedteamMcpServerForCli } = await import(
+          '../../redteam/mcpServer.js'
+        )
+        const { createLinkedTransportPair } = await import(
+          './InProcessTransport.js'
+        )
+        inProcessServer = createRedteamMcpServerForCli()
+        const [clientTransport, serverTransport] = createLinkedTransportPair()
+        await inProcessServer.connect(serverTransport)
+        transport = clientTransport
+        logMCPDebug(name, `In-process red-team MCP server started`)
       } else if (serverRef.type === 'stdio' || !serverRef.type) {
         const finalCommand =
           process.env.CLAUDE_CODE_SHELL_PREFIX || serverRef.command

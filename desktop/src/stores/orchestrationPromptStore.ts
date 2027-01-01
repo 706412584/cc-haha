@@ -5,8 +5,12 @@ import {
   type OrchestrationPromptEntry,
 } from '../api/orchestrationPrompts'
 
-/** The three orchestration switches, in the order the composer `+` menu lists them. */
-export const ORCHESTRATION_MODES: readonly OrchestrationMode[] = ['coordinator', 'solo', 're']
+/**
+ * The modes this editor lists, in the order the composer `+` menu shows them.
+ * `unrestricted` (无限制模式) and `redteam` (红队模式) replaced the old
+ * coordinator / re entries, so those two are no longer listed here.
+ */
+export const ORCHESTRATION_MODES: readonly OrchestrationMode[] = ['unrestricted', 'solo', 'redteam']
 
 /** Matches the server ceiling so an unloaded store still blocks absurd input. */
 const DEFAULT_MAX_CHARS = 200_000
@@ -43,7 +47,7 @@ export type OrchestrationPromptState = {
 
 export const useOrchestrationPromptStore = create<OrchestrationPromptState>((set, get) => ({
   prompts: null,
-  selectedMode: 'coordinator',
+  selectedMode: 'unrestricted',
   draft: '',
   maxChars: DEFAULT_MAX_CHARS,
   isLoading: false,

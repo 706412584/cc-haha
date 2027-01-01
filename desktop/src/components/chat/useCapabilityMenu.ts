@@ -62,7 +62,7 @@ export type CapabilityMenuComposerHandlers = {
    */
   onToggleCoordinator?(): void
   /** Toggle a per-session pipeline flavor; re-selecting the active one clears it. */
-  onSetPipeline?(flavor: 'solo' | 're'): void
+  onSetPipeline?(flavor: 'solo' | 're' | 'unrestricted' | 'redteam'): void
   onClose(): void
 }
 

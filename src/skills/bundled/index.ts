@@ -32,6 +32,13 @@ export function initBundledSkills(): void {
   require('./computerUse.js').registerComputerUseSkill()
   require('./browserUse.js').registerBrowserUseSkill()
   require('./themeDiy.js').registerThemeDiySkill()
+  // 红队模式 skills: only in a CLI process launched for a redteam session
+  // (the desktop server sets CC_HAHA_REDTEAM_MODE=1 on that spawn). Keeping
+  // this behind the env gate also keeps the 143KB skill data module out of
+  // ordinary sessions' startup.
+  if (process.env.CC_HAHA_REDTEAM_MODE === '1') {
+    require('./redteam.js').registerRedteamSkills()
+  }
   if (feature('KAIROS') || feature('KAIROS_DREAM')) {
     const { registerDreamSkill } = require('./dream.js')
     registerDreamSkill()
