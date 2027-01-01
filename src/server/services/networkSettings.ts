@@ -1,6 +1,7 @@
 import { SettingsService } from './settingsService.js'
 import type { ProviderProxyConfig } from '../types/provider.js'
 import { getProxyFetchOptions, getProxyUrl, shouldBypassProxy } from '../../utils/proxy.js'
+import type { TLSConfig } from '../../utils/mtls.js'
 import { setMcpHostProxyResolver } from '../../services/mcp/hostProxy.js'
 import { hasCodexClientIdentity } from '../proxy/transform/clientIdentity.js'
 
@@ -263,11 +264,19 @@ export const BUN_OPENSSL_STYLE_TLS_CIPHERS =
   'ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:' +
   'DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-SHA256:DHE-RSA-AES128-SHA256'
 
+/**
+ * Fetch options for a provider request. Bun's fetch accepts a `tls` object;
+ * `ciphers` is Bun-only and added only for Codex-template providers.
+ */
+export type NetworkProxyFetchOptions = ReturnType<typeof getProxyFetchOptions> & {
+  tls?: TLSConfig & { ciphers?: string }
+}
+
 export function getNetworkProxyFetchOptions(
   settings: NetworkSettings,
   targetUrl: string | URL,
   upstreamHeaders?: Record<string, string>,
-): ReturnType<typeof getProxyFetchOptions> {
+): NetworkProxyFetchOptions {
   const configuredNoProxy = process.env.no_proxy || process.env.NO_PROXY
   const noProxy = mergeLoopbackNoProxy(configuredNoProxy)
   // A target that does not need a proxy must not depend on the system bridge
