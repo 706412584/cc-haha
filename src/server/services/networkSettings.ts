@@ -1,7 +1,9 @@
 import { SettingsService } from './settingsService.js'
 import type { ProviderProxyConfig } from '../types/provider.js'
 import { getProxyFetchOptions, getProxyUrl, shouldBypassProxy } from '../../utils/proxy.js'
+import type { TLSConfig } from '../../utils/mtls.js'
 import { setMcpHostProxyResolver } from '../../services/mcp/hostProxy.js'
+import { hasCodexClientIdentity } from '../proxy/transform/clientIdentity.js'
 
 export type NetworkProxyMode = 'direct' | 'system' | 'manual'
 
@@ -242,10 +244,39 @@ export function buildNetworkEnvironment(
   return env
 }
 
+/**
+ * OpenSSL-style cipher list for Bun's fetch() TLS ClientHello.
+ *
+ * Gateways like api.xingchiapi.com now fingerprint the TLS ClientHello too and
+ * answer `403 client_tls_fingerprint_mismatch` (same "本站 OpenAI 模型仅支持最新
+ * 官方交互式编程客户端使用" text as the client-identity check). Bun's BoringSSL
+ * default list is rejected there while an OpenSSL/Node-style list passes
+ * (verified 2027-01-01: same request — Bun fetch default 403, Bun fetch with
+ * this list 200, Node/python 200). This is the Python 3.13 / OpenSSL 3.0
+ * default list; BoringSSL keeps the 11 it supports.
+ */
+export const BUN_OPENSSL_STYLE_TLS_CIPHERS =
+  'TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:' +
+  'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:' +
+  'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:' +
+  'ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:' +
+  'ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-AES256-SHA384:' +
+  'ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:' +
+  'DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-SHA256:DHE-RSA-AES128-SHA256'
+
+/**
+ * Fetch options for a provider request. Bun's fetch accepts a `tls` object;
+ * `ciphers` is Bun-only and added only for Codex-template providers.
+ */
+export type NetworkProxyFetchOptions = ReturnType<typeof getProxyFetchOptions> & {
+  tls?: TLSConfig & { ciphers?: string }
+}
+
 export function getNetworkProxyFetchOptions(
   settings: NetworkSettings,
   targetUrl: string | URL,
-): ReturnType<typeof getProxyFetchOptions> {
+  upstreamHeaders?: Record<string, string>,
+): NetworkProxyFetchOptions {
   const configuredNoProxy = process.env.no_proxy || process.env.NO_PROXY
   const noProxy = mergeLoopbackNoProxy(configuredNoProxy)
   // A target that does not need a proxy must not depend on the system bridge
@@ -255,11 +286,23 @@ export function getNetworkProxyFetchOptions(
     || shouldBypassProxy(String(targetUrl), noProxy)
   const proxyUrl = bypass ? null : getNetworkProxyUrl(settings)
 
-  return getProxyFetchOptions({
+  const options = getProxyFetchOptions({
     proxyUrl,
     targetUrl,
     noProxy,
   })
+  // Only providers carrying the Codex CLI identity template (originator:
+  // codex_cli_rs or a codex_cli_rs/... User-Agent) get the OpenSSL-style
+  // cipher list: those are the gateways that fingerprint TLS on top of the
+  // client identity, and the same template is what satisfies the first check.
+  if (
+    typeof Bun === 'undefined' ||
+    !upstreamHeaders ||
+    !hasCodexClientIdentity(upstreamHeaders)
+  ) {
+    return options
+  }
+  return { ...options, tls: { ...options.tls, ciphers: BUN_OPENSSL_STYLE_TLS_CIPHERS } }
 }
 
 export async function loadNetworkSettings(): Promise<NetworkSettings> {

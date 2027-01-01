@@ -3,6 +3,7 @@ import * as fs from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
 import {
+  BUN_OPENSSL_STYLE_TLS_CIPHERS,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
   MAX_AI_REQUEST_TIMEOUT_MS,
   MIN_AI_REQUEST_TIMEOUT_MS,
@@ -402,5 +403,30 @@ describe('network settings', () => {
       ALL_PROXY: '',
       all_proxy: '',
     })
+  })
+
+  it('adds OpenSSL-style TLS ciphers only for providers carrying the Codex CLI identity template', () => {
+    const settings = normalizeNetworkSettings({})
+    const target = 'https://api.xingchiapi.com/v1/responses'
+
+    // TLS-fingerprinting gateways reject Bun's BoringSSL default ClientHello;
+    // the OpenSSL-style cipher list passes (verified against the gateway).
+    expect(getNetworkProxyFetchOptions(settings, target, {
+      'User-Agent': 'codex_cli_rs/0.180.0 (Windows 11; x86_64) xterm-256color',
+      originator: 'codex_cli_rs',
+    }).tls?.ciphers).toBe(BUN_OPENSSL_STYLE_TLS_CIPHERS)
+    expect(getNetworkProxyFetchOptions(settings, target, { originator: 'codex_cli_rs' }).tls?.ciphers)
+      .toBe(BUN_OPENSSL_STYLE_TLS_CIPHERS)
+    expect(getNetworkProxyFetchOptions(settings, target, {
+      'User-Agent': 'codex_cli_rs/0.180.0 (external; cli)',
+    }).tls?.ciphers).toBe(BUN_OPENSSL_STYLE_TLS_CIPHERS)
+
+    // Without the Codex template (no headers at all, or a Claude Code identity)
+    // the fetch options stay untouched.
+    expect(getNetworkProxyFetchOptions(settings, target).tls).toBeUndefined()
+    expect(getNetworkProxyFetchOptions(settings, target, {
+      'User-Agent': 'claude-cli/2.1.321 (external, cli)',
+      'X-Client-Name': 'Claude Code',
+    }).tls).toBeUndefined()
   })
 })
