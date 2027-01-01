@@ -33,6 +33,17 @@ describe('redteam MCP wiring', () => {
 })
 
 describe('redteam built-in agents', () => {
+  test('getBuiltInAgents adds the five redteam-* roles only while CC_HAHA_REDTEAM_MODE=1', async () => {
+    const { getBuiltInAgents } = await import('../../tools/AgentTool/builtInAgents.js')
+    delete process.env.CC_HAHA_REDTEAM_MODE
+    expect(getBuiltInAgents().map((agent) => agent.agentType)).not.toContain('redteam-recon')
+
+    process.env.CC_HAHA_REDTEAM_MODE = '1'
+    const types = getBuiltInAgents().map((agent) => agent.agentType)
+    expect(types).toContain('redteam-recon')
+    expect(types).toContain('redteam-internal')
+  }, 30_000)
+
   test('exposes the five redteam-* execution roles with their role prompts', () => {
     const types = REDTEAM_AGENTS.map((agent) => agent.agentType)
     expect(types).toEqual([
@@ -84,5 +95,5 @@ describe('redteam bundled skills gate', () => {
     delete process.env.CC_HAHA_REDTEAM_MODE
     clearBundledSkills()
     initBundledSkills()
-  })
+  }, 30_000)
 })

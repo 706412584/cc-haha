@@ -76,4 +76,43 @@ describe('mode hardcore API', () => {
     const response = await api('POST', '/api/mode-hardcore', {})
     expect(response.status).toBe(405)
   })
+
+  test('PUT rejects a malformed JSON body', async () => {
+    const url = new URL('/api/mode-hardcore', 'http://localhost:3456')
+    const response = await handleModeHardcoreApi(
+      new Request(url.toString(), { method: 'PUT', body: '{not json', headers: { 'Content-Type': 'application/json' } }),
+      url,
+      ['api', 'mode-hardcore'],
+    )
+    expect(response.status).toBe(400)
+  })
+
+  test('router exposes GET /api/mode-hardcore', async () => {
+    const { handleApiRequest } = await import('../router.js')
+    const url = new URL('/api/mode-hardcore', 'http://localhost:3456')
+    const response = await handleApiRequest(new Request(url.toString()), url)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ enabled: false, position: 'tail' })
+  })
+
+  test('an invalid stored position falls back to tail; wrong-typed files fall back to defaults', async () => {
+    const ccDir = path.join(tmpDir, 'cc-haha')
+    await fs.mkdir(ccDir, { recursive: true })
+    const file = path.join(ccDir, 'mode-hardcore.json')
+    await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, enabled: true, position: 'middle' }))
+    expect(await modeHardcorePreferencesService.getPreferences()).toMatchObject({
+      enabled: true,
+      position: 'tail',
+    })
+    await fs.writeFile(file, JSON.stringify({ enabled: 'yes' }))
+    expect(await modeHardcorePreferencesService.getPreferences()).toMatchObject({
+      enabled: false,
+      position: 'tail',
+    })
+    await fs.writeFile(file, JSON.stringify([1, 2]))
+    expect(await modeHardcorePreferencesService.getPreferences()).toMatchObject({
+      enabled: false,
+      position: 'tail',
+    })
+  })
 })

@@ -76,6 +76,27 @@ describe('red team toolbox (vendored dsh-purge tools)', () => {
     expect(names.items?.properties).toBeDefined()
   })
 
+  test('schema conversion handles enums, booleans, arrays, invalid nodes and empty parameter lists', () => {
+    expect(redteamParametersToJsonSchema(undefined)).toEqual({ type: 'object', properties: {} })
+    const schema = redteamParametersToJsonSchema({
+      action: { type: 'string', required: true, enum: ['status', 'acquire'], description: 'x' },
+      flag: { type: 'boolean' },
+      count: { type: 'number' },
+      weird: null,
+      list: { type: 'array', items: { type: 'string' } },
+    }) as {
+      type: string
+      properties: Record<string, Record<string, unknown>>
+      required?: string[]
+    }
+    expect(schema.required).toEqual(['action'])
+    expect(schema.properties.action).toEqual({ type: 'string', description: 'x', enum: ['status', 'acquire'] })
+    expect(schema.properties.flag).toEqual({ type: 'boolean' })
+    expect(schema.properties.count).toEqual({ type: 'number' })
+    expect(schema.properties.weird).toEqual({ type: 'string' })
+    expect(schema.properties.list).toEqual({ type: 'array', items: { type: 'string' } })
+  })
+
   test('tools write to the sqlite fact store through the synthetic session context', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'redteam-toolbox-run-'))
     try {
@@ -148,6 +169,13 @@ describe('red team in-process MCP server', () => {
         }) as { content: Array<{ type: string; text?: string }>; isError?: boolean }
         expect(called.isError).not.toBe(true)
         expect(called.content[0]?.text).toContain('测试单位')
+
+        const unknown = await client.callTool({ name: 'not_a_redteam_tool', arguments: {} }) as {
+          content: Array<{ type: string; text?: string }>
+          isError?: boolean
+        }
+        expect(unknown.isError).toBe(true)
+        expect(unknown.content[0]?.text).toContain('Unknown red team tool')
       } finally {
         await client.close()
         await server.close()
