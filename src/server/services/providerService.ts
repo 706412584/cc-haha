@@ -1387,7 +1387,7 @@ export class ProviderService {
       headers['Authorization'] = `Bearer ${input.apiKey}`
     }
 
-    const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+    const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, headers)
     let response: Response
     try {
       response = await fetch(url, {
@@ -1462,7 +1462,7 @@ export class ProviderService {
         requestCompatibility,
         upstreamHeaders,
       )
-      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamHeaders)
       const response = await fetch(url, {
         method: 'POST',
         headers,
@@ -1628,7 +1628,7 @@ export class ProviderService {
           ...buildAnthropicAuthHeaders(apiKey, authStrategy),
         }
       }
-      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, upstreamUrl)
+      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, upstreamUrl, upstreamHeaders)
 
       // Call upstream with transformed request
       const post = (payload: unknown, rawBody?: string) => fetch(upstreamUrl, {

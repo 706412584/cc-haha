@@ -280,7 +280,6 @@ export async function fetchProviderModels(
 
     let response: Response
     try {
-      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, endpoint)
       // Fork: user custom headers must reach gateway probes directly (these
       // calls bypass the proxy), overlaying the protocol-specific credential
       // headers the upstream builder produced. Credential-shaped names are in
@@ -289,6 +288,7 @@ export async function fetchProviderModels(
         { ...requestHeaders, ...probeClientHeaders() },
         resolveUpstreamHeaders(parseCustomHeaderLines(input.customHeaders)),
       )
+      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, endpoint, headers)
       response = await fetch(endpoint, {
         method: 'GET',
         headers,

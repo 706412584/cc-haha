@@ -1012,7 +1012,7 @@ async function handleAnthropicCompatible(
   // only runs when the provider actually asked for it.
   let transformed = hoistNestedMedia ? hoistToolResultMediaForCompatibility(body) : body
   const url = `${normalizeAnthropicBaseUrl(baseUrl)}/v1/messages`
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamHeaders)
 
   // Preserve protocol and custom headers from the incoming request
   // (anthropic-version is required; anthropic-beta and custom headers such as
@@ -1307,7 +1307,7 @@ async function handleOpenaiChat(
     traceContext.protocolTrace = new ProtocolTraceObserver(protocol, transformed,
       resolveRequestCompatibility(body, { ...requestOptions, protocol }).outputBudget)
   }
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamRequestHeaders)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()
   const traceCallId = traceContext
@@ -1619,7 +1619,7 @@ async function handleOpenaiResponses(
     traceContext.protocolTrace = new ProtocolTraceObserver('openai_responses', transformed,
       resolveRequestCompatibility(body, { ...requestOptions, protocol: 'openai_responses' }).outputBudget)
   }
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamRequestHeaders)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()
   const traceCallId = traceContext
@@ -1866,7 +1866,7 @@ async function handleGemini(
   } else if (apiKey) {
     applyUpstreamHeaders(upstreamRequestHeaders, { 'x-goog-api-key': apiKey })
   }
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamRequestHeaders)
   const send = (request: GeminiRequest) => fetchUpstreamWithTimeout(url, {
     method: 'POST',
     headers: upstreamRequestHeaders,
@@ -2082,7 +2082,7 @@ async function handleVertexAnthropic(
     anthropic_version: 'vertex-2023-10-16',
   }
   const url = buildVertexAnthropicEndpoint(baseUrl, body.model, isStream)
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamHeaders)
 
   const headers: Record<string, string> = {}
   const deny = hopByHopDenySet(incomingHeaders)
@@ -2323,7 +2323,7 @@ async function handleBedrockConverse(
     rawCredential: apiKey,
     baseHeaders,
   })
-  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url, upstreamRequestHeaders)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()
   const traceCallId = traceContext

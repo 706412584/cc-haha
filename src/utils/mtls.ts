@@ -15,6 +15,11 @@ export type MTLSConfig = {
 
 export type TLSConfig = MTLSConfig & {
   ca?: string | string[] | Buffer
+  /**
+   * OpenSSL-style cipher list for Bun's fetch TLS ClientHello (see
+   * BUN_OPENSSL_STYLE_TLS_CIPHERS in server/services/networkSettings.ts).
+   */
+  ciphers?: string
 }
 
 /**

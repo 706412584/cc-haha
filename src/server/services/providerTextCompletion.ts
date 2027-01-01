@@ -421,7 +421,7 @@ async function sendAnthropicDirect(
     headers: requestHeaders,
     body: JSON.stringify(body),
     signal: combineSignals([AbortSignal.timeout(attemptTimeoutMs), overall]),
-    ...getNetworkProxyFetchOptions(networkSettings, url),
+    ...getNetworkProxyFetchOptions(networkSettings, url, requestHeaders),
     ...deepSeekAccountFetchInit(requestHeaders),
   })
 
