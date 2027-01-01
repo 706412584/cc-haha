@@ -10,7 +10,6 @@ Globe,
   Paperclip,
   Plug,
   Settings2,
-  Share2,
   Store,
   Target,
   Users,
@@ -67,10 +66,13 @@ export type CapabilityAction =
   | { type: 'setBrowserUseTarget', target: BrowserPreferredTarget }
   /** Pick the draft's Agent mode. Only a draft offers it; a session's is fixed. */
   | { type: 'setAgentProfile', profile: AgentProfile }
-  /** Flip the per-session orchestration (coordinator) mode. Fork feature. */
+  /** Flip the per-session orchestration (coordinator) mode. Fork feature. Hidden from the menu. */
   | { type: 'toggleCoordinator' }
-  /** Toggle a per-session pipeline flavor (Solo / RE); re-selecting clears it. */
-  | { type: 'setPipeline', flavor: 'solo' | 're' }
+  /**
+   * Toggle a per-session pipeline flavor (unrestricted / solo / redteam);
+   * re-selecting the active one clears it. `re` remains accepted for compat.
+   */
+  | { type: 'setPipeline', flavor: 'solo' | 're' | 'unrestricted' | 'redteam' }
 
 export type CapabilityIcon =
   | { kind: 'lucide', icon: LucideIcon }
@@ -127,13 +129,15 @@ export type CapabilityMenuComputerUse = {
 } | null
 
 /**
- * Per-session orchestration state (Code Council fork feature). Upstream has no
+ * Per-session mode state (Code Council fork feature). Upstream has no
  * equivalent, so it is surfaced here as switch rows in the capability menu —
- * the only place these modes can be toggled.
+ * the only place these modes can be toggled. `unrestricted` (无限制模式) and
+ * `redteam` (红队模式) replaced the old coordinator / re rows; `coordinator`
+ * stays in the shape for the replay/compat paths.
  */
 export type CapabilityMenuOrchestration = {
   coordinator: boolean
-  pipeline: 'solo' | 're' | 'normal'
+  pipeline: 'solo' | 're' | 'unrestricted' | 'redteam' | 'normal'
 } | null
 
 export type CapabilityMenuBrowserUse = {
@@ -528,15 +532,18 @@ export function buildCapabilitySections(input: CapabilityMenuInput): CapabilityM
   // Orchestration modes are a fork feature with no upstream equivalent. They
   // are per-session switches, so they only appear once a session exists
   // (orchestration !== null) — the zero-state composer hides them.
+  // The old 编排模式 (coordinator) and 逆向编排 (re) rows were replaced by
+  // 无限制模式 and 红队模式; the original features stay in the codebase but are
+  // hidden from the menu. Solo is unchanged.
   const orchestrationItems: CapabilityMenuItem[] = input.orchestration
     ? [
         {
-          key: 'coordinator-mode',
-          label: t('chat.coordinatorMode'),
-          description: t('session.coordinatorChipTooltip'),
-          icon: { kind: 'lucide', icon: Share2 },
-          switch: { checked: input.orchestration.coordinator, disabled: false },
-          action: { type: 'toggleCoordinator' },
+          key: 'unrestricted-mode',
+          label: t('chat.unrestrictedMode'),
+          description: t('session.unrestrictedChipTooltip'),
+          icon: { kind: 'lucide', icon: Feather },
+          switch: { checked: input.orchestration.pipeline === 'unrestricted', disabled: false },
+          action: { type: 'setPipeline', flavor: 'unrestricted' },
         },
         {
           key: 'solo-pipeline-mode',
@@ -547,12 +554,12 @@ export function buildCapabilitySections(input: CapabilityMenuInput): CapabilityM
           action: { type: 'setPipeline', flavor: 'solo' },
         },
         {
-          key: 're-pipeline-mode',
-          label: t('chat.rePipelineMode'),
-          description: t('session.rePipelineChipTooltip'),
+          key: 'redteam-mode',
+          label: t('chat.redteamMode'),
+          description: t('session.redteamChipTooltip'),
           icon: { kind: 'lucide', icon: Layers },
-          switch: { checked: input.orchestration.pipeline === 're', disabled: false },
-          action: { type: 'setPipeline', flavor: 're' },
+          switch: { checked: input.orchestration.pipeline === 'redteam', disabled: false },
+          action: { type: 'setPipeline', flavor: 'redteam' },
         },
       ]
     : []

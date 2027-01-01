@@ -188,6 +188,10 @@ const ROOT_RUNTIME_CHANGED_SCOPE: CoverageScope = {
     'src/tools/',
     'src/types/',
     'src/utils/',
+    // Vendored third-party code (dsh-purge Community red team store/tools, MIT):
+    // imported by the redteam tests but not authored here, so its lines are not
+    // part of this repo's changed-line coverage budget.
+    'src/redteam/vendor/',
   ],
   excludePathFragments: ['/__tests__/', '/fixtures/', '/__fixtures__/'],
   excludeSuffixes: ['.test.ts', '.test.tsx', '.d.ts'],

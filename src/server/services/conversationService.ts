@@ -115,6 +115,12 @@ import {
   orchestrationPromptPreferencesService,
   type OrchestrationPromptMode,
 } from './orchestrationPromptPreferencesService.js'
+import { modeHardcorePreferencesService } from './modeHardcorePreferencesService.js'
+import {
+  HARDCORE_INJECTION_LAYER,
+  hardcoreAppliesTo,
+  placeHardcoreLayer,
+} from '../redteamModePrompts.js'
 import { systemPromptPreferencesService } from './systemPromptPreferencesService.js'
 import {
   composeAppendSystemPrompt,
@@ -522,10 +528,12 @@ export type SessionStartOptions = {
   coordinatorMode?: boolean
   /**
    * Active pipeline flavor. `solo` appends the delivery pipeline prompt;
-   * `re` appends the reverse-engineering pipeline prompt. Mutually
-   * exclusive with `coordinatorMode` — the WS handler enforces exclusion.
+   * `re` appends the reverse-engineering pipeline prompt; `unrestricted`
+   * (无限制模式) and `redteam` (红队模式) append those modes' prompts instead.
+   * Mutually exclusive with `coordinatorMode` — the WS handler enforces
+   * exclusion.
    */
-  pipelineFlavor?: 'solo' | 're' | null
+  pipelineFlavor?: 'solo' | 're' | 'unrestricted' | 'redteam' | null
   /**
    * @deprecated Prefer `pipelineFlavor === 'solo'`.
    */
@@ -3802,7 +3810,11 @@ export class ConversationService {
         ? 'solo'
         : options.pipelineFlavor === 're'
           ? 're'
-          : null
+          : options.pipelineFlavor === 'unrestricted'
+            ? 'unrestricted'
+            : options.pipelineFlavor === 'redteam'
+              ? 'redteam'
+              : null
 
     if (!mode && !options.handoffSystemPrompt) {
       return options
@@ -3825,7 +3837,22 @@ export class ConversationService {
       modePrompt = resolved?.effective ?? null
     }
 
-    const composed = composeAppendSystemPrompt([modePrompt, options.handoffSystemPrompt])
+    // 强注入: only for the unrestricted / redteam modes, and only when the user
+    // turned it on. Placed around the mode prompt (head → before it, tail →
+    // after it, both → both sides), the same placement android-acs applies
+    // around its rendered system prompt. A failed read leaves the layer off so
+    // a corrupt prefs file can never block session startup.
+    let modeParts: Array<string | null | undefined> = [modePrompt]
+    if (mode && hardcoreAppliesTo(mode)) {
+      const hardcore = await modeHardcorePreferencesService
+        .getPreferences()
+        .catch(() => null)
+      if (hardcore?.enabled) {
+        modeParts = placeHardcoreLayer(modePrompt, HARDCORE_INJECTION_LAYER, hardcore.position)
+      }
+    }
+
+    const composed = composeAppendSystemPrompt([...modeParts, options.handoffSystemPrompt])
     if (!composed) return options
 
     const filePath = await writeSessionAppendPromptFile(sessionId, composed)
@@ -3931,6 +3958,7 @@ export class ConversationService {
     delete cleanEnv.CC_HAHA_BROWSER_BRIDGE_TOKEN
     delete cleanEnv.CC_HAHA_BROWSER_BRIDGE_URL
     delete cleanEnv.CC_HAHA_SESSION_ID
+    delete cleanEnv.CC_HAHA_REDTEAM_MODE
     delete cleanEnv.CLAUDE_CODE_OAUTH_TOKEN
     delete cleanEnv.CLAUDE_CODE_ACCOUNT_UUID
     delete cleanEnv.CC_HAHA_OPENAI_FAST_MODE
@@ -4129,6 +4157,12 @@ export class ConversationService {
       // Keep the SDK runtime identity for auth and client behavior, but stamp
       // desktop-owned transcripts with an entrypoint visible to Claude /resume.
       CC_HAHA_TRANSCRIPT_ENTRYPOINT: 'claude-desktop',
+      // 红队模式: gates this CLI process's in-process redteam MCP server (64
+      // tools), the bundled redteam-* skills and the redteam-* subagent role
+      // definitions. The flavor is per-session and the CLI process is
+      // per-session, so the env var is the natural gate — other sessions'
+      // processes never see the tools.
+      ...(options?.pipelineFlavor === 'redteam' ? { CC_HAHA_REDTEAM_MODE: '1' } : {}),
       ...(explicitProviderEnv
         ? { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1' }
         : {}),

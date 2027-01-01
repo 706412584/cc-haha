@@ -15,7 +15,7 @@ const SOLO_PIPELINE_STORAGE_KEY = 'cc-haha-session-solo-pipeline'
 /** Persisted pipeline flavor map (non-normal only). Migrates old boolean map. */
 const PIPELINE_MODE_STORAGE_KEY = 'cc-haha-session-pipeline-mode'
 
-export type PipelineModeFlavor = 'solo' | 're' | 'normal'
+export type PipelineModeFlavor = 'solo' | 're' | 'unrestricted' | 'redteam' | 'normal'
 const HANDOFF_STORAGE_KEY = 'cc-haha-session-handoff'
 // Session-list metadata can lag behind runtime changes or arrive out of order.
 // Protect local choices until the server confirms them. Object identity also
@@ -197,7 +197,13 @@ function loadCoordinatorModes(): Record<string, boolean> {
     const raw = localStorage.getItem(COORDINATOR_STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Record<string, boolean>
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    // The coordinator (编排模式) menu entry was replaced by 无限制模式 / 红队模式
+    // and hidden; persisted flags from older builds are dropped so a hidden
+    // mode never stays active without a visible switch to turn it off.
+    if (parsed && typeof parsed === 'object') {
+      localStorage.removeItem(COORDINATOR_STORAGE_KEY)
+    }
+    return {}
   } catch {
     return {}
   }
@@ -221,7 +227,9 @@ function loadPipelineModes(): Record<string, Exclude<PipelineModeFlavor, 'normal
       if (!parsed || typeof parsed !== 'object') return {}
       const out: Record<string, Exclude<PipelineModeFlavor, 'normal'>> = {}
       for (const [key, value] of Object.entries(parsed)) {
-        if (value === 'solo' || value === 're') out[key] = value
+        // `re` (逆向编排) was replaced by the hidden-free modes and is dropped
+        // on load; the two new flavors persist like solo does.
+        if (value === 'solo' || value === 'unrestricted' || value === 'redteam') out[key] = value
       }
       return out
     }

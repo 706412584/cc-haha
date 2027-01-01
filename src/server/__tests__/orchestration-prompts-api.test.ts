@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { handleOrchestrationPromptsApi } from '../api/orchestration-prompts.js'
 import { MAX_PROMPT_CHARS } from '../services/orchestrationPromptPreferencesService.js'
 import { ORCHESTRATION_SYSTEM_PROMPT } from '../orchestrationPrompt.js'
+import { REDTEAM_SYSTEM_PROMPT, UNRESTRICTED_SYSTEM_PROMPT } from '../redteamModePrompts.js'
 import { getSoloPipelineSystemPrompt } from '../../coordinator/soloPipelinePrompt.js'
 
 let tmpDir: string
@@ -43,15 +44,17 @@ type PromptEntry = { default: string; custom: string | null; effective: string; 
 type GetResponse = { prompts: Record<string, PromptEntry>; maxChars: number }
 
 describe('orchestration prompts API', () => {
-  test('GET reports default/custom/effective for all three modes', async () => {
+  test('GET reports default/custom/effective for all five modes', async () => {
     const response = await api('GET', '/api/orchestration-prompts')
     expect(response.status).toBe(200)
 
     const body = await response.json() as GetResponse
     expect(body.maxChars).toBe(MAX_PROMPT_CHARS)
-    expect(Object.keys(body.prompts).sort()).toEqual(['coordinator', 're', 'solo'])
+    expect(Object.keys(body.prompts).sort()).toEqual(['coordinator', 're', 'redteam', 'solo', 'unrestricted'])
     expect(body.prompts.coordinator!.effective).toBe(ORCHESTRATION_SYSTEM_PROMPT)
     expect(body.prompts.solo!.effective).toBe(getSoloPipelineSystemPrompt())
+    expect(body.prompts.unrestricted!.effective).toBe(UNRESTRICTED_SYSTEM_PROMPT)
+    expect(body.prompts.redteam!.effective).toBe(REDTEAM_SYSTEM_PROMPT)
     for (const entry of Object.values(body.prompts)) {
       expect(entry.isCustom).toBe(false)
       expect(entry.custom).toBeNull()

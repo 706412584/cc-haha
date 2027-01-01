@@ -1,7 +1,17 @@
 import { api } from './client'
 
-/** The three per-session orchestration switches exposed in the composer `+` menu. */
-export type OrchestrationMode = 'coordinator' | 'solo' | 're'
+/**
+ * Every prompt-backed session mode the server knows. `unrestricted` (无限制模式)
+ * and `redteam` (红队模式) replaced the coordinator / re entries in the composer
+ * `+` menu; `coordinator` and `re` stay in the type because the server still
+ * returns their entries (existing overrides parse).
+ */
+export type OrchestrationMode =
+  | 'coordinator'
+  | 'solo'
+  | 're'
+  | 'unrestricted'
+  | 'redteam'
 
 /**
  * One mode's prompt in all three states: the built-in text, the user's override

@@ -21,6 +21,14 @@ export type PermissionMode =
   | 'dontAsk'
   | 'auto'
 
+/**
+ * Per-session pipeline flavors (the `--append-system-prompt-file` addendum).
+ * `unrestricted` / `redteam` are the two modes that replaced the old
+ * coordinator / re entries in the composer menu — the old values (`re` and the
+ * coordinator boolean) remain accepted for compatibility.
+ */
+export type PipelineModeFlavor = 'solo' | 're' | 'unrestricted' | 'redteam' | 'normal'
+
 export type ClientMessage =
   | { type: 'prewarm_session' }
   | { type: 'sync_state' }
@@ -57,7 +65,7 @@ export type ClientMessage =
       openAIFastMode?: boolean
     }
   | { type: 'set_coordinator_mode'; enabled: boolean }
-  | { type: 'set_pipeline_mode'; flavor: 'solo' | 're' | 'normal' }
+  | { type: 'set_pipeline_mode'; flavor: PipelineModeFlavor }
   | { type: 'set_handoff_summary'; previousSessionId: string; deep?: boolean }
   | { type: 'stop_generation' }
   | { type: 'ask_user_question_activity'; requestId: string }

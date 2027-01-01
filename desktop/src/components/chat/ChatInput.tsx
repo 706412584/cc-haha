@@ -1910,8 +1910,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     ]
     : []
 
-  // The orchestration handlers are a fork feature: the menu surfaces the
-  // coordinator / Solo / RE switches, which have no upstream equivalent.
+  // The mode handlers are a fork feature: the menu surfaces the 无限制模式 /
+  // Solo / 红队模式 switches, which have no upstream equivalent.
   const coordinatorMode = useSessionRuntimeStore((state) =>
     activeTabId ? state.coordinatorModes[activeTabId] ?? false : false,
   )
@@ -2014,7 +2014,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       },
       onSetPipeline: (flavor) => {
         if (!activeTabId) return
-        const active = flavor === 'solo' ? pipelineMode === 'solo' : pipelineMode === 're'
+        const active = pipelineMode === flavor
         useChatStore.getState().setSessionPipelineMode(activeTabId, active ? 'normal' : flavor)
       },
       onClose: () => setPlusMenuOpen(false),

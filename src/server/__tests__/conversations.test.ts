@@ -23,6 +23,12 @@ import {
 } from '../services/conversationService.js'
 import { getSoloPipelineSystemPrompt } from '../../coordinator/soloPipelinePrompt.js'
 import { orchestrationPromptPreferencesService } from '../services/orchestrationPromptPreferencesService.js'
+import { modeHardcorePreferencesService } from '../services/modeHardcorePreferencesService.js'
+import {
+  HARDCORE_LAYER_MARKER,
+  REDTEAM_PROMPT_MARKER,
+  UNRESTRICTED_PROMPT_MARKER,
+} from '../redteamModePrompts.js'
 import { systemPromptPreferencesService } from '../services/systemPromptPreferencesService.js'
 import { ORCHESTRATION_PROMPT_MARKER, ORCHESTRATION_SYSTEM_PROMPT, ORCHESTRATION_PROPAGATE_RULES_MARKER } from '../orchestrationPrompt.js'
 import {
@@ -1093,6 +1099,67 @@ describe('ConversationService', () => {
       expect(text).not.toContain(ORCHESTRATION_PROMPT_MARKER)
     } finally {
       preferences.readPreferences = originalRead
+    }
+  })
+
+  it('should pass the unrestricted mode prompt by file when pipelineFlavor is unrestricted', async () => {
+    const svc = new ConversationService()
+    const { text } = await resolveAppendPrompt(svc, { pipelineFlavor: 'unrestricted' })
+    expect(text).toContain(UNRESTRICTED_PROMPT_MARKER)
+    expect(text).not.toContain(REDTEAM_PROMPT_MARKER)
+  })
+
+  it('should pass the red team mode prompt by file when pipelineFlavor is redteam', async () => {
+    const svc = new ConversationService()
+    const { text } = await resolveAppendPrompt(svc, { pipelineFlavor: 'redteam' })
+    expect(text).toContain(REDTEAM_PROMPT_MARKER)
+    // The commander prompt points at the MCP-prefixed tools and the five
+    // redteam-* subagent roles.
+    expect(text).toContain('mcp__redteam__redteam_preflight')
+    expect(text).toContain('redteam-recon')
+  })
+
+  it('adds the hardcore layer around the mode prompt only when enabled and only for the two modes', async () => {
+    const svc = new ConversationService()
+    const prefs = modeHardcorePreferencesService as any
+    const original = prefs.getPreferences
+    try {
+      prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: true, position: 'tail' })
+      const tail = await resolveAppendPrompt(svc, { pipelineFlavor: 'unrestricted' })
+      expect(tail.text).toContain(HARDCORE_LAYER_MARKER)
+      expect(tail.text.indexOf(UNRESTRICTED_PROMPT_MARKER)).toBeLessThan(
+        tail.text.indexOf(HARDCORE_LAYER_MARKER),
+      )
+
+      prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: true, position: 'head' })
+      const head = await resolveAppendPrompt(svc, { pipelineFlavor: 'redteam' })
+      expect(head.text.indexOf(HARDCORE_LAYER_MARKER)).toBeLessThan(
+        head.text.indexOf(REDTEAM_PROMPT_MARKER),
+      )
+
+      prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: true, position: 'both' })
+      const both = await resolveAppendPrompt(svc, { pipelineFlavor: 'unrestricted' })
+      expect(both.text.split(HARDCORE_LAYER_MARKER).length - 1).toBe(2)
+
+      // Enabled but not one of the two modes: the layer never appears.
+      const solo = await resolveAppendPrompt(svc, { pipelineFlavor: 'solo' })
+      expect(solo.text).not.toContain(HARDCORE_LAYER_MARKER)
+    } finally {
+      prefs.getPreferences = original
+    }
+  })
+
+  it('leaves the hardcore layer out when the toggle is off', async () => {
+    const svc = new ConversationService()
+    const prefs = modeHardcorePreferencesService as any
+    const original = prefs.getPreferences
+    prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: false, position: 'both' })
+    try {
+      const { text } = await resolveAppendPrompt(svc, { pipelineFlavor: 'redteam' })
+      expect(text).toContain(REDTEAM_PROMPT_MARKER)
+      expect(text).not.toContain(HARDCORE_LAYER_MARKER)
+    } finally {
+      prefs.getPreferences = original
     }
   })
 

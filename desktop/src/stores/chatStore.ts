@@ -720,7 +720,7 @@ type ChatStore = {
   confirmProviderTransition: (sessionId: string) => Promise<string | null>
   setSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void
   setSessionCoordinatorMode: (sessionId: string, enabled: boolean) => void
-  setSessionPipelineMode: (sessionId: string, flavor: 'solo' | 're' | 'normal') => void
+  setSessionPipelineMode: (sessionId: string, flavor: 'solo' | 're' | 'unrestricted' | 'redteam' | 'normal') => void
   setSessionSoloPipelineMode: (sessionId: string, enabled: boolean) => void
   stopGeneration: (sessionId: string) => void
   stopBackgroundTask: (sessionId: string, taskId: string) => void
@@ -4409,7 +4409,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     // never both fire in the same connect.
     {
       const pipelineFlavor = useSessionRuntimeStore.getState().pipelineModes[sessionId]
-      if (pipelineFlavor === 'solo' || pipelineFlavor === 're') {
+      if (pipelineFlavor) {
         wsManager.send(sessionId, { type: 'set_pipeline_mode', flavor: pipelineFlavor })
       }
     }
@@ -4745,7 +4745,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const runtimeModes = useSessionRuntimeStore.getState()
     const coordinatorEnabled = runtimeModes.coordinatorModes[sessionId] ?? false
     const pipelineFlavor = runtimeModes.pipelineModes[sessionId]
-    if (pipelineFlavor === 'solo' || pipelineFlavor === 're') {
+    if (pipelineFlavor) {
       wsManager.send(sessionId, { type: 'set_coordinator_mode', enabled: false })
       wsManager.send(sessionId, { type: 'set_pipeline_mode', flavor: pipelineFlavor })
     } else if (coordinatorEnabled) {
@@ -4976,7 +4976,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   setSessionPipelineMode: (sessionId, flavor) => {
     useSessionRuntimeStore.getState().setPipelineMode(sessionId, flavor)
     if (
-      (flavor === 'solo' || flavor === 're') &&
+      flavor !== 'normal' &&
       useSessionRuntimeStore.getState().coordinatorModes[sessionId]
     ) {
       useSessionRuntimeStore.getState().setCoordinatorMode(sessionId, false)

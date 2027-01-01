@@ -25,6 +25,7 @@ import { ApiError } from '../middleware/errorHandler.js'
 import { readRecoverableJsonFile } from './recoverableJsonFile.js'
 import { ensurePersistentStorageUpgraded } from './persistentStorageMigrations.js'
 import { writeFileAtomic } from '../storage/atomicWrite.js'
+import { REDTEAM_SYSTEM_PROMPT, UNRESTRICTED_SYSTEM_PROMPT } from '../redteamModePrompts.js'
 
 const CURRENT_SCHEMA_VERSION = 1
 
@@ -35,7 +36,13 @@ const CURRENT_SCHEMA_VERSION = 1
  */
 export const MAX_PROMPT_CHARS = 200_000
 
-export const ORCHESTRATION_PROMPT_MODES = ['coordinator', 'solo', 're'] as const
+/**
+ * `unrestricted` and `redteam` are the two modes that replaced the old
+ * coordinator / re entries in the composer menu (the old modes stay accepted
+ * here so existing overrides keep parsing). The settings page only shows the
+ * modes in the composer.
+ */
+export const ORCHESTRATION_PROMPT_MODES = ['coordinator', 'solo', 're', 'unrestricted', 'redteam'] as const
 
 export type OrchestrationPromptMode = (typeof ORCHESTRATION_PROMPT_MODES)[number]
 
@@ -44,6 +51,8 @@ export type OrchestrationPromptPreferences = {
   coordinator?: string
   solo?: string
   re?: string
+  unrestricted?: string
+  redteam?: string
 }
 
 export type ResolvedOrchestrationPrompt = {
@@ -90,6 +99,8 @@ function getDefaultPrompt(mode: OrchestrationPromptMode): string {
       require('../../coordinator/soloPipelinePrompt.js') as typeof import('../../coordinator/soloPipelinePrompt.js')
     return getSoloPipelineSystemPrompt()
   }
+  if (mode === 'unrestricted') return UNRESTRICTED_SYSTEM_PROMPT
+  if (mode === 'redteam') return REDTEAM_SYSTEM_PROMPT
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { getReverseEngineeringPipelineSystemPrompt } =
     require('../../coordinator/reverseEngineeringPipelinePrompt.js') as typeof import('../../coordinator/reverseEngineeringPipelinePrompt.js')
