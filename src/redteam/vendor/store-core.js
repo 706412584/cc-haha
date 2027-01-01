@@ -15,7 +15,7 @@ import {
   mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, rmSync, statSync,
   copyFileSync,
 } from 'node:fs'
-import { join, basename, isAbsolute, resolve, win32 } from 'node:path'
+import { join, basename, resolve, win32 } from 'node:path'
 
 /* ── 拆分出去的模块（对外 API 不变：下面把它们原样再导出一次）──────────────
    动机是"一个文件 5600 行、改表结构要翻过 500 行计分逻辑"：
@@ -4660,7 +4660,10 @@ export class RedteamStore {
     /* 正文：优先用传入 content，其次从 path 读；两者都没有则只登记元数据 */
     let content = typeof p.content === 'string' ? p.content : ''
     if (content === '' && typeof p.path === 'string' && p.path.length > 0) {
-      const src = isAbsolute(p.path) ? p.path : join(this.pocsDirOf(), p.path)
+      /* path 只能是 pocs/ 里的文件（相对路径相对 pocs/，绝对路径也必须落在 pocs/ 内）。
+         addShot / addAttackFile 的源路径都有限定，这里不能漏：工具调用可被提示注入，
+         放开绝对路径等于把知识库变成任意本地文件读取器。 */
+      const src = assertPathWithin(resolve(this.pocsDirOf(), p.path), [this.pocsDirOf()])
       if (!existsSync(src)) throw new Error('poc content or existing path required: ' + p.path)
       content = readFileSync(src, 'utf8')
     }

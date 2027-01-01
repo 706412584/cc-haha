@@ -1666,7 +1666,10 @@ async function run(): Promise<CommanderCommand> {
     // process it spawns for a redteam session. Register the in-process red
     // team MCP server (64 redteam_* tools) and allow them without per-call
     // prompts — the same shape as the Computer Use block above.
-    if (process.env.CC_HAHA_REDTEAM_MODE === '1') {
+    // Skipped when an enterprise MCP config is present: this entry is
+    // `type: 'stdio'` and is appended after the enterprise-check above, so
+    // appending it under an enterprise policy would bypass that check.
+    if (process.env.CC_HAHA_REDTEAM_MODE === '1' && !doesEnterpriseMcpConfigExist()) {
       try {
         const {
           setupRedteamMCP

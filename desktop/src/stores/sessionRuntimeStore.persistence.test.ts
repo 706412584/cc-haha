@@ -34,6 +34,13 @@ describe('sessionRuntimeStore persisted mode migration', () => {
     expect(localStorage.getItem('cc-haha-session-coordinator')).toBeNull()
   })
 
+  it('clears the coordinator storage key even when the stored value is malformed', async () => {
+    localStorage.setItem('cc-haha-session-coordinator', '{not json')
+    const { useSessionRuntimeStore } = await import('./sessionRuntimeStore')
+    expect(useSessionRuntimeStore.getState().coordinatorModes).toEqual({})
+    expect(localStorage.getItem('cc-haha-session-coordinator')).toBeNull()
+  })
+
   it('migrates the legacy boolean solo map into the flavor map', async () => {
     localStorage.setItem('cc-haha-session-solo-pipeline', JSON.stringify({ a: true, b: false }))
     const { useSessionRuntimeStore } = await import('./sessionRuntimeStore')

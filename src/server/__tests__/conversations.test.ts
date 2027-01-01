@@ -1163,6 +1163,31 @@ describe('ConversationService', () => {
     }
   })
 
+  it('sets CC_HAHA_REDTEAM_MODE only for the redteam flavor and strips inherited values', async () => {
+    // Env-gate matrix: an inherited value in the server process must never
+    // leak into other sessions' CLI children; only pipelineFlavor === 'redteam'
+    // puts CC_HAHA_REDTEAM_MODE=1 back.
+    const svc = new ConversationService()
+    const previous = process.env.CC_HAHA_REDTEAM_MODE
+    process.env.CC_HAHA_REDTEAM_MODE = '1'
+    const build = async (options: Record<string, unknown>) =>
+      await (svc as any).buildChildEnv(process.cwd(), undefined, options) as Record<string, string | undefined>
+    try {
+      expect((await build({ pipelineFlavor: 'redteam' })).CC_HAHA_REDTEAM_MODE).toBe('1')
+      for (const options of [
+        { pipelineFlavor: 'solo' },
+        { pipelineFlavor: 'unrestricted' },
+        { pipelineFlavor: 're' },
+        {},
+      ]) {
+        expect((await build(options)).CC_HAHA_REDTEAM_MODE).toBeUndefined()
+      }
+    } finally {
+      if (previous === undefined) delete process.env.CC_HAHA_REDTEAM_MODE
+      else process.env.CC_HAHA_REDTEAM_MODE = previous
+    }
+  })
+
   /**
    * Resolve the replacement main system prompt to a file path via the same
    * two-step indirection the append prompt uses, so assertions can read the

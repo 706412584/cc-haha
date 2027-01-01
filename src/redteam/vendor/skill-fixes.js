@@ -18,7 +18,7 @@ const SETUP = 'bash $DSH_HOME/redteam/setup.sh --yes'
 
 /** 完全不知道缺什么时的兜底建议。 */
 const GENERIC_FIX = '由用户执行 `' + SETUP + '` 补齐工具与配置（幂等，可反复跑；缺的会下载，损坏的会删掉重下），'
-  + '改了 `$DSH_HOME/.env` 后重启 `dsh web` 才生效；仍不行就重新安装 redteam 插件再体检一次。'
+  + '改了 `$DSH_HOME/.env` 后重启 cc-haha 会话才生效；仍不行就重新安装 redteam 插件再体检一次。'
 
 /** 工具箱附件实际装了什么。不要写成「缺了就从附件里解出来」。 */
 const TOOLKIT_TARBALL = '上游 dsh-redteam-mode 的 release 资产 `dsh-redteam-mode-<版本>-toolkit.tar.gz`（里面目前只有 README、若干技能 md 和 redteam-setup.sh，不含下面这些二进制或脚本）'
@@ -145,7 +145,7 @@ export const TOOL_FIXES = {
   'pd-httpx': {
     what: 'ProjectDiscovery httpx 的包装脚本（`~/.local/bin/pd-httpx`）—— 避免与 Python httpx 库的 CLI 撞名',
     install: '先跑 `' + SETUP + '` 装好 `$DSH_HOME/redteam/toolkit/httpx/httpx`，再重建包装脚本并赋权：'
-      + '`printf \'#!/usr/bin/env bash\\nexec "\${DSH_HOME:-$HOME/.dsh}/redteam/toolkit/httpx/httpx" "$@"\\n\' > ~/.local/bin/pd-httpx && chmod +x ~/.local/bin/pd-httpx`',
+      + '`printf \'#!/usr/bin/env bash\\nexec "\${DSH_HOME:-$HOME/.claude/cc-haha}/redteam/toolkit/httpx/httpx" "$@"\\n\' > ~/.local/bin/pd-httpx && chmod +x ~/.local/bin/pd-httpx`',
   },
   'kimi-chrome': {
     what: '启动「能被 Kimi WebBridge 扩展驱动」的浏览器的启动脚本（`~/.local/bin/kimi-chrome`）',
@@ -280,16 +280,16 @@ export const SKILL_FIXES = {
     + '非 root 时 naabu 加 `-scan-type c`，nmap/masscan 的 SYN 扫描必须 `sudo`；开扫前先确认目标在授权范围内。',
 
   'asset-correlation': '纯落库/关联技能，不依赖外部工具也不读环境变量；不可用一般是技能文件缺失或插件版本旧 —— '
-    + '重新安装 redteam 插件后重启 `dsh web`，再确认 `redteam_asset_link` 工具可用。',
+    + '重新安装 redteam 插件后重启 cc-haha 会话，再确认 `redteam_asset_link` 工具可用。',
 
   'browser-automation': '装浏览器：`apt install chromium`（或 `google-chrome-stable`）；playwright 路线再 `npx playwright install chromium`。'
     + '调用时务必加 `--browser chromium`（默认走 chrome 通道会报 `Chromium distribution \'chrome\' is not found`）。',
 
   'chisel-tunnel': '补二进制 `toolkit/chisel/chisel`：跑 `' + SETUP + '`。\n'
     + '隧道两端要用 VPS：确认 `$DSH_HOME/.env` 里有 `REDTEAM_VPS_HOST` / `REDTEAM_VPS_USER` / `REDTEAM_VPS_KEY`，'
-    + '命令前 `set -a; . "$DSH_HOME/.env"; set +a`；改完 `.env` 必须重启 `dsh web`，安全组记得放行隧道端口。',
+    + '命令前 `set -a; . "$DSH_HOME/.env"; set +a`；改完 `.env` 必须重启 cc-haha 会话，安全组记得放行隧道端口。',
 
-  'cn-proxy-pool': '只依赖 `curl` / `python3`（缺就 `apt install curl`）；不可用多为技能文件缺失 —— 重新安装插件后重启 `dsh web`。'
+  'cn-proxy-pool': '只依赖 `curl` / `python3`（缺就 `apt install curl`）；不可用多为技能文件缺失 —— 重新安装插件后重启 cc-haha 会话。'
     + '代理只在单条命令上用 `-proxy` / `-x` / `--proxy` 指定，不要动本机系统代理或 `/etc/proxychains4.conf`。',
 
   'credential-attack': '`apt install hydra hashcat john`；字典用 `sudo apt install wordlists` 后 `gunzip /usr/share/wordlists/rockyou.txt.gz`。'
@@ -299,21 +299,21 @@ export const SKILL_FIXES = {
     + '从 maurosoria/dirsearch 的 GitHub releases 取源码放到 `$DSH_HOME/redteam/toolkit/dirsearch/` 并保证可执行。',
 
   'fofa-recon': '配 `FOFA_KEY`：<https://fofa.info> 登录 → 个人中心 → API Key。\n'
-    + '写进 `$DSH_HOME/.env`（`FOFA_KEY=你的key`，`chmod 600`）或临时 `export FOFA_KEY=…`，然后重启 `dsh web` 才在本进程生效；'
+    + '写进 `$DSH_HOME/.env`（`FOFA_KEY=你的key`，`chmod 600`）或临时 `export FOFA_KEY=…`，然后重启 cc-haha 会话才在本进程生效；'
     + '自测 `curl -s "https://fofa.info/api/v1/info/my?key=$FOFA_KEY"` 要返回 `"error":false`。\n'
     + '也可以由用户跑 `' + SETUP + '`（脚本代写并当场校验）。',
 
   'frp-tunnel': '补 `toolkit/frp/frps`、`toolkit/frp/frpc`：跑 `' + SETUP + '`（一次解出两个二进制）。\n'
     + 'VPS 侧要 `REDTEAM_VPS_HOST` / `REDTEAM_VPS_KEY`（`$DSH_HOME/.env`），命令前 `set -a; . "$DSH_HOME/.env"; set +a`，'
-    + '改完重启 `dsh web`，并在云安全组放行 frps 监听端口。',
+    + '改完重启 cc-haha 会话，并在云安全组放行 frps 监听端口。',
 
   'fscan-intranet': '补 `toolkit/fscan/fscan`：跑 `' + SETUP + '`；若只下到 `fscan.zip`，手动解压出 `fscan` 并 `chmod +x`。\n'
-    + '技能正文里的 `<你的VPS_IP>` 是占位符：在 `$DSH_HOME/.env` 写 `REDTEAM_VPS_HOST=<真实IP>` 后重启 `dsh web`，'
+    + '技能正文里的 `<你的VPS_IP>` 是占位符：在 `$DSH_HOME/.env` 写 `REDTEAM_VPS_HOST=<真实IP>` 后重启 cc-haha 会话，'
     + '或直接编辑 `$DSH_HOME/skills/fscan-intranet.md` 把 `<你的VPS_IP>` 换成真实地址（载荷服务：VPS 上跑 `vps.sh serve 9100`）。',
 
   'gogo-intranet': '`gogo` setup.sh 不自动下载：从 chainreactors/gogo 的 GitHub releases 按平台取二进制，'
     + '放到 `$DSH_HOME/redteam/toolkit/gogo/gogo`（Windows/arm64 变体放同目录）并 `chmod +x`。\n'
-    + '`<你的VPS_IP>` 占位符按 `fscan-intranet` 的办法填：`.env` 里写 `REDTEAM_VPS_HOST` 后重启 `dsh web`，'
+    + '`<你的VPS_IP>` 占位符按 `fscan-intranet` 的办法填：`.env` 里写 `REDTEAM_VPS_HOST` 后重启 cc-haha 会话，'
     + '或直接编辑 `$DSH_HOME/skills/gogo-intranet.md` 替换占位符。',
 
   'kimi-webbridge': '浏览器扩展 + 启动器两件事：扩展由企业策略从 Chrome 应用商店自动安装（ID `fldmhceldgbpfpkbgopacenieobmligc`），'
@@ -329,7 +329,7 @@ export const SKILL_FIXES = {
     + '更新后先 `nuclei -tl` 确认模板库没坏，模板数少于 1000 说明没下全。',
 
   'passive-recon': '只依赖 `curl` / `dig` / `jq`：`apt install curl dnsutils jq`；本技能不需要任何 API key。'
-    + '不可用一般是技能文件缺失或插件版本旧 —— 重新安装插件后重启 `dsh web`。',
+    + '不可用一般是技能文件缺失或插件版本旧 —— 重新安装插件后重启 cc-haha 会话。',
 
   'recon-pipeline': '一次补齐工具箱：跑 `' + SETUP + '`（subfinder / dnsx / naabu / httpx / ksubdomain 都在里面）。\n'
     + '`~/.local/bin/pd-httpx` 是指向 `toolkit/httpx/httpx` 的包装脚本，缺了就按 `TOOL_FIXES["pd-httpx"]` 重建；'
@@ -337,14 +337,14 @@ export const SKILL_FIXES = {
 
   'redteam-setup': '环境脚本在 `$DSH_HOME/redteam/setup.sh`；没有这个文件说明是 npm 版，去项目 GitHub Release 下载 '
     + '`dsh-redteam-mode-<版本>-toolkit.tar.gz`，解压后由用户自己执行其中的 README 步骤。\n'
-    + '配完 `FOFA_KEY` 与 VPS 后重启 `dsh web`，并写完成标记：`mkdir -p "$DSH_HOME/redteam" && date -Is > "$DSH_HOME/redteam/.setup-complete"`，最后再跑一次 `redteam_preflight` 复核。',
+    + '配完 `FOFA_KEY` 与 VPS 后重启 cc-haha 会话，并写完成标记：`mkdir -p "$DSH_HOME/redteam" && date -Is > "$DSH_HOME/redteam/.setup-complete"`，最后再跑一次 `redteam_preflight` 复核。',
 
   'shell-handler': '本机监听工具：`apt install netcat-traditional socat tmux`（MSF 路线再加 `apt install metasploit-framework`）。\n'
     + 'VPS 变量从 `$DSH_HOME/.env` 读：命令前 `set -a; . "$DSH_HOME/.env"; set +a`；缺 `REDTEAM_VPS_HOST` 就跑 `' + SETUP + '` 补，'
-    + '改完 `.env` 必须重启 `dsh web`。监听一律放 tmux 里，别让 SSH 断开把会话带走。',
+    + '改完 `.env` 必须重启 cc-haha 会话。监听一律放 tmux 里，别让 SSH 断开把会话带走。',
 
   'suo5-tunnel': '补 `toolkit/suo5/suo5-linux-amd64`：跑 `' + SETUP + '`（或从 zema1/suo5 的 GitHub releases 取同名二进制）并 `chmod +x`。\n'
-    + '隧道出口/中转依赖 VPS：`$DSH_HOME/.env` 里配 `REDTEAM_VPS_HOST` / `REDTEAM_VPS_KEY` 后重启 `dsh web`；'
+    + '隧道出口/中转依赖 VPS：`$DSH_HOME/.env` 里配 `REDTEAM_VPS_HOST` / `REDTEAM_VPS_KEY` 后重启 cc-haha 会话；'
     + '隧道入口的 WebShell 必须是冰蝎马/哥斯拉马（见技能 `webshell-toolkit`），否则用户无法复用。',
 
   'unauth-exploit': '装客户端：`apt install redis-tools default-mysql-client python3-impacket`（MSSQL 用 `impacket-mssqlclient`）。\n'
@@ -352,7 +352,7 @@ export const SKILL_FIXES = {
     + '`REDTEAM_VPS_HOST` 没配时依赖 VPS 的步骤会被判不可用。',
 
   'vps-reverse-shell': '填 VPS：跑 `' + SETUP + '` 引导写入 `REDTEAM_VPS_HOST`（`用户@主机`）与 `REDTEAM_VPS_KEY`（私钥路径，默认 `$DSH_HOME/redteam/toolkit/vps/id_rsa`）。\n'
-    + '也可以手动写 `$DSH_HOME/.env` 后重启 `dsh web`，或直接编辑 `$DSH_HOME/skills/vps-reverse-shell.md`，把 `<你的VPS_IP>` / `<VPS 主机名>` 换成真实地址。\n'
+    + '也可以手动写 `$DSH_HOME/.env` 后重启 cc-haha 会话，或直接编辑 `$DSH_HOME/skills/vps-reverse-shell.md`，把 `<你的VPS_IP>` / `<VPS 主机名>` 换成真实地址。\n'
     + '私钥必须 `chmod 600`，连通性用 `ssh -i $DSH_HOME/redteam/toolkit/vps/id_rsa -o BatchMode=yes <user>@<ip> \'echo ok\'` 验；安全组放行 22 与 9000-9999。',
 
   'web-fingerprint': '`~/.local/bin/pd-httpx` 缺了就按 `TOOL_FIXES["pd-httpx"]` 重建（它 exec `toolkit/httpx/httpx`）；'
@@ -486,29 +486,29 @@ export function fixesForIssue(issue) {
         return '`' + n + '`：`export ' + n + '=<值>`（' + hint + '）'
       })
       parts.push('缺环境变量：' + items.join('；') + '。')
-      parts.push('持久化：写进 `$DSH_HOME/.env`（一行一个 `NAME=值`，建议 `chmod 600`），改完必须重启 `dsh web` 当前进程才读得到；'
+      parts.push('持久化：写进 `$DSH_HOME/.env`（一行一个 `NAME=值`，建议 `chmod 600`），改完必须重启 cc-haha 会话当前进程才读得到；'
         + '或由用户跑 `' + SETUP + '`（脚本会引导并当场校验 `FOFA_KEY`、VPS 相关变量）。')
     }
   } else if (kind === 'placeholder') {
     const ph = typeof it.placeholder === 'string' && it.placeholder.trim() !== '' ? it.placeholder.trim() : '外部基础设施地址'
     parts.push('技能正文里 `' + ph + '` 还是占位符（说明本环境还没配 VPS）。')
     parts.push('填法：跑 `' + SETUP + '` 引导写入 `REDTEAM_VPS_HOST`（`用户@主机`）与 `REDTEAM_VPS_KEY`（私钥路径，默认 `$DSH_HOME/redteam/toolkit/vps/id_rsa`）；'
-      + '也可手动写 `$DSH_HOME/.env` 后重启 `dsh web`，或直接编辑 `$DSH_HOME/skills/' + skillName + '.md`，把占位符替换成真实地址（私钥记得 `chmod 600`）。')
+      + '也可手动写 `$DSH_HOME/.env` 后重启 cc-haha 会话，或直接编辑 `$DSH_HOME/skills/' + skillName + '.md`，把占位符替换成真实地址（私钥记得 `chmod 600`）。')
   } else if (kind === 'shadowed') {
     parts.push('技能被同名版本盖住了：`' + skillName + '` 在别的技能根里还有一份（配置更全）的同名技能，'
       + '但按当前技能根顺序加载的是排在前面那份不完整的。')
-    parts.push('修法：把已配置的那个技能根排到技能根顺序的最前面（插件/技能目录设置里调整顺序），重启 `dsh web` 后重新体检；'
+    parts.push('修法：把已配置的那个技能根排到技能根顺序的最前面（插件/技能目录设置里调整顺序），重启 cc-haha 会话后重新体检；'
       + '不需要另一份的话把它删掉或改个名，避免再次盖住。')
   } else if (kind === 'file-stale') {
     parts.push('技能记录的文件路径在本机不存在（技能正文仍能加载，不影响调用）：这类路径是上一次在某台机器上解析出来的绝对路径，换机器必然指空。')
-    parts.push('修法：重启一次 `dsh web`（插件启动会把随包技能同步到本机的 `$DSH_HOME/redteam/skills`）；'
+    parts.push('修法：重启一次 cc-haha 会话（插件启动会把随包技能同步到本机的 `$DSH_HOME/redteam/skills`）；'
       + '若本机 `DSH_HOME` 与宿主实际使用的目录不一致（换过盘 / 装在非默认目录），把 `DSH_HOME` 指到宿主真正用的那个再重启。')
   } else if (kind === 'file-missing') {
-    parts.push('技能文件不存在：重新安装 redteam 插件（或把技能目录挂回技能根）覆盖技能文件，然后重启 `dsh web` 再体检一次。')
+    parts.push('技能文件不存在：重新安装 redteam 插件（或把技能目录挂回技能根）覆盖技能文件，然后重启 cc-haha 会话再体检一次。')
     parts.push('若是自己放的技能，确认文件在技能根下且文件名与技能名一致（`<技能名>.md`）。')
   } else if (kind === 'content-missing') {
     parts.push('技能正文读不到（只有元数据，判不了可用性）：重新安装 redteam 插件覆盖技能文件；'
-      + '若是远端技能源，确认源可达后重新拉取，再重启 `dsh web`。')
+      + '若是远端技能源，确认源可达后重新拉取，再重启 cc-haha 会话。')
     parts.push('临时要确认能不能用，直接让智能体用 `skill` 工具实际加载一次 `' + skillName + '`。')
   }
 

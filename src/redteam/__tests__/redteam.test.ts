@@ -120,6 +120,40 @@ describe('red team toolbox (vendored dsh-purge tools)', () => {
       await removeDirWithRetry(root)
     }
   })
+
+  test('redteam_poc_add only reads content from inside pocs/ (no arbitrary local file read)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'redteam-poc-path-'))
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'redteam-outside-'))
+    try {
+      const secretFile = path.join(outside, 'secret.txt')
+      await fs.writeFile(secretFile, 'TOP-SECRET', 'utf8')
+      const { specs, store } = createRedteamToolbox(root)
+      const add = specs.find((candidate) => candidate.name === 'redteam_poc_add')!
+      const run = async (args: Record<string, unknown>) =>
+        JSON.parse(String(await add.execute!(args, REDTEAM_EXEC_CONTEXT)))
+
+      // Absolute path outside pocs/ is rejected (redteam_poc_get would otherwise
+      // echo the file's contents back to the model).
+      const absolute = await run({ title: '绝对路径', path: secretFile })
+      expect(absolute.ok).toBe(false)
+      expect(String(absolute.error)).toContain('outside allowed roots')
+
+      // Relative traversal out of pocs/ is rejected too.
+      const traversal = await run({ title: '相对穿越', path: path.join('..', '..', path.basename(outside), 'secret.txt') })
+      expect(traversal.ok).toBe(false)
+
+      // A file inside pocs/ still works (relative path).
+      await fs.mkdir(path.join(root, 'pocs'), { recursive: true })
+      await fs.writeFile(path.join(root, 'pocs', 'local-poc.sh'), 'echo inside', 'utf8')
+      const inside = await run({ title: '本地 POC', path: 'local-poc.sh', kind: 'poc' })
+      expect(inside.ok).toBe(true)
+      expect(inside.created).toBe(true)
+      ;(store as unknown as { close?: () => void }).close?.()
+    } finally {
+      await removeDirWithRetry(outside)
+      await removeDirWithRetry(root)
+    }
+  })
 })
 
 describe('red team skill + role data', () => {
@@ -129,6 +163,10 @@ describe('red team skill + role data', () => {
       expect(seed.name.length).toBeGreaterThan(0)
       expect(seed.content.length).toBeGreaterThan(0)
       expect(seed.content).not.toContain('$DSH_HOME')
+      // No dsh-purge leftovers: preflight checks `~/...` paths against the
+      // cc-haha data root, and "dsh web" is not a process that exists here.
+      expect(seed.content).not.toContain('.dsh/')
+      expect(seed.content).not.toContain('dsh web')
     }
     const nuclei = REDTEAM_SKILL_SEEDS.find((seed) => seed.name === 'nuclei-scan')!
     expect(nuclei.content).toContain('mcp__redteam__redteam_')

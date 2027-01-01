@@ -73,6 +73,8 @@ async function handleApiRequestWithoutPerformance(req: Request, url: URL, contex
     parts[1] === 'server-auth' ||
     parts[1] === 'server-pair' ||
     (parts[1] === 'skills' && req.method !== 'GET') ||
+    parts[1] === 'orchestration-prompts' ||
+    parts[1] === 'mode-hardcore' ||
     (parts[1] === 'mcp' && parts[2] === 'preflight') ||
     (parts[1] === 'adapters' && parts[2] === 'runtime' && parts[3] === 'restart')
   ) {

@@ -25,35 +25,29 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getCcHahaDir } from '../../utils/envUtils.js'
 import { fixesForIssue } from './skill-fixes.js'
 
-/** cc-haha 的数据根（替代 dsh-purge 的 $DSH_HOME）。 */
+/** cc-haha 的数据根（替代 dsh-purge 的 $DSH_HOME）。复用 getCcHahaDir()（NFC 归一化）。 */
 function ccHahaHome(env = process.env) {
+  if (env.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR) return getCcHahaDir()
   return resolve(env.CLAUDE_CONFIG_DIR || resolve(homedir(), '.claude'), 'cc-haha')
 }
 
-/** 解析 $DSH_HOME / ${DSH_HOME} / ~（技能正文里几种写法都有）。 */
+/** 解析 $DSH_HOME / ${DSH_HOME} / ~（技能正文里几种写法都有）。
+ * cc-haha 里 `$DSH_HOME` 固定指 cc-haha 的数据根：即使宿主环境里设了 DSH_HOME（同机还装有
+ * 另一套 dsh），也故意忽略 —— 否则预检会去那套目录找 toolkit，把配好的技能误判成 broken。 */
 export function expandSkillPath(p, env = process.env) {
-  const dshHome = env.DSH_HOME || ccHahaHome(env)
+  const dshHome = ccHahaHome(env)
   let out = String(p).trim()
   out = out.replace(/\$\{DSH_HOME\}/g, dshHome).replace(/\$DSH_HOME/g, dshHome)
   if (out.startsWith('~/')) out = resolve(homedir(), out.slice(2))
   return out
 }
 
-/**
- * 这台机器上 `$DSH_HOME` 的两个可能来源。
- *
- * 插件进程按 `process.env.DSH_HOME || homedir()/.dsh` 解析；宿主侧的 `dshHomePath()`
- * 走的是它自己的 home。换过盘 / 换过 profile / `HOME` 为空的机器上两者会分叉，只认一边
- * 就会把技能副本、toolkit 路径全判成"不存在"（别人电脑上技能显示不可用的主因）。
- */
+/** 这台机器上 `$DSH_HOME` 的候选根：只有 cc-haha 自己的数据根（见 expandSkillPath）。 */
 export function dshHomeCandidates(env = process.env) {
-  const out = []
-  const push = (p) => { if (p && !out.includes(p)) out.push(p) }
-  push(env.DSH_HOME)
-  push(ccHahaHome(env))
-  return out
+  return [ccHahaHome(env)]
 }
 
 /** 正文里的本机路径在**任一**候选 home 下存在就算存在（只认 env 会误报整片 toolkit 缺失）。 */
@@ -165,7 +159,7 @@ export function skillLibraryOf(summary) {
 
 /** 官方用户技能。不拿红队工具路径去判它们可不可用。 */
 export function officialSkillSummaries() {
-  const home = process.env.DSH_HOME || ccHahaHome(process.env)
+  const home = ccHahaHome(process.env)
   const dir = join(home, 'skills')
   let entries
   try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return [] }
