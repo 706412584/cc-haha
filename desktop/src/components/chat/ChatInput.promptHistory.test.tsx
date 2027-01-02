@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { useRef } from 'react'
@@ -7,6 +7,7 @@ import { promptHistoryApi } from '@/api/promptHistory'
 import { clearComposerPromptHistoryCacheForTesting } from '@/hooks/useComposerPromptHistory'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
 import { useTabStore } from '@/stores/tabStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   searchFiles: vi.fn(),
   browseFiles: vi.fn(),
   wsSend: vi.fn(),
+  getProviderAuthStatus: vi.fn(),
 }))
 
 vi.mock('@/api/promptHistory', () => ({
@@ -64,6 +66,12 @@ vi.mock('../../api/sessions', () => ({
 
 vi.mock('../../api/agents', () => ({
   agentsApi: { list: mocks.listAgents },
+}))
+
+vi.mock('../../api/providers', () => ({
+  providersApi: {
+    authStatus: mocks.getProviderAuthStatus,
+  },
 }))
 
 vi.mock('../../api/skills', () => ({
@@ -442,5 +450,83 @@ describe('EmptySession prompt history navigation', () => {
 
     dispatchEditorKeyDown({ key: 'ArrowDown' })
     expect(getComposerText()).toBe('new task draft')
+  })
+})
+
+// EmptySession.test.tsx is excluded from the desktop coverage suite (documented
+// pre-existing failure), so the blank-draft pipeline-mode flow lives here — an
+// included file — to keep the changed lines in EmptySession.tsx covered.
+describe('EmptySession draft pipeline mode', () => {
+  let restoreRangeGeometry: (() => void) | null = null
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearComposerPromptHistoryCacheForTesting()
+    restoreRangeGeometry = stubRangeGeometry()
+    mocks.promptHistoryList.mockResolvedValue({ entries: [] })
+    mocks.promptHistoryAppend.mockResolvedValue({ ok: true })
+    mocks.listAgents.mockResolvedValue({ activeAgents: [] })
+    mocks.listReferences.mockResolvedValue({ plugins: [], skills: [] })
+    mocks.listSkills.mockResolvedValue({ skills: [] })
+    mocks.listSkillCommands.mockResolvedValue({ commands: [] })
+    mocks.getRepositoryContext.mockResolvedValue({
+      state: 'ok',
+      workDir: '/repo/app',
+      repoRoot: '/repo/app',
+      repoName: 'app',
+      currentBranch: 'main',
+      defaultBranch: 'main',
+      dirty: false,
+      branches: [{ name: 'main', current: true, local: true, remote: false, checkedOut: true, worktreePath: '/repo/app' }],
+      worktrees: [{ path: '/repo/app', branch: 'main', current: true }],
+    })
+    mocks.createSession.mockResolvedValue({ sessionId: 'draft-session' })
+    mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'cc-haha-provider' })
+    mocks.getMessages.mockResolvedValue({ messages: [] })
+    mocks.listSessions.mockResolvedValue({ sessions: [], total: 0 })
+    mocks.getSlashCommands.mockResolvedValue({ commands: [] })
+    window.localStorage.removeItem('cc-haha-session-pipeline-mode')
+  })
+
+  afterEach(() => {
+    restoreRangeGeometry?.()
+    restoreRangeGeometry = null
+    clearComposerPromptHistoryCacheForTesting()
+    window.localStorage.removeItem('cc-haha-session-pipeline-mode')
+  })
+
+  it('picks 红队模式 on the blank draft and replays the flavor before the first message', async () => {
+    render(<EmptySession visible />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+    expect(screen.getByRole('switch', { name: 'Unrestricted mode' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Solo mode' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).not.toBeChecked()
+
+    // Pick 红队模式 on the blank draft; re-clicking the active one clears it.
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+
+    setComposerText('red team first message')
+    fireEvent.click(screen.getByRole('button', { name: /Run/i }))
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalled())
+    expect(useSessionRuntimeStore.getState().pipelineModes['draft-session']).toBe('redteam')
+    expect(JSON.parse(window.localStorage.getItem('cc-haha-session-pipeline-mode') ?? '{}')).toEqual({
+      'draft-session': 'redteam',
+    })
+
+    // connectToSession replays the flavor before the first message goes out.
+    const sends = mocks.wsSend.mock.calls as Array<[string, { type: string; flavor?: string }]>
+    const pipelineIdx = sends.findIndex(([sid, msg]) => sid === 'draft-session' && msg.type === 'set_pipeline_mode')
+    const messageIdx = sends.findIndex(([sid, msg]) => sid === 'draft-session' && msg.type === 'user_message')
+    expect(pipelineIdx).toBeGreaterThanOrEqual(0)
+    expect(sends[pipelineIdx]![1]).toEqual({ type: 'set_pipeline_mode', flavor: 'redteam' })
+    expect(pipelineIdx).toBeLessThan(messageIdx)
   })
 })
