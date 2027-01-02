@@ -344,6 +344,12 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   // the not-yet-created session. Applied right after createSession() resolves
   // and before connectToSession() so the WS replay carries it.
   const [draftOrchestrate, setDraftOrchestrate] = useState(false)
+  // Per-session pipeline flavor picked in the + menu on the blank draft
+  // (无限制模式 / Solo / 红队模式). Stored under the new session id right after
+  // createSession() resolves and before connectToSession(), so the connect-time
+  // replay sends `set_pipeline_mode` and the CLI starts with the right flavor —
+  // including the redteam env gate for the very first message.
+  const [draftPipeline, setDraftPipeline] = useState<'normal' | 'solo' | 're' | 'unrestricted' | 'redteam'>('normal')
   const [fileSearchOpen, setFileSearchOpen] = useState(false)
   const [localSlashPanel, setLocalSlashPanel] = useState<LocalSlashCommandName | null>(null)
   const [atFilter, setAtFilter] = useState('')
@@ -967,6 +973,13 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       if (runtimeSelection) {
         runtimeStore.setSelection(sessionId, runtimeSelection)
       }
+      // Pipeline flavor chosen on the blank draft (无限制 / Solo / 红队) goes
+      // under the new session id before anything connects — connectToSession
+      // replays it as `set_pipeline_mode`, so the first CLI spawn already
+      // carries CC_HAHA_REDTEAM_MODE=1 for 红队模式.
+      if (draftPipeline !== 'normal') {
+        useChatStore.getState().setSessionPipelineMode(sessionId, draftPipeline)
+      }
       const ownedDraft = ownsDraft()
       if (ownedDraft) {
         if (explicitDraftSelection && useSessionRuntimeStore.getState().selections[DRAFT_RUNTIME_SELECTION_KEY] === explicitDraftSelection) {
@@ -994,6 +1007,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     currentModel?.id,
     currentModel?.name,
     draftPermissionMode,
+    draftPipeline,
     effortLevel,
     isAntigravity,
     isLean,
@@ -1203,6 +1217,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       setMentions([])
       setAttachments([])
       setDraftOrchestrate(false)
+      setDraftPipeline('normal')
     } catch (error) {
       addToast({
         type: 'error',
@@ -1676,7 +1691,10 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     cwd: workDir,
     references: composerReferences,
     lean: isLean,
-    orchestration: null,
+    // The blank draft has no session yet, but the pipeline flavor is a draft
+    // choice that gets stored under the session id at creation (see
+    // createDraftSession). Rows: 无限制模式 / Solo 模式 / 红队模式.
+    orchestration: { coordinator: false, pipeline: draftPipeline },
     antigravity: isAntigravity,
     defaultAgentTeamArmed: agentTeamsDefaultForNewSessions,
     agentTeamScopeKey: `empty:${draftRevision ?? 'standalone'}:${draftScopeNonce}`,
@@ -1712,6 +1730,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       onSlashTrigger: insertSlashCommand,
       onSaveWorkflow: () => setLocalSlashPanel('save-workflow'),
       onReferencesChanged: () => setReferencesVersion(version => version + 1),
+      onSetPipeline: (flavor) => {
+        setDraftPipeline(previous => previous === flavor ? 'normal' : flavor)
+      },
       onClose: () => setPlusMenuOpen(false),
     },
   })

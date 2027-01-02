@@ -3926,4 +3926,41 @@ describe('EmptySession', () => {
     }
   })
 
+  it('lets the blank draft pick 无限制/红队 in the + menu and applies the flavor to the first message', async () => {
+    window.localStorage.removeItem('cc-haha-session-pipeline-mode')
+    render(<EmptySession />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+    expect(screen.getByRole('switch', { name: 'Unrestricted mode' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Solo mode' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).not.toBeChecked()
+
+    // Pick 红队模式 on the blank draft; re-clicking the active one clears it.
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: 'Red team mode' }))
+    expect(screen.getByRole('switch', { name: 'Red team mode' })).toBeChecked()
+    // Close the + menu.
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+
+    setComposerText('red team first message', 'red team first message'.length)
+    fireEvent.click(screen.getByRole('button', { name: /Run/i }))
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalled())
+    expect(useSessionRuntimeStore.getState().pipelineModes['draft-session']).toBe('redteam')
+    expect(JSON.parse(window.localStorage.getItem('cc-haha-session-pipeline-mode') ?? '{}')).toEqual({
+      'draft-session': 'redteam',
+    })
+
+    // connectToSession replays the flavor before the first message goes out.
+    const sends = mocks.wsSend.mock.calls as Array<[string, { type: string; flavor?: string }]>
+    const pipelineIdx = sends.findIndex(([sid, msg]) => sid === 'draft-session' && msg.type === 'set_pipeline_mode')
+    const messageIdx = sends.findIndex(([sid, msg]) => sid === 'draft-session' && msg.type === 'user_message')
+    expect(pipelineIdx).toBeGreaterThanOrEqual(0)
+    expect(sends[pipelineIdx]![1]).toEqual({ type: 'set_pipeline_mode', flavor: 'redteam' })
+    expect(pipelineIdx).toBeLessThan(messageIdx)
+  })
+
 })
