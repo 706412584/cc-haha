@@ -5305,6 +5305,8 @@ export const zh: Record<TranslationKey, string> = {
   'serverVerb.Task in progress': '任務進行中',
   'chat.retry.title': '請求失敗，正在重試',
   'chat.retry.streamTitle': '連線中斷，正在重試',
+  'chat.retry.refusalTitle': '已攔截拒絕回答，正在重試',
+  'chat.retry.refusalDetected': '偵測到模型拒絕回答（已丟棄該回覆）',
   'chat.retry.attempt': '第 {attempt}/{max} 次',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': '網路錯誤',

@@ -136,6 +136,14 @@ describe('withRefusalRetry', () => {
     // The refused attempt's messages never reach the consumer (not persisted).
     expect(JSON.stringify(out)).not.toContain(refusalText)
     expect(out.some((m) => (m as { subtype?: string }).subtype === 'streaming_fallback')).toBe(true)
+    const signal = out.find((m) => (m as { subtype?: string }).subtype === 'streaming_fallback') as {
+      cause?: string
+      attempt?: number
+      maxRetries?: number
+    }
+    expect(signal.cause).toBe('refusal_retry')
+    expect(signal.attempt).toBe(1)
+    expect(signal.maxRetries).toBe(3)
     expect(out[out.length - 1]).toEqual(okStream[okStream.length - 1]!)
     expect(logs.join('\n')).toContain('detected attempt=1/4 frame=nudge')
     expect(logs.join('\n')).toContain('recovered attempt=2')

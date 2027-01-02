@@ -5338,6 +5338,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'chat.retry.requestId': 'Request ID',
   'chat.retry.title': 'Request failed, retrying',
   'chat.retry.streamTitle': 'Stream disconnected, retrying',
+  'chat.retry.refusalTitle': 'Refusal intercepted, retrying',
+  'chat.retry.refusalDetected': 'model refused — reply discarded',
   'chat.retry.attempt': 'retry {attempt}/{max}',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': 'network error',

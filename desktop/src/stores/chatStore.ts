@@ -6926,7 +6926,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
       case 'streaming_fallback': {
         if (stoppedTurns.has(sessionId) || get().sessions[sessionId]?.awaitingStopIdle) break
-        if (msg.cause === 'stream_retry') {
+        if (msg.cause === 'stream_retry' || msg.cause === 'refusal_retry') {
           // Discard only this attempt's in-flight partials, then show a visible
           // retry banner (apiRetry). Must NOT go idle — user Stop is separate.
           const taskBarBeforeAttempt = taskBarBeforeAttemptBySession.get(sessionId)
@@ -6981,7 +6981,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 maxRetries,
                 retryDelayMs,
                 errorStatus: null,
-                errorType: 'stream_disconnect',
+                errorType: msg.cause === 'refusal_retry' ? 'refusal_retry' : 'stream_disconnect',
                 errorMessage: msg.errorMessage?.trim() || undefined,
                 receivedAt: Date.now(),
               },

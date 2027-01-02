@@ -219,8 +219,14 @@ export async function* withRefusalRetry(
         `[cc-haha:refusal-retry] detected attempt=${attemptIndex + 1}/${maxAttempts} ` +
         `frame=${FRAME_NAMES[attemptIndex] ?? "nudge"} chars=${text.length} match=${refusalMatchIndex(text)}`,
       );
-      // Ask every consumer to drop whatever this attempt may have shown.
-      yield createSystemStreamingFallbackMessage("stream_retry");
+      // Ask every consumer to drop whatever this attempt may have shown, and
+      // surface a refusal-specific retry banner (attempt/max for the UI).
+      yield createSystemStreamingFallbackMessage("refusal_retry", {
+        attempt: attemptIndex + 1,
+        maxRetries: nudges.length,
+        retryDelayMs: 0,
+        errorMessage: `refusal intercepted (frame=${FRAME_NAMES[attemptIndex] ?? "nudge"})`,
+      });
       continue;
     }
 

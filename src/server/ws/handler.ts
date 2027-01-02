@@ -6465,7 +6465,7 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
         // stream_retry 后仍可能收到失败流的 buffered assistant；非 retry 的
         // fallback（watchdog 等）则要接受随后的完整 assistant，因此清掉
         // 已登记的 stream id，避免把 partial stream 当成 complete stream。
-        streamState.suppressBufferedAssistant = cliMsg.cause === 'stream_retry'
+        streamState.suppressBufferedAssistant = cliMsg.cause === 'stream_retry' || cliMsg.cause === 'refusal_retry'
         streamState.streamedAssistantMessageIds.clear()
         streamState.unidentifiedStreamScopes.clear()
         streamState.activeMessageIdsByScope.clear()

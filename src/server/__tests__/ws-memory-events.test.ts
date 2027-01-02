@@ -646,6 +646,27 @@ describe('WebSocket API retry events', () => {
     ])
   })
 
+  it('forwards refusal_retry with its attempt metadata and keeps the cause intact', () => {
+    expect(translateCliMessage({
+      type: 'system',
+      subtype: 'streaming_fallback',
+      cause: 'refusal_retry',
+      attempt: 1,
+      maxRetries: 3,
+      retryDelayMs: 0,
+      errorMessage: 'refusal intercepted (frame=nudge)',
+    }, 'session-1')).toEqual([
+      {
+        type: 'streaming_fallback',
+        cause: 'refusal_retry',
+        attempt: 1,
+        maxRetries: 3,
+        retryDelayMs: 0,
+        errorMessage: 'refusal intercepted (frame=nudge)',
+      },
+    ])
+  })
+
   it('normalizes unrecognized streaming_fallback causes to unknown instead of dropping the event', () => {
     // 新 CLI + 旧枚举：提示本身比成因重要，不能丢消息。
     expect(translateCliMessage({

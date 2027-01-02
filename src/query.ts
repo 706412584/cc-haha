@@ -830,7 +830,7 @@ async function* queryLoop(
             if (
               message.type === 'system' &&
               message.subtype === 'streaming_fallback' &&
-              message.cause === 'stream_retry'
+              (message.cause === 'stream_retry' || message.cause === 'refusal_retry')
             ) {
               for (const msg of assistantMessages) {
                 yield { type: 'tombstone' as const, message: msg }

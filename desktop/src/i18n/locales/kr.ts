@@ -5304,6 +5304,8 @@ export const kr: Record<TranslationKey, string> = {
   'serverVerb.Task in progress': '작업 진행 중',
   'chat.retry.title': '요청 실패, 다시 시도 중',
   'chat.retry.streamTitle': '스트림 끊김, 다시 시도 중',
+  'chat.retry.refusalTitle': '거부 응답을 가로채 재시도 중',
+  'chat.retry.refusalDetected': '모델이 거부 응답을 반환함(폐기됨)',
   'chat.retry.attempt': '다시 시도 {attempt}/{max}',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': '네트워크 오류',

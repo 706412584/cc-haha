@@ -287,7 +287,7 @@ export type ChatState = 'idle' | 'thinking' | 'compacting' | 'tool_executing' | 
 
 // 与 CLI 的 streaming_fallback cause 对齐；unknown 兜底未来新增的 cause 值，
 // 避免新 CLI + 旧 server 组合下丢消息。
-export type StreamingFallbackCause = 'watchdog' | 'stream_error' | '404_stream_creation' | 'stream_retry' | 'unknown'
+export type StreamingFallbackCause = 'watchdog' | 'stream_error' | '404_stream_creation' | 'stream_retry' | 'refusal_retry' | 'unknown'
 
 export type TeamMemberStatus = {
   agentId: string

@@ -5307,6 +5307,8 @@ export const jp: Record<TranslationKey, string> = {
   'serverVerb.Task in progress': 'タスクを実行中',
   'chat.retry.title': 'リクエストに失敗、再試行中',
   'chat.retry.streamTitle': 'ストリーム切断、再試行中',
+  'chat.retry.refusalTitle': '拒否応答を遮断して再試行中',
+  'chat.retry.refusalDetected': 'モデルが拒否応答を返しました（破棄済み）',
   'chat.retry.attempt': '再試行 {attempt}/{max}',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': 'ネットワークエラー',
