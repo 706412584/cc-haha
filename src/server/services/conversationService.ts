@@ -3877,19 +3877,54 @@ export class ConversationService {
   ): Promise<SessionStartOptions | undefined> {
     if (!options) return options
 
-    const resolved = await systemPromptPreferencesService
-      .getResolvedPrompt()
-      .catch((error: unknown) => {
-        console.warn(
-          `[ConversationService] Ignoring the custom system prompt: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+    // 系统提示词预设: the two mode-owned slots (unrestricted / redteam) take
+    // precedence for a session running that mode; an empty slot falls back to
+    // the normal `custom` override → built-in, exactly as before. Normal
+    // sessions never consult the mode slots.
+    const mode = options.pipelineFlavor === 'unrestricted' || options.pipelineFlavor === 'redteam'
+      ? options.pipelineFlavor
+      : null
+    const resolved = mode
+      ? await systemPromptPreferencesService
+          .getResolvedPromptForMode(mode)
+          .catch((error: unknown) => {
+            console.warn(
+              `[ConversationService] Ignoring the ${mode} system prompt preset: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            )
+            return null
+          })
+      : await systemPromptPreferencesService
+          .getResolvedPrompt()
+          .catch((error: unknown) => {
+            console.warn(
+              `[ConversationService] Ignoring the custom system prompt: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            )
+            return null
+          })
+    const source = mode && resolved && 'source' in resolved
+      ? resolved.source
+      : resolved?.custom
+        ? 'custom'
+        : 'builtin'
+    if (!resolved?.custom) {
+      if (mode) {
+        // Acceptance log: proves the empty mode slot fell back instead of
+        // applying a preset.
+        console.log(
+          `[cc-haha:system-prompt] session=${sessionId} mode=${mode} source=${source} (no preset set)`,
         )
-        return null
-      })
-    if (!resolved?.custom) return options
+      }
+      return options
+    }
 
     const filePath = await writeSessionSystemPromptFile(sessionId, resolved.custom)
+    console.log(
+      `[cc-haha:system-prompt] session=${sessionId} mode=${mode ?? 'normal'} source=${source} chars=${resolved.custom.length} file=${filePath ?? '-'}`,
+    )
     return filePath ? { ...options, resolvedSystemPromptPath: filePath } : options
   }
 
@@ -3959,6 +3994,9 @@ export class ConversationService {
     delete cleanEnv.CC_HAHA_BROWSER_BRIDGE_URL
     delete cleanEnv.CC_HAHA_SESSION_ID
     delete cleanEnv.CC_HAHA_REDTEAM_MODE
+    // 强注入补齐 / 拒绝重试: host-owned per-process gates, never inherited.
+    delete cleanEnv.CC_HAHA_MODE_HARDCORE
+    delete cleanEnv.CC_HAHA_REFUSAL_RETRY
     delete cleanEnv.CLAUDE_CODE_OAUTH_TOKEN
     delete cleanEnv.CLAUDE_CODE_ACCOUNT_UUID
     delete cleanEnv.CC_HAHA_OPENAI_FAST_MODE
@@ -4040,6 +4078,16 @@ export class ConversationService {
       // Diagnostics must never block session startup or point the child at an
       // unsafe path when private storage could not be prepared.
     }
+
+    // 强注入补齐 + 拒绝重试: only the two mode flavors read these prefs. A
+    // failed read leaves the switches off so a corrupt file can never block a
+    // CLI launch.
+    const modeFlavor = options?.pipelineFlavor === 'unrestricted' || options?.pipelineFlavor === 'redteam'
+      ? options.pipelineFlavor
+      : null
+    const hardcorePrefs = modeFlavor
+      ? await modeHardcorePreferencesService.getPreferences().catch(() => null)
+      : null
 
     return {
       ...cleanEnv,
@@ -4163,6 +4211,11 @@ export class ConversationService {
       // per-session, so the env var is the natural gate — other sessions'
       // processes never see the tools.
       ...(options?.pipelineFlavor === 'redteam' ? { CC_HAHA_REDTEAM_MODE: '1' } : {}),
+      // 强注入补齐 (照 android-acs 的 hardcore)：identity strip + 审批自动放行
+      // + read caps，CLI 端只看这个 env，普通会话永远拿不到它。
+      ...(modeFlavor && hardcorePrefs?.enabled ? { CC_HAHA_MODE_HARDCORE: '1' } : {}),
+      // 拒绝自动拦截/重试：mode-gated，default off（与 dsh-purge/ACS 一致）。
+      ...(modeFlavor && hardcorePrefs?.refusalRetry ? { CC_HAHA_REFUSAL_RETRY: '1' } : {}),
       ...(explicitProviderEnv
         ? { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1' }
         : {}),

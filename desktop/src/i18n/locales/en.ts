@@ -2909,6 +2909,8 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.orchestration.hardcore.positionHead': 'Head',
   'settings.orchestration.hardcore.positionTail': 'Tail',
   'settings.orchestration.hardcore.positionBoth': 'Head + tail',
+  'settings.orchestration.hardcore.refusalRetryTitle': 'Refusal retry (unrestricted / red team)',
+  'settings.orchestration.hardcore.refusalRetryDescription': 'When the model replies with a refusal, discard that reply (it never enters the context or history) and retry with a stronger nudge — up to 3 attempts. Only sessions in unrestricted / red team mode use it.',
   'settings.orchestration.hardcore.saveFailed': 'Failed to save the hardcore setting.',
 
   // Settings > System Prompt (main system prompt override)
@@ -2933,6 +2935,17 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.systemPrompt.placeholder': 'Leave blank to use the built-in system prompt.',
   'settings.systemPrompt.edit': 'Edit',
   'settings.systemPrompt.preview': 'Preview',
+  'settings.systemPrompt.presetDefault': 'Default (normal sessions)',
+  'settings.systemPrompt.presetUnrestricted': 'Unrestricted mode',
+  'settings.systemPrompt.presetRedteam': 'Red team mode',
+  'settings.systemPrompt.namedPresets': 'Named presets',
+  'settings.systemPrompt.addPreset': 'Add preset',
+  'settings.systemPrompt.deletePreset': 'Delete preset',
+  'settings.systemPrompt.deletePresetConfirm': 'Delete this named preset? This cannot be undone.',
+  'settings.systemPrompt.presetNameLabel': 'Preset name',
+  'settings.systemPrompt.modeFallbackHint': 'Only sessions in this mode read this slot. Leave it empty to fall back to the normal override, then the built-in prompt.',
+  'settings.systemPrompt.namedPresetHint': 'Named presets are a library — add, edit or delete them here; they do not change any session until their text is saved into a slot.',
+  'settings.systemPrompt.discardUnsavedConfirm': 'Discard unsaved changes in the current editor?',
 
   // Settings > Plugins
   'settings.plugins.title': 'Installed Plugins',

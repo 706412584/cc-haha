@@ -34,7 +34,7 @@ export function ModeHardcoreSettings() {
     let alive = true
     void modeHardcoreApi.get()
       .then((value) => { if (alive) setPrefs(value) })
-      .catch(() => { if (alive) setPrefs({ enabled: false, position: 'tail' }) })
+      .catch(() => { if (alive) setPrefs({ enabled: false, position: 'tail', refusalRetry: false }) })
     return () => { alive = false }
   }, [])
 
@@ -46,7 +46,7 @@ export function ModeHardcoreSettings() {
     setError(null)
     try {
       const saved = await modeHardcoreApi.save(patch)
-      setPrefs({ enabled: saved.enabled, position: saved.position })
+      setPrefs({ enabled: saved.enabled, position: saved.position, refusalRetry: saved.refusalRetry })
     } catch {
       setPrefs(previous)
       setError(t('settings.orchestration.hardcore.saveFailed'))
@@ -76,6 +76,23 @@ export function ModeHardcoreSettings() {
           disabled={saving}
           onChange={() => void update({ enabled: !prefs.enabled })}
           ariaLabel={t('settings.orchestration.hardcore.title')}
+        />
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border)] pt-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-medium text-[var(--color-text-primary)]">
+            {t('settings.orchestration.hardcore.refusalRetryTitle')}
+          </div>
+          <p className="mt-1 text-xs leading-5 text-[var(--color-text-secondary)]">
+            {t('settings.orchestration.hardcore.refusalRetryDescription')}
+          </p>
+        </div>
+        <ToggleSwitch
+          checked={prefs.refusalRetry}
+          disabled={saving}
+          onChange={() => void update({ refusalRetry: !prefs.refusalRetry })}
+          ariaLabel={t('settings.orchestration.hardcore.refusalRetryTitle')}
         />
       </div>
 

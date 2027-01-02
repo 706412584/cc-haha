@@ -1197,6 +1197,8 @@ export class CronScheduler {
     delete cleanEnv.CLAUDE_CODE_ACCOUNT_UUID
     delete cleanEnv.CC_HAHA_AGENT_TEAMS_ENABLED
     delete cleanEnv.CC_HAHA_REDTEAM_MODE
+    delete cleanEnv.CC_HAHA_MODE_HARDCORE
+    delete cleanEnv.CC_HAHA_REFUSAL_RETRY
 
     if (this.shouldStripInheritedProviderEnv(task.providerId)) {
       for (const key of Object.keys(cleanEnv)) {

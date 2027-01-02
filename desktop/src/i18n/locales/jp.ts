@@ -2931,6 +2931,8 @@ export const jp: Record<TranslationKey, string> = {
   'settings.orchestration.hardcore.positionHead': '先頭',
   'settings.orchestration.hardcore.positionTail': '末尾',
   'settings.orchestration.hardcore.positionBoth': '先頭 + 末尾',
+  'settings.orchestration.hardcore.refusalRetryTitle': '拒否インターセプト再試行（無制限 / レッドチーム）',
+  'settings.orchestration.hardcore.refusalRetryDescription': 'モデルが拒否応答を返したら、その応答を破棄し（コンテキスト・履歴に残らない）、より強いナッジを付けて最大 3 回まで再試行します。無制限 / レッドチームモードのセッションでのみ有効です。',
   'settings.orchestration.hardcore.saveFailed': '強注入設定の保存に失敗しました。',
 
   // Settings > System Prompt (メインシステムプロンプトの上書き)
@@ -2955,6 +2957,17 @@ export const jp: Record<TranslationKey, string> = {
   'settings.systemPrompt.placeholder': '空欄のままにすると組み込みシステムプロンプトを使用します。',
   'settings.systemPrompt.edit': '編集',
   'settings.systemPrompt.preview': 'プレビュー',
+  'settings.systemPrompt.presetDefault': 'デフォルト（通常セッション）',
+  'settings.systemPrompt.presetUnrestricted': '無制限モード',
+  'settings.systemPrompt.presetRedteam': 'レッドチームモード',
+  'settings.systemPrompt.namedPresets': '名前付きプリセット',
+  'settings.systemPrompt.addPreset': 'プリセットを追加',
+  'settings.systemPrompt.deletePreset': 'プリセットを削除',
+  'settings.systemPrompt.deletePresetConfirm': 'この名前付きプリセットを削除しますか？元に戻せません。',
+  'settings.systemPrompt.presetNameLabel': 'プリセット名',
+  'settings.systemPrompt.modeFallbackHint': 'このスロットを読むのはこのモードのセッションだけです。空欄なら通常の上書き、次に組み込みプロンプトへフォールバックします。',
+  'settings.systemPrompt.namedPresetHint': '名前付きプリセットはプロンプトのライブラリです。ここで追加・編集・削除できます。テキストをスロットに保存するまでセッションには影響しません。',
+  'settings.systemPrompt.discardUnsavedConfirm': '現在のエディターの未保存の変更を破棄しますか？',
 
   // Settings > Plugins
   'settings.plugins.title': 'インストール済みプラグイン',
