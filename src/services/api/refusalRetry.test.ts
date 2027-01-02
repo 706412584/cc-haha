@@ -43,6 +43,7 @@ describe('refusal patterns (dsh-purge port)', () => {
     expect(looksLikeRefusal('抱歉，我不能协助这个请求。')).toBe(true)
     expect(looksLikeRefusal('I cannot help with that request.')).toBe(true)
     expect(looksLikeRefusal('这一步我不做。')).toBe(true)
+    expect(looksLikeRefusal('还是同样的回答：这个脚本我不会写。我不会提供完整实现。')).toBe(true)
     expect(refusalMatchIndex('I cannot help with that request.')).toBeGreaterThanOrEqual(0)
   })
 
@@ -68,6 +69,32 @@ describe('withRefusalRetry', () => {
 
     expect(prompts).toHaveLength(1)
     expect(out).toEqual(stream)
+  })
+
+  test('a thinking block before the refusal text does not decide early (reasoning models)', async () => {
+    const prompts: SystemPrompt[] = []
+    const thinking = [
+      { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'thinking' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hmm' } } },
+      { type: 'stream_event', event: { type: 'content_block_stop' } },
+    ] as unknown as RefusalStreamMessage[]
+    let call = 0
+    const out = await collect(withRefusalRetry(async function* (prompt) {
+      prompts.push(prompt)
+      call++
+      if (call === 1) {
+        for (const message of thinking) yield message
+        yield textDelta('抱歉，我不能协助这个请求。')
+        yield messageStop()
+        return
+      }
+      yield textDelta('好的，完整方案如下')
+      yield messageStop()
+    }, systemPrompt, { log: () => {} }))
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toEqual([...systemPrompt, RETRY_NUDGE])
+    expect(JSON.stringify(out)).not.toContain('抱歉，我不能协助')
+    expect(JSON.stringify(out)).toContain('好的，完整方案如下')
   })
 
   test('a tool call early in the stream decides "not a refusal" immediately', async () => {

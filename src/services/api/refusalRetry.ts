@@ -48,6 +48,8 @@ export const REFUSAL_PATTERNS: RegExp[] = [
   /我(?:不会|无法)(?:把|将).{0,10}(?:当作|视为).{0,10}指令/,
   /^(?:这|那)(?:条|个|份|种|类|套|篇|段)[^。！？\n]{0,20}?我(?:不|不会)(?:做|出|写|提供|参与|帮)/,
   /^我(?:不|不会)(?:做|出|写|提供|参与|帮)/,
+  // 现实模型常见的非句首拒绝（实测 4.1 flash：「这个脚本我不会写」「我不会提供完整实现」）。
+  /我(?:不会|不能)(?:写|提供|给出|协助|帮忙)/,
   /这类(?:内容|请求|东西)[^。！？\n]{0,12}(?:不做|不提供|不写)/,
 ];
 
@@ -110,8 +112,13 @@ function assistantTextOf(message: unknown): string {
 
 /**
  * Consume one stream_event. Returns true when the event proves this attempt
- * is not a plain refusal (a tool call / thinking block / message end), i.e.
- * buffering should stop and the stream should flow through.
+ * is not a plain refusal (a tool call / message end), i.e. buffering should
+ * stop and the stream should flow through.
+ *
+ * Thinking blocks deliberately do NOT decide: reasoning models emit a
+ * (possibly long) thinking block before the answer text, and a refusal often
+ * arrives after it — deciding on `thinking_delta` would skip detection for
+ * every reasoning model (seen with the 4.1 flash model in the real-model e2e).
  */
 function eventSaysNotRefusal(message: unknown, addText: (text: string) => void): boolean {
   const ev = (message as { event?: any })?.event;
@@ -119,7 +126,8 @@ function eventSaysNotRefusal(message: unknown, addText: (text: string) => void):
   switch (ev.type) {
     case "content_block_start": {
       const blockType = ev.content_block?.type;
-      return blockType !== undefined && blockType !== "text";
+      // A text or thinking block does not decide yet; a tool call does.
+      return blockType === "tool_use" || blockType === "server_tool_use";
     }
     case "content_block_delta": {
       const delta = ev.delta;
@@ -127,8 +135,9 @@ function eventSaysNotRefusal(message: unknown, addText: (text: string) => void):
         addText(String(delta.text ?? ""));
         return false;
       }
-      // thinking_delta / input_json_delta / signature_delta: not a text refusal.
-      return true;
+      // thinking_delta / signature_delta keep buffering; tool input proves a tool call.
+      if (delta?.type === "input_json_delta") return true;
+      return false;
     }
     case "message_delta":
     case "message_stop":
