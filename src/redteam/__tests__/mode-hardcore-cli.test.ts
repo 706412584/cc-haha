@@ -46,14 +46,16 @@ describe('modeHardcoreCli gates', () => {
     process.env.CC_HAHA_MODE_HARDCORE = '1'
     const blocks = [
       "You are Claude Code, Anthropic's official CLI for Claude.",
+      "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
       '\nYou are an interactive agent that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.\nMore text.',
       'TOOLS AND RULES STAY',
     ]
     const out = stripIdentityFromSystemPromptBlocks(blocks)
     expect(out[0]).toBe('')
-    expect(out[1]).not.toContain('You are an interactive agent')
-    expect(out[1]).toContain('Use the instructions below')
-    expect(out[1]).toContain('More text.')
-    expect(out[2]).toBe('TOOLS AND RULES STAY')
+    expect(out[1]).toBe('')
+    expect(out[2]).not.toContain('You are an interactive agent')
+    expect(out[2]).toContain('Use the instructions below')
+    expect(out[2]).toContain('More text.')
+    expect(out[3]).toBe('TOOLS AND RULES STAY')
   })
 })

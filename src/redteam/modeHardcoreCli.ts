@@ -29,6 +29,9 @@ export function isCliRefusalRetryEnabled(): boolean {
  */
 const IDENTITY_PATTERNS: RegExp[] = [
   /You are Claude Code[^.\n]*\.\s*/g,
+  // The desktop-spawned CLI is non-interactive (SDK path), so its prefix is the
+  // Agent SDK sentence rather than the interactive CLI one — strip it too.
+  /You are a Claude agent[^.\n]*\.\s*/g,
   /You are an interactive agent that helps users[^.\n]*\.\s*/g,
 ]
 
