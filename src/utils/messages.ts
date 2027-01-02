@@ -3363,7 +3363,7 @@ export function handleMessageFromStream(
     if (
       message.type === 'system' &&
       message.subtype === 'streaming_fallback' &&
-      message.cause === 'stream_retry'
+      (message.cause === 'stream_retry' || message.cause === 'refusal_retry')
     ) {
       onStreamingToolUses(() => [])
     }
@@ -5054,6 +5054,7 @@ export type StreamingFallbackCause =
   | 'stream_error'
   | '404_stream_creation'
   | 'stream_retry'
+  | 'refusal_retry'
 
 /** Optional progress for mid-stream stream_retry (attempt banner on desktop). */
 export type StreamingFallbackRetryMeta = {
@@ -5078,7 +5079,9 @@ export function createSystemStreamingFallbackMessage(
     type: 'system',
     subtype: 'streaming_fallback',
     level: 'info',
-    content: cause === 'stream_retry'
+    content: cause === 'refusal_retry'
+      ? 'Model refusal was intercepted and discarded; retrying with a nudge'
+      : cause === 'stream_retry'
       ? 'Provider stream was interrupted before any tool ran; retrying safely'
       : `Streaming request failed (${cause.replace(/_/g, ' ')}); retrying in non-streaming mode`,
     cause,

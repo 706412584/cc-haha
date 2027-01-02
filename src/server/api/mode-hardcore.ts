@@ -24,7 +24,11 @@ export async function handleModeHardcoreApi(
   try {
     if (req.method === 'GET') {
       const preferences = await modeHardcorePreferencesService.getPreferences()
-      return Response.json({ enabled: preferences.enabled, position: preferences.position })
+      return Response.json({
+        enabled: preferences.enabled,
+        position: preferences.position,
+        refusalRetry: preferences.refusalRetry,
+      })
     }
 
     if (req.method === 'PUT') {
@@ -32,11 +36,13 @@ export async function handleModeHardcoreApi(
       const updated = await modeHardcorePreferencesService.setPreferences({
         enabled: body.enabled,
         position: body.position,
+        refusalRetry: body.refusalRetry,
       })
       return Response.json({
         ok: true,
         enabled: updated.enabled,
         position: updated.position,
+        refusalRetry: updated.refusalRetry,
       })
     }
 

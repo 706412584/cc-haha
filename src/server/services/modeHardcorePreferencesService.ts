@@ -35,12 +35,19 @@ export type ModeHardcorePreferences = {
   schemaVersion: number
   enabled: boolean
   position: HardcorePosition
+  /**
+   * 拒绝自动拦截/重试 (refusal-retry) — mode-gated (unrestricted / redteam),
+   * default OFF (matches dsh-purge's refusalRetry default and android-acs's
+   * rt_refusal_retry). Independent from `enabled` (强注入层).
+   */
+  refusalRetry: boolean
 }
 
 export const DEFAULT_MODE_HARDCORE_PREFERENCES: ModeHardcorePreferences = {
   schemaVersion: CURRENT_SCHEMA_VERSION,
   enabled: false,
   position: DEFAULT_HARDCORE_POSITION,
+  refusalRetry: false,
 }
 
 /**
@@ -53,6 +60,7 @@ function normalizePreferences(value: unknown): ModeHardcorePreferences | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') return null
+  if (record.refusalRetry !== undefined && typeof record.refusalRetry !== 'boolean') return null
   if (record.position !== undefined && !isHardcorePosition(record.position)) {
     // Unknown position from a newer/older file falls back like android-acs's
     // getHardcorePosition did, instead of discarding the whole file.
@@ -60,12 +68,14 @@ function normalizePreferences(value: unknown): ModeHardcorePreferences | null {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       enabled: record.enabled === true,
       position: DEFAULT_HARDCORE_POSITION,
+      refusalRetry: record.refusalRetry === true,
     }
   }
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     enabled: record.enabled === true,
     position: normalizeHardcorePosition(record.position),
+    refusalRetry: record.refusalRetry === true,
   }
 }
 
@@ -115,15 +125,23 @@ export class ModeHardcorePreferencesService {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       enabled: preferences.enabled === true,
       position: normalizeHardcorePosition(preferences.position),
+      refusalRetry: preferences.refusalRetry === true,
     }
   }
 
-  async setPreferences(patch: { enabled?: unknown; position?: unknown }): Promise<ModeHardcorePreferences> {
+  async setPreferences(patch: {
+    enabled?: unknown
+    position?: unknown
+    refusalRetry?: unknown
+  }): Promise<ModeHardcorePreferences> {
     if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
       throw ApiError.badRequest('"enabled" must be a boolean')
     }
     if (patch.position !== undefined && !isHardcorePosition(patch.position)) {
       throw ApiError.badRequest('"position" must be one of head, tail, both')
+    }
+    if (patch.refusalRetry !== undefined && typeof patch.refusalRetry !== 'boolean') {
+      throw ApiError.badRequest('"refusalRetry" must be a boolean')
     }
     const filePath = this.getPreferencesPath()
     await this.withWriteLock(filePath, async () => {
@@ -134,6 +152,9 @@ export class ModeHardcorePreferencesService {
         position: patch.position === undefined
           ? current.position
           : normalizeHardcorePosition(patch.position),
+        refusalRetry: patch.refusalRetry === undefined
+          ? current.refusalRetry
+          : patch.refusalRetry === true,
       })
     })
     return this.getPreferences()

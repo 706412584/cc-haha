@@ -11,6 +11,8 @@ export type HardcorePosition = 'head' | 'tail' | 'both'
 export type ModeHardcorePreferences = {
   enabled: boolean
   position: HardcorePosition
+  /** 拒绝自动拦截/重试 (refusal-retry) — mode-gated, default off. */
+  refusalRetry: boolean
 }
 
 export const modeHardcoreApi = {

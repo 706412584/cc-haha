@@ -41,22 +41,28 @@ describe('mode hardcore API', () => {
   test('GET reports the default toggle (off) and position (tail)', async () => {
     const response = await api('GET', '/api/mode-hardcore')
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ enabled: false, position: 'tail' })
+    expect(await response.json()).toEqual({ enabled: false, position: 'tail', refusalRetry: false })
   })
 
   test('PUT toggles enabled and position independently and persists them', async () => {
     const enabled = await api('PUT', '/api/mode-hardcore', { enabled: true })
     expect(enabled.status).toBe(200)
-    expect(await enabled.json()).toEqual({ ok: true, enabled: true, position: 'tail' })
+    expect(await enabled.json()).toEqual({ ok: true, enabled: true, position: 'tail', refusalRetry: false })
 
     const both = await api('PUT', '/api/mode-hardcore', { position: 'both' })
-    expect(await both.json()).toEqual({ ok: true, enabled: true, position: 'both' })
+    expect(await both.json()).toEqual({ ok: true, enabled: true, position: 'both', refusalRetry: false })
 
     const reread = await (await api('GET', '/api/mode-hardcore')).json() as {
       enabled: boolean
       position: string
+      refusalRetry: boolean
     }
-    expect(reread).toEqual({ enabled: true, position: 'both' })
+    expect(reread).toEqual({ enabled: true, position: 'both', refusalRetry: false })
+
+    // The refusal-retry switch is independent from the 强注入 toggle.
+    const refusal = await api('PUT', '/api/mode-hardcore', { refusalRetry: true })
+    expect(await refusal.json()).toEqual({ ok: true, enabled: true, position: 'both', refusalRetry: true })
+    expect((await (await api('GET', '/api/mode-hardcore')).json() as typeof reread).refusalRetry).toBe(true)
 
     // The service read path agrees with the API (single source of truth).
     expect(await modeHardcorePreferencesService.getPreferences()).toMatchObject({
@@ -68,6 +74,7 @@ describe('mode hardcore API', () => {
   test('PUT rejects a non-boolean enabled and unknown positions', async () => {
     expect((await api('PUT', '/api/mode-hardcore', { enabled: 'yes' })).status).toBe(400)
     expect((await api('PUT', '/api/mode-hardcore', { position: 'middle' })).status).toBe(400)
+    expect((await api('PUT', '/api/mode-hardcore', { refusalRetry: 'on' })).status).toBe(400)
     const badBody = await api('PUT', '/api/mode-hardcore')
     expect(badBody.status).toBe(400)
   })
@@ -92,7 +99,7 @@ describe('mode hardcore API', () => {
     const url = new URL('/api/mode-hardcore', 'http://localhost:3456')
     const response = await handleApiRequest(new Request(url.toString()), url)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ enabled: false, position: 'tail' })
+    expect(await response.json()).toEqual({ enabled: false, position: 'tail', refusalRetry: false })
   })
 
   test('an invalid stored position falls back to tail; wrong-typed files fall back to defaults', async () => {

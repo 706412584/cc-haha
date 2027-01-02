@@ -309,6 +309,8 @@ import {
 } from "./promptCacheBreakDetection.js";
 import { recordPromptSnapshot } from "./promptSnapshot.js";
 import { withStreamRetry } from "./streamRetry.js";
+import { isCliRefusalRetryEnabled, stripIdentityFromSystemPromptBlocks } from "../../redteam/modeHardcoreCli.js";
+import { withRefusalRetry } from "./refusalRetry.js";
 import { readProviderEnv, readProviderEnvForModel, withRequestProviderRoute } from "../../utils/model/providerEnvScope.js";
 import {
   type ApiAttemptBudget,
@@ -931,20 +933,29 @@ export async function* queryModelWithStreaming({
   using ownedOpenAITurnState = options.openAITurnState ? undefined : new OpenAICodexTurnState(signal);
   options = { ...options, openAITurnState: options.openAITurnState ?? ownedOpenAITurnState };
   return yield* withStreamingVCR(messages, async function* () {
-    yield* withStreamRetry(
-      () =>
-        withRequestProviderRoute(options.model, queryModel(
-          messages,
-          systemPrompt,
-          thinkingConfig,
-          tools,
-          signal,
-          options,
-        )),
-      options.model,
-      messages,
-      { signal, apiAttemptBudget: options.apiAttemptBudget },
-    );
+    const attempt = (promptForAttempt: SystemPrompt) =>
+      withStreamRetry(
+        () =>
+          withRequestProviderRoute(options.model, queryModel(
+            messages,
+            promptForAttempt,
+            thinkingConfig,
+            tools,
+            signal,
+            options,
+          )),
+        options.model,
+        messages,
+        { signal, apiAttemptBudget: options.apiAttemptBudget },
+      );
+    // 拒绝自动拦截/重试：only with the host-set env (unrestricted/redteam +
+    // switch on). Wraps the whole streaming attempt so a refused reply is
+    // discarded and re-sent with a nudge; ordinary sessions never enter it.
+    if (isCliRefusalRetryEnabled()) {
+      yield* withRefusalRetry(attempt, systemPrompt);
+      return;
+    }
+    yield* attempt(systemPrompt);
   });
 }
 
@@ -1794,16 +1805,18 @@ async function* queryModel(
 
   // filter(Boolean) works by converting each element to a boolean - empty strings become false and are filtered out.
   systemPrompt = asSystemPrompt(
-    [
-      getAttributionHeader(fingerprint),
-      getCLISyspromptPrefix({
-        isNonInteractive: options.isNonInteractiveSession,
-        hasAppendSystemPrompt: options.hasAppendSystemPrompt,
-      }),
-      ...systemPrompt,
-      ...(advisorModel ? [ADVISOR_TOOL_INSTRUCTIONS] : []),
-      ...(injectChromeHere ? [CHROME_TOOL_SEARCH_INSTRUCTIONS] : []),
-    ].filter(Boolean),
+    stripIdentityFromSystemPromptBlocks(
+      [
+        getAttributionHeader(fingerprint),
+        getCLISyspromptPrefix({
+          isNonInteractive: options.isNonInteractiveSession,
+          hasAppendSystemPrompt: options.hasAppendSystemPrompt,
+        }),
+        ...systemPrompt,
+        ...(advisorModel ? [ADVISOR_TOOL_INSTRUCTIONS] : []),
+        ...(injectChromeHere ? [CHROME_TOOL_SEARCH_INSTRUCTIONS] : []),
+      ].filter(Boolean) as string[],
+    ),
   );
 
   // Prepend system prompt block for easy API identification

@@ -106,4 +106,73 @@ describe('system prompt API', () => {
   test('rejects methods other than GET/PUT/DELETE', async () => {
     expect((await api('POST', '/api/system-prompt')).status).toBe(405)
   })
+
+  test('GET exposes the mode slots and named presets alongside the normal override', async () => {
+    const body = await (await api('GET', '/api/system-prompt')).json() as {
+      modePresets: Record<string, { custom: string | null; isCustom: boolean }>
+      namedPresets: unknown[]
+    }
+    expect(body.modePresets).toEqual({
+      unrestricted: { custom: null, isCustom: false },
+      redteam: { custom: null, isCustom: false },
+    })
+    expect(body.namedPresets).toEqual([])
+  })
+
+  test('mode slot routes store and clear only that slot', async () => {
+    await api('PUT', '/api/system-prompt', { text: 'GLOBAL' })
+
+    const put = await api('PUT', '/api/system-prompt/modes/unrestricted', { text: 'UNRESTRICTED PROMPT' })
+    expect(put.status).toBe(200)
+    expect(await put.json()).toEqual({ ok: true, isCustom: true })
+
+    const body = await (await api('GET', '/api/system-prompt')).json() as {
+      custom: string
+      modePresets: Record<string, { custom: string | null; isCustom: boolean }>
+    }
+    expect(body.custom).toBe('GLOBAL')
+    expect(body.modePresets.unrestricted).toEqual({ custom: 'UNRESTRICTED PROMPT', isCustom: true })
+    expect(body.modePresets.redteam.isCustom).toBe(false)
+
+    // Whitespace-only is a reset, like the normal slot.
+    const reset = await api('PUT', '/api/system-prompt/modes/unrestricted', { text: '  ' })
+    expect(await reset.json()).toEqual({ ok: true, isCustom: false })
+    expect((await (await api('GET', '/api/system-prompt')).json() as typeof body).modePresets.unrestricted.isCustom).toBe(false)
+
+    await api('PUT', '/api/system-prompt/modes/redteam', { text: 'R' })
+    const del = await api('DELETE', '/api/system-prompt/modes/redteam')
+    expect(del.status).toBe(200)
+    expect((await (await api('GET', '/api/system-prompt')).json() as typeof body).modePresets.redteam.isCustom).toBe(false)
+  })
+
+  test('named preset library: create, update, delete', async () => {
+    const created = await api('POST', '/api/system-prompt/presets', { name: 'Preset A', text: 'TEXT' })
+    expect(created.status).toBe(200)
+    const createdBody = await created.json() as { preset: { id: string; name: string; text: string } }
+    expect(createdBody.preset.name).toBe('Preset A')
+    const id = createdBody.preset.id
+
+    const updated = await api('PUT', `/api/system-prompt/presets/${id}`, { text: 'TEXT 2' })
+    expect(updated.status).toBe(200)
+    expect((await updated.json() as { preset: { text: string } }).preset.text).toBe('TEXT 2')
+
+    const listed = await (await api('GET', '/api/system-prompt')).json() as {
+      namedPresets: Array<{ id: string; name: string; text: string }>
+    }
+    expect(listed.namedPresets).toEqual([{ id, name: 'Preset A', text: 'TEXT 2' }])
+
+    const del = await api('DELETE', `/api/system-prompt/presets/${id}`)
+    expect(del.status).toBe(200)
+    const after = await (await api('GET', '/api/system-prompt')).json() as { namedPresets: unknown[] }
+    expect(after.namedPresets).toEqual([])
+  })
+
+  test('rejects unknown modes and malformed preset payloads', async () => {
+    expect((await api('PUT', '/api/system-prompt/modes/solo', { text: 'x' })).status).toBe(400)
+    expect((await api('PUT', '/api/system-prompt/modes/unrestricted', {})).status).toBe(400)
+    expect((await api('POST', '/api/system-prompt/presets', { name: '' })).status).toBe(400)
+    expect((await api('PUT', '/api/system-prompt/presets/missing', { text: 'x' })).status).toBe(404)
+    expect((await api('DELETE', '/api/system-prompt/presets/missing')).status).toBe(404)
+    expect((await api('GET', '/api/system-prompt/unknown')).status).toBe(404)
+  })
 })

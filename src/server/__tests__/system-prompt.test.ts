@@ -115,6 +115,97 @@ describe('SystemPromptPreferencesService', () => {
     const resolved = await service.getResolvedPrompt()
     expect(resolved.custom).toBe('THIRD')
   })
+
+  test('resolves a mode slot before the global override and falls back cleanly', async () => {
+    const service = new SystemPromptPreferencesService()
+    await service.setPrompt('GLOBAL')
+    await service.setModePreset('unrestricted', 'MODE-U')
+
+    const unrestricted = await service.getResolvedPromptForMode('unrestricted')
+    expect(unrestricted).toEqual({ custom: 'MODE-U', isCustom: true, source: 'mode-preset' })
+    // The other mode has no slot: the normal override applies, reported as custom.
+    const redteam = await service.getResolvedPromptForMode('redteam')
+    expect(redteam).toEqual({ custom: 'GLOBAL', isCustom: true, source: 'custom' })
+    // Normal resolution never consults the mode slots.
+    expect((await service.getResolvedPrompt()).custom).toBe('GLOBAL')
+
+    await service.clearModePreset('unrestricted')
+    expect(await service.getResolvedPromptForMode('unrestricted')).toEqual({
+      custom: 'GLOBAL',
+      isCustom: true,
+      source: 'custom',
+    })
+    await service.clearPrompt()
+    expect(await service.getResolvedPromptForMode('redteam')).toEqual({
+      custom: null,
+      isCustom: false,
+      source: 'builtin',
+    })
+  })
+
+  test('mode slot saves are read-modify-write: they never wipe the global override or other slots', async () => {
+    const service = new SystemPromptPreferencesService()
+    await service.setPrompt('GLOBAL')
+    await service.setModePreset('unrestricted', 'U')
+    await service.setModePreset('redteam', 'R')
+    await service.setPrompt('GLOBAL-2')
+    await service.setModePreset('unrestricted', 'U2')
+
+    expect((await service.getResolvedPrompt()).custom).toBe('GLOBAL-2')
+    expect((await service.getResolvedPromptForMode('unrestricted')).custom).toBe('U2')
+    expect((await service.getResolvedPromptForMode('redteam')).custom).toBe('R')
+    const file = JSON.parse(await fs.readFile(preferencesPath(), 'utf-8')) as Record<string, unknown>
+    expect(file.modePresets).toEqual({ unrestricted: 'U2', redteam: 'R' })
+  })
+
+  test('rejects unknown modes, non-string text, oversize slots; whitespace clears a slot', async () => {
+    const service = new SystemPromptPreferencesService()
+    expect(service.setModePreset('solo', 'x')).rejects.toThrow(/mode/)
+    expect(service.setModePreset('unrestricted', 42 as unknown as string)).rejects.toThrow(/text/)
+    expect(service.setModePreset('unrestricted', 'x'.repeat(MAX_SYSTEM_PROMPT_CHARS + 1))).rejects.toThrow(/too long/)
+
+    await service.setModePreset('unrestricted', 'U')
+    await service.setModePreset('unrestricted', '   ')
+    expect((await service.getResolvedPromptForMode('unrestricted')).source).toBe('builtin')
+  })
+
+  test('named presets: create, list, update, delete, and not-found errors', async () => {
+    const service = new SystemPromptPreferencesService()
+    const created = await service.createNamedPreset({ name: '  Code review  ', text: 'REVIEW PROMPT' })
+    expect(created.name).toBe('Code review')
+    expect(created.text).toBe('REVIEW PROMPT')
+    expect(created.id.length).toBeGreaterThan(0)
+
+    expect(await service.listNamedPresets()).toEqual([created])
+
+    const updated = await service.updateNamedPreset(created.id, { name: 'Review 2', text: 'NEW TEXT' })
+    expect(updated).toEqual({ id: created.id, name: 'Review 2', text: 'NEW TEXT' })
+    expect(await service.listNamedPresets()).toEqual([updated])
+
+    // Named presets survive unrelated prompt/slot writes.
+    await service.setPrompt('GLOBAL')
+    await service.setModePreset('redteam', 'R')
+    expect(await service.listNamedPresets()).toEqual([updated])
+
+    await service.deleteNamedPreset(created.id)
+    expect(await service.listNamedPresets()).toEqual([])
+    expect(service.deleteNamedPreset(created.id)).rejects.toThrow(/No named preset/)
+    expect(service.updateNamedPreset('missing', { text: 'x' })).rejects.toThrow(/No named preset/)
+    expect(service.createNamedPreset({ name: '   ', text: 'x' })).rejects.toThrow(/name/)
+  })
+
+  test('quarantines a file whose preset shapes are wrong instead of dropping them silently', async () => {
+    await fs.mkdir(path.dirname(preferencesPath()), { recursive: true })
+    await fs.writeFile(
+      preferencesPath(),
+      JSON.stringify({ schemaVersion: 1, modePresets: { unrestricted: 42 } }),
+      'utf-8',
+    )
+    const service = new SystemPromptPreferencesService()
+    expect((await service.getResolvedPrompt()).isCustom).toBe(false)
+    const entries = await fs.readdir(path.dirname(preferencesPath()))
+    expect(entries.some(name => name.includes('.invalid-'))).toBe(true)
+  })
 })
 
 describe('sessionPromptFileService system-prompt files', () => {

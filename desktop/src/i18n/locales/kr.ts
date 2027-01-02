@@ -2928,6 +2928,8 @@ export const kr: Record<TranslationKey, string> = {
   'settings.orchestration.hardcore.positionHead': '앞부분',
   'settings.orchestration.hardcore.positionTail': '뒷부분',
   'settings.orchestration.hardcore.positionBoth': '앞 + 뒤',
+  'settings.orchestration.hardcore.refusalRetryTitle': '거부 자동 가로채기 재시도(무제한 / 레드팀)',
+  'settings.orchestration.hardcore.refusalRetryDescription': '모델이 거부 응답을 반환하면 그 응답을 버리고(컨텍스트·기록에 남지 않음) 더 강한 넛지로 최대 3회 재시도합니다. 무제한 / 레드팀 모드 세션에만 적용됩니다.',
   'settings.orchestration.hardcore.saveFailed': '강주입 설정 저장에 실패했습니다.',
 
   // Settings > System Prompt (메인 시스템 프롬프트 덮어쓰기)
@@ -2952,6 +2954,17 @@ export const kr: Record<TranslationKey, string> = {
   'settings.systemPrompt.placeholder': '비워 두면 내장 시스템 프롬프트를 사용합니다.',
   'settings.systemPrompt.edit': '편집',
   'settings.systemPrompt.preview': '미리보기',
+  'settings.systemPrompt.presetDefault': '기본(일반 세션)',
+  'settings.systemPrompt.presetUnrestricted': '무제한 모드',
+  'settings.systemPrompt.presetRedteam': '레드팀 모드',
+  'settings.systemPrompt.namedPresets': '이름 있는 프리셋',
+  'settings.systemPrompt.addPreset': '프리셋 추가',
+  'settings.systemPrompt.deletePreset': '프리셋 삭제',
+  'settings.systemPrompt.deletePresetConfirm': '이 이름 있는 프리셋을 삭제할까요? 되돌릴 수 없습니다.',
+  'settings.systemPrompt.presetNameLabel': '프리셋 이름',
+  'settings.systemPrompt.modeFallbackHint': '이 모드의 세션만 이 슬롯을 읽습니다. 비워 두면 일반 덮어쓰기, 다음으로 내장 프롬프트로 폴백합니다.',
+  'settings.systemPrompt.namedPresetHint': '이름 있는 프리셋은 프롬프트 라이브러리입니다. 여기서 추가·편집·삭제할 수 있으며, 텍스트를 슬롯에 저장하기 전에는 세션에 영향을 주지 않습니다.',
+  'settings.systemPrompt.discardUnsavedConfirm': '현재 편집기의 저장되지 않은 변경을 버릴까요?',
 
   // Settings > Plugins
   'settings.plugins.title': '설치된 플러그인',
@@ -5291,6 +5304,8 @@ export const kr: Record<TranslationKey, string> = {
   'serverVerb.Task in progress': '작업 진행 중',
   'chat.retry.title': '요청 실패, 다시 시도 중',
   'chat.retry.streamTitle': '스트림 끊김, 다시 시도 중',
+  'chat.retry.refusalTitle': '거부 응답을 가로채 재시도 중',
+  'chat.retry.refusalDetected': '모델이 거부 응답을 반환함(폐기됨)',
   'chat.retry.attempt': '다시 시도 {attempt}/{max}',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': '네트워크 오류',

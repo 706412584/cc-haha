@@ -275,6 +275,7 @@ const STREAMING_FALLBACK_CAUSES: ReadonlySet<StreamingFallbackCause> = new Set([
   'stream_error',
   '404_stream_creation',
   'stream_retry',
+  'refusal_retry',
 ])
 
 export function toStreamingFallbackServerMessage(cliMsg: any): ServerMessage {

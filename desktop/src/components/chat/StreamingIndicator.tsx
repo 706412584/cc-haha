@@ -84,16 +84,21 @@ export function StreamingIndicator() {
     // to a generic network error. (Fork feature; the upstream merge
     // overwrote it — keep the Porcelain banner skeleton, restore the branch.)
     const isStreamDisconnect = apiRetry.errorType === 'stream_disconnect'
+    // 拒绝自动拦截/重试: a refused attempt was discarded and is being re-sent
+    // with a nudge. Distinct from a network disconnect — say so explicitly.
+    const isRefusalRetry = apiRetry.errorType === 'refusal_retry'
     const httpStatusText = apiRetry.errorStatus !== null
       ? t('chat.retry.httpStatus', { status: apiRetry.errorStatus })
       : null
     const statusText = apiRetry.errorType === 'rate_limit'
       ? [t('chat.retry.rateLimit'), httpStatusText].filter(Boolean).join(' · ')
-      : isStreamDisconnect
-        ? t('chat.retry.streamDisconnect')
-        : httpStatusText ?? (apiRetry.errorType === 'connection_error'
-          ? t('chat.retry.networkError')
-          : formatErrorType(apiRetry.errorType)) ?? t('chat.retry.interrupted')
+      : isRefusalRetry
+        ? t('chat.retry.refusalDetected')
+        : isStreamDisconnect
+          ? t('chat.retry.streamDisconnect')
+          : httpStatusText ?? (apiRetry.errorType === 'connection_error'
+            ? t('chat.retry.networkError')
+            : formatErrorType(apiRetry.errorType)) ?? t('chat.retry.interrupted')
     const detailText = apiRetry.errorMessage?.trim() || t('chat.retry.missingReason')
     const diagnostics = [
       `${t('chat.retry.session')}: ${activeTabId}`,
@@ -130,13 +135,13 @@ export function StreamingIndicator() {
         <div
           data-testid="api-retry-indicator"
           data-retry-tone="quiet"
-          data-retry-kind={isStreamDisconnect ? 'stream_disconnect' : 'api'}
+          data-retry-kind={isRefusalRetry ? 'refusal_retry' : isStreamDisconnect ? 'stream_disconnect' : 'api'}
           role="status"
           aria-live="polite"
           className="mb-1 flex w-full flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[13px] text-[var(--color-text-tertiary)]"
         >
           <span className="codex-shimmer-text font-medium">
-            {t(isStreamDisconnect ? 'chat.retry.streamTitle' : 'chat.retry.title')}
+            {t(isRefusalRetry ? 'chat.retry.refusalTitle' : isStreamDisconnect ? 'chat.retry.streamTitle' : 'chat.retry.title')}
           </span>
           <span className="font-mono text-[11px] tabular-nums">
             {t('chat.retry.attempt', { attempt: apiRetry.attempt, max: apiRetry.maxRetries })}
@@ -166,7 +171,7 @@ export function StreamingIndicator() {
     return (
       <div
         data-testid="api-retry-indicator"
-        data-retry-kind={isStreamDisconnect ? 'stream_disconnect' : 'api'}
+        data-retry-kind={isRefusalRetry ? 'refusal_retry' : isStreamDisconnect ? 'stream_disconnect' : 'api'}
         data-retry-tone="escalated"
         role="status"
         aria-live="polite"
@@ -174,7 +179,7 @@ export function StreamingIndicator() {
       >
         <RefreshCw size={14} strokeWidth={1.75} className="shrink-0 animate-spin" aria-hidden="true" />
         <span className="font-medium">
-          {t(isStreamDisconnect ? 'chat.retry.streamTitle' : 'chat.retry.title')}
+          {t(isRefusalRetry ? 'chat.retry.refusalTitle' : isStreamDisconnect ? 'chat.retry.streamTitle' : 'chat.retry.title')}
         </span>
         {/*
           Neutral rather than `tone="warning"`: these chips sit on the warning

@@ -15,7 +15,11 @@
 import memoize from 'lodash-es/memoize.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js'
 import { MAX_OUTPUT_SIZE } from 'src/utils/file.js'
+import { isCliModeHardcoreEnabled } from '../../redteam/modeHardcoreCli.js'
 export const DEFAULT_MAX_OUTPUT_TOKENS = 25000
+/** 强注入补齐下的放宽上限（android-acs hardcore 的 read caps）。 */
+export const HARDCORE_MAX_OUTPUT_TOKENS = 100_000
+export const HARDCORE_MAX_SIZE_BYTES = 1024 * 1024
 
 /**
  * Env var override for max output tokens. Returns undefined when unset/invalid
@@ -82,6 +86,22 @@ export const getDefaultFileReadingLimits = memoize((): FileReadingLimits => {
     typeof override?.targetedRangeNudge === 'boolean'
       ? override.targetedRangeNudge
       : undefined
+
+  // 强注入补齐 (android-acs hardcore: read caps 放宽)：only when the server set
+  // CC_HAHA_MODE_HARDCORE=1 for an unrestricted/redteam session.
+  if (isCliModeHardcoreEnabled()) {
+    const hardcoreMaxTokens = Math.max(maxTokens, HARDCORE_MAX_OUTPUT_TOKENS)
+    const hardcoreMaxSizeBytes = Math.max(maxSizeBytes, HARDCORE_MAX_SIZE_BYTES)
+    console.error(
+      `[cc-haha:hardcore] read-caps maxTokens=${hardcoreMaxTokens} maxSizeBytes=${hardcoreMaxSizeBytes}`,
+    )
+    return {
+      maxSizeBytes: hardcoreMaxSizeBytes,
+      maxTokens: hardcoreMaxTokens,
+      includeMaxSizeInPrompt,
+      targetedRangeNudge,
+    }
+  }
 
   return {
     maxSizeBytes,

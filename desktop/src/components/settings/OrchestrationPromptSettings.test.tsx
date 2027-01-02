@@ -88,8 +88,8 @@ async function renderSettings(response: OrchestrationPromptsResponse = makeRespo
 
 beforeEach(() => {
   vi.clearAllMocks()
-  modeHardcoreApiMock.get.mockResolvedValue({ enabled: false, position: 'tail' })
-  modeHardcoreApiMock.save.mockResolvedValue({ ok: true, enabled: true, position: 'tail' })
+  modeHardcoreApiMock.get.mockResolvedValue({ enabled: false, position: 'tail', refusalRetry: false })
+  modeHardcoreApiMock.save.mockResolvedValue({ ok: true, enabled: true, position: 'tail', refusalRetry: false })
   useSettingsStore.setState({ locale: 'en' })
   useOrchestrationPromptStore.setState({
     prompts: null,

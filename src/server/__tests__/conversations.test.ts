@@ -1188,6 +1188,34 @@ describe('ConversationService', () => {
     }
   })
 
+  it('gates CC_HAHA_MODE_HARDCORE / CC_HAHA_REFUSAL_RETRY on the two modes and their prefs', async () => {
+    const svc = new ConversationService()
+    const prefs = modeHardcorePreferencesService as any
+    const originalGet = prefs.getPreferences
+    const build = async (options: Record<string, unknown>) =>
+      await (svc as any).buildChildEnv(process.cwd(), undefined, options) as Record<string, string | undefined>
+    try {
+      prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: true, position: 'tail', refusalRetry: true })
+      const unrestricted = await build({ pipelineFlavor: 'unrestricted' })
+      expect(unrestricted.CC_HAHA_MODE_HARDCORE).toBe('1')
+      expect(unrestricted.CC_HAHA_REFUSAL_RETRY).toBe('1')
+      const redteam = await build({ pipelineFlavor: 'redteam' })
+      expect(redteam.CC_HAHA_MODE_HARDCORE).toBe('1')
+      expect(redteam.CC_HAHA_REFUSAL_RETRY).toBe('1')
+      for (const options of [{ pipelineFlavor: 'solo' }, { pipelineFlavor: 're' }, {}]) {
+        const env = await build(options)
+        expect(env.CC_HAHA_MODE_HARDCORE).toBeUndefined()
+        expect(env.CC_HAHA_REFUSAL_RETRY).toBeUndefined()
+      }
+      prefs.getPreferences = async () => ({ schemaVersion: 1, enabled: false, position: 'tail', refusalRetry: false })
+      const off = await build({ pipelineFlavor: 'unrestricted' })
+      expect(off.CC_HAHA_MODE_HARDCORE).toBeUndefined()
+      expect(off.CC_HAHA_REFUSAL_RETRY).toBeUndefined()
+    } finally {
+      prefs.getPreferences = originalGet
+    }
+  })
+
   /**
    * Resolve the replacement main system prompt to a file path via the same
    * two-step indirection the append prompt uses, so assertions can read the
@@ -1272,6 +1300,40 @@ describe('ConversationService', () => {
       expect(main).toBe('REPLACEMENT-MAIN')
       expect(append).toContain(ORCHESTRATION_PROMPT_MARKER)
     } finally {
+      preferences.getResolvedPrompt = originalResolved
+    }
+  })
+
+  it('uses the mode system-prompt slot for unrestricted/redteam sessions and the normal chain for others', async () => {
+    const svc = new ConversationService()
+    const preferences = systemPromptPreferencesService as any
+    const originalMode = preferences.getResolvedPromptForMode
+    const originalResolved = preferences.getResolvedPrompt
+    const calls: string[] = []
+    preferences.getResolvedPromptForMode = async (flavor: string) => {
+      calls.push(flavor)
+      if (flavor === 'unrestricted') {
+        return { custom: 'UNRESTRICTED-MAIN', isCustom: true, source: 'mode-preset' }
+      }
+      return { custom: 'GLOBAL', isCustom: true, source: 'custom' }
+    }
+    preferences.getResolvedPrompt = async () => {
+      calls.push('normal')
+      return { custom: 'GLOBAL', isCustom: true }
+    }
+    try {
+      const unrestricted = await resolveSystemPrompt(svc, { pipelineFlavor: 'unrestricted' }, 'sp-mode-u')
+      expect(unrestricted.text).toBe('UNRESTRICTED-MAIN')
+      const redteam = await resolveSystemPrompt(svc, { pipelineFlavor: 'redteam' }, 'sp-mode-r')
+      expect(redteam.text).toBe('GLOBAL')
+      const normal = await resolveSystemPrompt(svc, { model: 'x' }, 'sp-mode-n')
+      expect(normal.text).toBe('GLOBAL')
+      const solo = await resolveSystemPrompt(svc, { pipelineFlavor: 'solo' }, 'sp-mode-s')
+      expect(solo.text).toBe('GLOBAL')
+      // Normal and solo sessions never consult the mode slots.
+      expect(calls).toEqual(['unrestricted', 'redteam', 'normal', 'normal'])
+    } finally {
+      preferences.getResolvedPromptForMode = originalMode
       preferences.getResolvedPrompt = originalResolved
     }
   })

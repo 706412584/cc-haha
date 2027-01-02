@@ -1674,7 +1674,7 @@ export const SDKStreamingFallbackMessageSchema = lazySchema(() =>
     .object({
       type: z.literal('system'),
       subtype: z.literal('streaming_fallback'),
-      cause: z.enum(['watchdog', 'stream_error', '404_stream_creation', 'stream_retry']),
+      cause: z.enum(['watchdog', 'stream_error', '404_stream_creation', 'stream_retry', 'refusal_retry']),
       uuid: UUIDPlaceholder(),
       session_id: z.string(),
       attempt: z.number().int().positive().optional(), maxRetries: z.number().int().nonnegative().optional(), retryDelayMs: z.number().int().nonnegative().optional(), errorMessage: z.string().optional(),

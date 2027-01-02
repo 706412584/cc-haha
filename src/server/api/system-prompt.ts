@@ -1,9 +1,19 @@
 /**
  * Main system-prompt preferences REST API
  *
- * GET    /api/system-prompt  — read the override and the built-in static snapshot
- * PUT    /api/system-prompt  — replace the prompt (whitespace-only resets it)
- * DELETE /api/system-prompt  — drop the override, restoring the built-in prompt
+ * Normal (default) slot — replaces the base system prompt wholesale:
+ *   GET    /api/system-prompt            — read override + built-in snapshot + presets
+ *   PUT    /api/system-prompt            — replace { text } (whitespace-only resets it)
+ *   DELETE /api/system-prompt            — drop the override, restoring the built-in
+ *
+ * Per-mode slots (owned by the mode; only that mode's sessions use them):
+ *   PUT    /api/system-prompt/modes/:mode      — { text } (unrestricted | redteam)
+ *   DELETE /api/system-prompt/modes/:mode      — clear the slot
+ *
+ * Named preset library (user-managed, add/delete/edit):
+ *   POST   /api/system-prompt/presets          — { name, text? } → { preset }
+ *   PUT    /api/system-prompt/presets/:id      — { name?, text? } → { preset }
+ *   DELETE /api/system-prompt/presets/:id      — delete
  *
  * Distinct from `/api/orchestration-prompts`: that endpoint edits the three
  * per-mode ADDENDA, while this one replaces the session's base system prompt
@@ -12,6 +22,7 @@
 
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import {
+  isSystemPromptModePreset,
   MAX_SYSTEM_PROMPT_CHARS,
   systemPromptPreferencesService,
 } from '../services/systemPromptPreferencesService.js'
@@ -22,19 +33,80 @@ export async function handleSystemPromptApi(
   segments: string[],
 ): Promise<Response> {
   void url
-  void segments
+  const rest = segments.slice(2)
 
   try {
+    if (rest.length === 2 && rest[0] === 'modes') {
+      const flavor = rest[1]!
+      if (!isSystemPromptModePreset(flavor)) {
+        throw ApiError.badRequest('Unknown system prompt mode')
+      }
+      if (req.method === 'PUT') {
+        const body = await parseJsonBody(req)
+        const text = body.text
+        if (typeof text !== 'string') {
+          throw ApiError.badRequest('Missing or invalid "text" in request body')
+        }
+        await systemPromptPreferencesService.setModePreset(flavor, text)
+        return Response.json({ ok: true, isCustom: text.trim().length > 0 })
+      }
+      if (req.method === 'DELETE') {
+        await systemPromptPreferencesService.clearModePreset(flavor)
+        return Response.json({ ok: true, isCustom: false })
+      }
+      throw methodNotAllowed(req.method)
+    }
+
+    if (rest[0] === 'presets' && (rest.length === 1 || rest.length === 2)) {
+      if (rest.length === 1 && req.method === 'POST') {
+        const body = await parseJsonBody(req)
+        const preset = await systemPromptPreferencesService.createNamedPreset({
+          name: body.name,
+          text: body.text,
+        })
+        return Response.json({ ok: true, preset })
+      }
+      if (rest.length === 2 && req.method === 'PUT') {
+        const body = await parseJsonBody(req)
+        const preset = await systemPromptPreferencesService.updateNamedPreset(rest[1]!, {
+          name: body.name,
+          text: body.text,
+        })
+        return Response.json({ ok: true, preset })
+      }
+      if (rest.length === 2 && req.method === 'DELETE') {
+        await systemPromptPreferencesService.deleteNamedPreset(rest[1]!)
+        return Response.json({ ok: true })
+      }
+      throw methodNotAllowed(req.method)
+    }
+
+    if (rest.length > 0) {
+      throw new ApiError(404, 'Not found', 'NOT_FOUND')
+    }
+
     if (req.method === 'GET') {
-      const [resolved, builtIn] = await Promise.all([
+      const [resolved, builtIn, preferences] = await Promise.all([
         systemPromptPreferencesService.getResolvedPrompt(),
         loadBuiltInSnapshot(),
+        systemPromptPreferencesService.readPreferences(),
       ])
+      const slot = (flavor: 'unrestricted' | 'redteam') => {
+        const text = preferences.modePresets?.[flavor]
+        return text
+          ? { custom: text, isCustom: true }
+          : { custom: null as string | null, isCustom: false }
+      }
       return Response.json({
         custom: resolved.custom,
         isCustom: resolved.isCustom,
         default: builtIn,
         maxChars: MAX_SYSTEM_PROMPT_CHARS,
+        modePresets: {
+          unrestricted: slot('unrestricted'),
+          redteam: slot('redteam'),
+        },
+        namedPresets: preferences.namedPresets ?? [],
       })
     }
 

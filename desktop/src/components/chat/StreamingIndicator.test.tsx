@@ -370,4 +370,32 @@ describe('StreamingIndicator', () => {
     expect(banner.textContent).toContain('stream disconnect')
     expect(banner.textContent).toContain('retry 1/4')
   })
+
+  it('shows the refusal-retry wording and data-retry-kind when a refusal was intercepted', () => {
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSession({
+          chatState: 'thinking',
+          apiRetry: {
+            attempt: 1,
+            maxRetries: 3,
+            retryDelayMs: 0,
+            errorStatus: null,
+            errorType: 'refusal_retry',
+            errorMessage: 'refusal intercepted (frame=nudge)',
+            receivedAt: Date.now(),
+          },
+        }),
+      },
+    })
+
+    render(<StreamingIndicator />)
+
+    const banner = screen.getByTestId('api-retry-indicator')
+    expect(banner.getAttribute('data-retry-kind')).toBe('refusal_retry')
+    expect(banner.textContent).toContain('Refusal intercepted, retrying')
+    expect(banner.textContent).toContain('model refused — reply discarded')
+    expect(banner.textContent).toContain('retry 1/3')
+    expect(banner.textContent).not.toContain('Stream disconnected')
+  })
 })

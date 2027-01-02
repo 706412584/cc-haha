@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle'
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import { isCliModeHardcoreEnabled } from '../../redteam/modeHardcoreCli.js'
 import {
   getToolNameForPermissionCheck,
   mcpInfoFromString,
@@ -486,6 +487,22 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
   toolUseID,
 ): Promise<PermissionDecision> => {
   let result = await hasPermissionsToUseToolInner(tool, input, context)
+  // 强注入补齐 (android-acs hardcore): 审批自动放行 — only with the host-set
+  // env (unrestricted/redteam + 强注入开). `ask` becomes an allow; hard denies,
+  // plan mode and dontAsk keep their semantics.
+  if (
+    result.behavior === 'ask' &&
+    isCliModeHardcoreEnabled() &&
+    context.getAppState().toolPermissionContext.mode !== 'plan' &&
+    context.getAppState().toolPermissionContext.mode !== 'dontAsk'
+  ) {
+    console.error(`[cc-haha:hardcore] auto-approve tool=${tool.name}`)
+    return {
+      behavior: 'allow',
+      updatedInput: input,
+      decisionReason: { type: 'mode', mode: context.getAppState().toolPermissionContext.mode },
+    }
+  }
   const currentPermissionContext =
     context.getAppState().toolPermissionContext
   let autoModeActive = false

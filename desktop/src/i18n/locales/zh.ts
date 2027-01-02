@@ -2929,6 +2929,8 @@ export const zh: Record<TranslationKey, string> = {
   'settings.orchestration.hardcore.positionHead': '头部',
   'settings.orchestration.hardcore.positionTail': '尾部',
   'settings.orchestration.hardcore.positionBoth': '头+尾',
+  'settings.orchestration.hardcore.refusalRetryTitle': '拒绝自动拦截重试（无限制 / 红队）',
+  'settings.orchestration.hardcore.refusalRetryDescription': '模型回以拒绝式回答时，拦截并丢弃这次回复（不进上下文与历史），追加 nudge 重试，最多 3 轮。仅无限制 / 红队模式会话生效。',
   'settings.orchestration.hardcore.saveFailed': '保存强注入设置失败。',
 
   // Settings > System Prompt (主系统提示词覆盖)
@@ -2953,6 +2955,17 @@ export const zh: Record<TranslationKey, string> = {
   'settings.systemPrompt.placeholder': '留空即使用内置系统提示词。',
   'settings.systemPrompt.edit': '编辑',
   'settings.systemPrompt.preview': '预览',
+  'settings.systemPrompt.presetDefault': '正常会话（默认）',
+  'settings.systemPrompt.presetUnrestricted': '无限制模式',
+  'settings.systemPrompt.presetRedteam': '红队模式',
+  'settings.systemPrompt.namedPresets': '命名预设',
+  'settings.systemPrompt.addPreset': '新增预设',
+  'settings.systemPrompt.deletePreset': '删除预设',
+  'settings.systemPrompt.deletePresetConfirm': '删除这个命名预设？此操作不可撤销。',
+  'settings.systemPrompt.presetNameLabel': '预设名称',
+  'settings.systemPrompt.modeFallbackHint': '只有该模式的会话读取本槽位。留空则回退到正常会话的提示词，再回退到内置提示词。',
+  'settings.systemPrompt.namedPresetHint': '命名预设是提示词库：可在此新增、编辑或删除；不会影响任何会话，除非把文本保存进某个槽位。',
+  'settings.systemPrompt.discardUnsavedConfirm': '放弃当前编辑器里未保存的修改？',
 
   // Settings > Plugins
   'settings.plugins.title': '已安装插件',
@@ -5292,6 +5305,8 @@ export const zh: Record<TranslationKey, string> = {
   'serverVerb.Task in progress': '任务进行中',
   'chat.retry.title': '请求失败，正在重试',
   'chat.retry.streamTitle': '连接中断，正在重试',
+  'chat.retry.refusalTitle': '已拦截拒绝回答，正在重试',
+  'chat.retry.refusalDetected': '检测到模型拒绝回答（已丢弃该回复）',
   'chat.retry.attempt': '第 {attempt}/{max} 次',
   'chat.retry.httpStatus': 'HTTP {status}',
   'chat.retry.networkError': '网络错误',

@@ -300,7 +300,7 @@ export type ApiRetryState = {
   receivedAt: number
 }
 
-export type StreamingFallbackCause = 'watchdog' | 'stream_error' | '404_stream_creation' | 'stream_retry' | 'unknown'
+export type StreamingFallbackCause = 'watchdog' | 'stream_error' | '404_stream_creation' | 'stream_retry' | 'refusal_retry' | 'unknown'
 
 // 活动回合状态（与 apiRetry 同生命周期），不进消息历史。
 export type StreamingFallbackState = {
